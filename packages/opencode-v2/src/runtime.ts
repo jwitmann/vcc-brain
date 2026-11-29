@@ -14,6 +14,7 @@ import {
   type BrainUpdateActivityState,
 } from "@jwitmann/vcc-brain-core/brain-updates";
 import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import { failureBackoffGet } from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import type { AnchorRecord } from "@jwitmann/vcc-brain-core/context/anchor";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import { join } from "node:path";
@@ -321,6 +322,17 @@ export async function ensureSessionHydrated(
     // Refresh receipts carry no trigger state and need no seeding.
   }
   session.triggerState = { fired: { ...fired, ...session.triggerState.fired } };
+  // A restart mid-cooldown must not re-request: hydrate a persisted failure
+  // backoff the previous process recorded. Live state wins ties (a fresher
+  // in-memory stamp from this process is never older than the disk one).
+  // Only a readable record seeds; a failed read retries on the next touch
+  // alongside the receipts above.
+  if (session.lastCompactionFailure === null) {
+    const backoff = await failureBackoffGet(stateDirectory, sessionID);
+    if (backoff.ok && backoff.value !== null) {
+      session.lastCompactionFailure = { at: backoff.value.at, estimate: backoff.value.estimate };
+    }
+  }
   runtime.hydrated.add(sessionID);
 }
 // Records the Brain-unavailable refusal once per session. The feature stays

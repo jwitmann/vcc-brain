@@ -1,5 +1,10 @@
 import { anchorEstimator, type StepTokenCounts } from "@jwitmann/vcc-brain-core/context/tokens";
 import { evaluateTrigger, type TriggerKind } from "@jwitmann/vcc-brain-core/context/triggers";
+import {
+  FAILURE_BACKOFF_VERSION,
+  failureBackoffClear,
+  failureBackoffSet,
+} from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import type { Context } from "@opencode/plugin/promise/plugin";
 
 import { toTriggerConfig } from "./context-config.ts";
@@ -158,9 +163,9 @@ export async function dispatchEvent(
   } else if (event.type === STEP_ENDED) {
     handleStepEnded(event.sessionID, event.tokens, deps, runtime);
   } else if (event.type === COMPACTION_FAILED) {
-    handleCompactionFailed(event.sessionID, runtime);
+    await handleCompactionFailed(event.sessionID, deps, runtime);
   } else if (event.type === COMPACTION_ENDED) {
-    handleCompactionEnded(event.sessionID, runtime);
+    await handleCompactionEnded(event.sessionID, deps, runtime);
   }
 }
 
@@ -229,7 +234,11 @@ function handleStepEnded(
   session.estimator = anchorEstimator(tokens, session.lastMessageCount);
 }
 
-function handleCompactionFailed(sessionID: string | undefined, runtime: ContextRuntime): void {
+async function handleCompactionFailed(
+  sessionID: string | undefined,
+  deps: Pick<ContextManagementDeps, "stateDirectory" | "reportReceiptFailure" | "isCurrent">,
+  runtime: ContextRuntime,
+): Promise<void> {
   if (sessionID === undefined) {
     return;
   }
@@ -240,14 +249,48 @@ function handleCompactionFailed(sessionID: string | undefined, runtime: ContextR
     // legitimate request for the cooldown window.
     return;
   }
-  session.lastCompactionFailure = { at: Date.now(), estimate: session.lastEstimate };
+  // The backoff must survive a restart mid-cooldown, or the fresh process
+  // re-requests and rejoins the host's retry loop. Best-effort: a failed
+  // write resolves through the receipt channel, the in-memory stamp still
+  // covers this process. The in-memory mutation lands after the await with
+  // a staleness re-check, so a reload inside the write window cannot leave
+  // a phantom stamp on the live generation's runtime.
+  const at = Date.now();
+  const estimate = session.lastEstimate;
+  const written = await failureBackoffSet(deps.stateDirectory, {
+    version: FAILURE_BACKOFF_VERSION,
+    session_id: sessionID,
+    at,
+    estimate,
+  });
+  if (isContextStale(deps)) {
+    return;
+  }
+  session.lastCompactionFailure = { at, estimate };
+  if (!written.ok) {
+    reportReceiptFailureOnce(runtime, deps, sessionID, "compact");
+  }
 }
 
-function handleCompactionEnded(sessionID: string | undefined, runtime: ContextRuntime): void {
+async function handleCompactionEnded(
+  sessionID: string | undefined,
+  deps: Pick<ContextManagementDeps, "stateDirectory" | "reportReceiptFailure" | "isCurrent">,
+  runtime: ContextRuntime,
+): Promise<void> {
   if (sessionID === undefined) {
     return;
   }
+  // Clear the disk record first, then re-check staleness before touching
+  // memory: a reload inside the clear window must not wipe the live
+  // generation's suppression.
+  const cleared = await failureBackoffClear(deps.stateDirectory, sessionID);
+  if (isContextStale(deps)) {
+    return;
+  }
   sessionRuntime(runtime, sessionID).lastCompactionFailure = null;
+  if (!cleared.ok) {
+    reportReceiptFailureOnce(runtime, deps, sessionID, "compact");
+  }
 }
 
 // Requests a host compaction. session.compact exists on the client but the

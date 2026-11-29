@@ -1,4 +1,76 @@
-# Review — compaction anchor (2026-11-29 session, branch `feat/compaction-anchor`, third pass)
+# Review — compaction anchor (2026-11-29 session, branch `feat/compaction-anchor`, fourth pass)
+
+## Scope (fourth pass)
+
+Product code + tests. Persisted compaction-failure backoff on the shared
+session-slot KV: new generic file mechanics, backoff record, adapter
+wiring (persist on failed event, clear on ended/hook, hydrate on touch),
+restart-survival tests. Every file changed in this pass, one full path
+per entry:
+
+- `.dev-framework/review.md`
+- `packages/core/package.json`
+- `packages/core/src/context/anchor.ts`
+- `packages/core/src/context/failure-backoff.test.ts`
+- `packages/core/src/context/failure-backoff.ts`
+- `packages/core/src/context/session-slot.test.ts`
+- `packages/core/src/context/session-slot.ts`
+- `packages/opencode-v2/src/compaction.ts`
+- `packages/opencode-v2/src/events.ts`
+- `packages/opencode-v2/src/runtime.ts`
+- `packages/opencode-v2/test/compaction.test.ts`
+- `packages/opencode-v2/test/context.test.ts`
+- `packages/opencode-v2/test/events.test.ts`
+
+What each file carries: generic atomic-write/read/clear slot helpers +
+tests (`session-slot.ts`, `session-slot.test.ts`); anchor rewritten to
+delegate with aliased error types (`anchor.ts`); backoff record + tests
+(`failure-backoff.ts`, `failure-backoff.test.ts`); export-map entries
+(`package.json`); async persist/clear with stale-generation re-checks
+(`events.ts`); disk hydration when memory is null (`runtime.ts`); hook
+clear of the disk record (`compaction.ts`); `rename`/`rm` memfs additions
++ two restart-survival tests (`events.test.ts`, `compaction.test.ts`,
+`context.test.ts`).
+
+## Cadence applied (fourth pass)
+
+Full battery re-run on this pass's diff (fresh reports, none reused):
+pattern-guardian, style-enforcer, code-reviewer. No blocking findings
+from any specialist.
+
+## Findings and resolutions (fourth pass, all resolved)
+
+- Pattern/style: anchor redeclared `Slot*Error` unions structurally →
+  aliased (`AnchorWriteError = SlotWriteError`, etc.).
+- Style: `slotGet` param named `isRecord` shadowed the known guard →
+  renamed `guard`; stale anchor header comment → points at `session-slot.ts`.
+- Correctness: async failed/ended handlers mutated runtime without a
+  stale-generation re-check → in-memory mutation moved after the await
+  behind `isContextStale`, mirroring the execution path.
+- Rejected with evidence: centralizing the per-consumer `session_id`
+  mismatch check into generic `slotGet` (would couple the generic helper
+  to one record convention; kept as defense-in-depth); changing clear-
+  failure behavior (a failed clear implies disk trouble, where hydrate
+  reads also fail open to null — the divergent window needs clear-fail
+  plus later read-succeed); validating the `slot` segment (only module
+  constants flow in; a new error variant would be speculative API).
+
+## Test-grounder evidence (commands actually run, fourth pass)
+
+- `bun run check packages/core`: green (21 files, 198 tests).
+- `bun run check packages/opencode-v2`: green (21 files, 200 tests).
+- Root `bun run check`: green (73 files, 653 tests).
+- New coverage: slot round-trip/namespacing/torn/guard-mismatch/unsafe/
+  clear-idempotent (7); backoff round-trip/mismatch/version-drift/clear
+  (4); restart-mid-cooldown stays suppressed + ended-clears-across-restart
+  (2 adapter).
+
+## Resolution (fourth pass)
+
+No open findings. Commits `e7dab5d` + `97cc211` on `feat/compaction-anchor`;
+this pass uncommitted, no push per standing rules.
+
+---
 
 ## Scope
 

@@ -5,17 +5,20 @@
 // verbatim `<task-anchor>` header is an accelerator only; this file is
 // the mechanism.
 //
-// Storage is a per-session JSON file under the adapter state directory
-// (`context-anchor/<sessionID>.json`), following the receipt/snapshot
-// precedent: filesystem persistence, atomic write-temp-then-rename, no
-// `console` output anywhere (failures resolve through Result, never warn).
-// A torn or unparseable file reads as absent, never as state.
+// Storage delegates to the shared session slot (`session-slot.ts`):
+// one JSON file per session under the adapter state directory
+// (`context-anchor/<sessionID>.json`). A torn or unparseable file reads
+// as absent, never as state.
 
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-
-import { isSafePathSegment } from "./store.ts";
-import { failure, isRecord, isStringArray, success, type Result } from "../utils.ts";
+import { isRecord, isStringArray, success, type Result } from "../utils.ts";
+import {
+  slotClear,
+  slotGet,
+  slotSet,
+  type SlotClearError,
+  type SlotReadError,
+  type SlotWriteError,
+} from "./session-slot.ts";
 
 export const ANCHOR_VERSION = 1;
 
@@ -36,19 +39,13 @@ export type AnchorRecord = {
   readonly mid_through: string | null;
 };
 
-export type AnchorWriteError =
-  | { readonly kind: "unsafe-session-id"; readonly sessionID: string }
-  | { readonly kind: "write-failed"; readonly reason: string };
+export type AnchorWriteError = SlotWriteError;
 
-export type AnchorReadError = { readonly kind: "unsafe-session-id"; readonly sessionID: string };
+export type AnchorReadError = SlotReadError;
 
-export type AnchorClearError =
-  | { readonly kind: "unsafe-session-id"; readonly sessionID: string }
-  | { readonly kind: "clear-failed"; readonly reason: string };
+export type AnchorClearError = SlotClearError;
 
-function anchorPath(stateDirectory: string, sessionID: string): string {
-  return join(stateDirectory, "context-anchor", `${sessionID}.json`);
-}
+export const ANCHOR_SLOT = "context-anchor";
 
 function isAnchorRecord(value: unknown): value is AnchorRecord {
   if (!isRecord(value)) {
@@ -84,23 +81,7 @@ export async function anchorSet(
   stateDirectory: string,
   record: AnchorRecord,
 ): Promise<Result<null, AnchorWriteError>> {
-  if (!isSafePathSegment(record.session_id)) {
-    return failure({ kind: "unsafe-session-id", sessionID: record.session_id });
-  }
-  const directory = join(stateDirectory, "context-anchor");
-  try {
-    await mkdir(directory, { recursive: true });
-    const target = anchorPath(stateDirectory, record.session_id);
-    const staging = `${target}.${process.pid}.tmp`;
-    await writeFile(staging, JSON.stringify(record), "utf8");
-    await rename(staging, target);
-    return success(null);
-  } catch (error) {
-    return failure({
-      kind: "write-failed",
-      reason: error instanceof Error ? error.message : String(error),
-    });
-  }
+  return slotSet(stateDirectory, ANCHOR_SLOT, record.session_id, record);
 }
 
 // The session_id match is the entire staleness policy: a same-session hit
@@ -111,28 +92,14 @@ export async function anchorGet(
   stateDirectory: string,
   sessionID: string,
 ): Promise<Result<AnchorRecord | null, AnchorReadError>> {
-  if (!isSafePathSegment(sessionID)) {
-    return failure({ kind: "unsafe-session-id", sessionID });
+  const stored = await slotGet(stateDirectory, ANCHOR_SLOT, sessionID, isAnchorRecord);
+  if (!stored.ok) {
+    return stored;
   }
-  let raw: string;
-  try {
-    raw = await readFile(anchorPath(stateDirectory, sessionID), "utf8");
-  } catch {
+  if (stored.value !== null && stored.value.session_id !== sessionID) {
     return success(null);
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return success(null);
-  }
-  if (!isAnchorRecord(parsed)) {
-    return success(null);
-  }
-  if (parsed.session_id !== sessionID) {
-    return success(null);
-  }
-  return success(parsed);
+  return stored;
 }
 
 // Completion-clear: a valid-looking anchor for finished work is the single
@@ -142,18 +109,7 @@ export async function anchorClear(
   stateDirectory: string,
   sessionID: string,
 ): Promise<Result<null, AnchorClearError>> {
-  if (!isSafePathSegment(sessionID)) {
-    return failure({ kind: "unsafe-session-id", sessionID });
-  }
-  try {
-    await rm(anchorPath(stateDirectory, sessionID), { force: true });
-    return success(null);
-  } catch (error) {
-    return failure({
-      kind: "clear-failed",
-      reason: error instanceof Error ? error.message : String(error),
-    });
-  }
+  return slotClear(stateDirectory, ANCHOR_SLOT, sessionID);
 }
 
 // Line-protocol hygiene: staged strings flow from agent/model output, so

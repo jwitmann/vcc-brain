@@ -18,6 +18,8 @@ vi.mock("node:fs/promises", async () => {
     mkdir: memoryFileSystem.promises.mkdir,
     readFile: memoryFileSystem.promises.readFile,
     readdir: memoryFileSystem.promises.readdir,
+    rename: memoryFileSystem.promises.rename,
+    rm: memoryFileSystem.promises.rm,
     stat: memoryFileSystem.promises.stat,
     unlink: memoryFileSystem.promises.unlink,
     writeFile: memoryFileSystem.promises.writeFile,
@@ -528,6 +530,53 @@ test("requests again after a successful compaction clears the failure", async ()
   await dispatchEvent(endedCompactionEvent(SESSION), deps, runtime);
   observe(runtime, 200000);
   await dispatchEvent(succeededEvent(SESSION), deps, runtime);
+
+  expect(requestCompaction).toHaveBeenCalledTimes(2);
+});
+
+test("failure backoff survives a fresh process mid-cooldown", async () => {
+  const before = createContextRuntime();
+  observe(before, 100000);
+  const requestCompaction = vi.fn();
+  const deps = {
+    config: CONFIG,
+    stateDirectory: STATE,
+    isBrainAvailable: () => true,
+    requestCompaction,
+  };
+
+  await dispatchEvent(succeededEvent(SESSION), deps, before);
+  expect(requestCompaction).toHaveBeenCalledTimes(1);
+  await dispatchEvent(failedCompactionEvent(SESSION), deps, before);
+
+  // A restart wipes memory but not the disk record: the fresh process
+  // hydrates the backoff on first touch and stays suppressed instead of
+  // rejoining the host's retry loop.
+  const after = createContextRuntime();
+  observe(after, 100000);
+  await dispatchEvent(succeededEvent(SESSION), deps, after);
+
+  expect(requestCompaction).toHaveBeenCalledTimes(1);
+});
+
+test("ended event clears the persisted backoff across a restart", async () => {
+  const before = createContextRuntime();
+  observe(before, 100000);
+  const requestCompaction = vi.fn();
+  const deps = {
+    config: CONFIG,
+    stateDirectory: STATE,
+    isBrainAvailable: () => true,
+    requestCompaction,
+  };
+
+  await dispatchEvent(succeededEvent(SESSION), deps, before);
+  await dispatchEvent(failedCompactionEvent(SESSION), deps, before);
+  await dispatchEvent(endedCompactionEvent(SESSION), deps, before);
+
+  const after = createContextRuntime();
+  observe(after, 100000);
+  await dispatchEvent(succeededEvent(SESSION), deps, after);
 
   expect(requestCompaction).toHaveBeenCalledTimes(2);
 });

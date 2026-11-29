@@ -1,4 +1,5 @@
 import { buildCompactionPrompt } from "@jwitmann/vcc-brain-core/context/compaction";
+import { failureBackoffClear } from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import { appendReceipt, type CompactReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
   estimateContextTokens,
@@ -77,8 +78,13 @@ export function registerCompactionHook(
     // The host honored a compaction attempt (ours or its own): the failure
     // backoff served its purpose, and a later failure re-arms it from
     // scratch. The ended event clears independently for attempts that never
-    // reach this hook.
+    // reach this hook. Both the memory and the disk record clear, so a
+    // restart after this point behaves unsuppressed.
     session.lastCompactionFailure = null;
+    const backoffCleared = await failureBackoffClear(deps.stateDirectory, sessionID);
+    if (!backoffCleared.ok) {
+      reportReceiptFailureOnce(runtime, deps, sessionID, "compact");
+    }
     if (deps.refreshEnabled) {
       // Compaction flushed the cache, so the next preamble check refreshes
       // on a fingerprint move without the cold-cache and floor gates.
