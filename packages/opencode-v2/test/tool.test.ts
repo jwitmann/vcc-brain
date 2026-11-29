@@ -6,6 +6,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { writeCompactionSnapshot } from "../src/compaction-snapshot.ts";
 import {
   CONTEXT_MANAGEMENT_TOOL_NAMES,
+  registerAnchorTool,
   registerPruneTool,
   registerReadOmittedTool,
   registerRecallSessionTool,
@@ -13,6 +14,7 @@ import {
   registerSearchSessionsTool,
   registerSearchTool,
 } from "../src/tool.ts";
+import { createContextRuntime } from "../src/runtime.ts";
 
 vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
 
@@ -27,6 +29,7 @@ vi.mock("node:fs/promises", async () => {
     readFile: memoryFileSystem.promises.readFile,
     readdir: memoryFileSystem.promises.readdir,
     rename: memoryFileSystem.promises.rename,
+    rm: memoryFileSystem.promises.rm,
     stat: memoryFileSystem.promises.stat,
     unlink: memoryFileSystem.promises.unlink,
     writeFile: memoryFileSystem.promises.writeFile,
@@ -181,6 +184,46 @@ async function addedRecallTool() {
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
+async function addedAnchorTool() {
+  const editor = { namespace: vi.fn(), add: vi.fn() };
+  const context = {
+    tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
+  } as never;
+  const runtime = createContextRuntime();
+  await registerAnchorTool(context, { stateDirectory: STATE, runtime });
+  return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool, runtime };
+}
+
+test("anchor stages and clears through the tool", async () => {
+  const { tool, runtime } = await addedAnchorTool();
+
+  expect((await tool.execute({}, { sessionID: SESSION })).content).toBe(
+    'Missing or invalid input: action must be "stage" or "clear".',
+  );
+  expect((await tool.execute({ action: "stage" }, { sessionID: SESSION })).content).toBe(
+    "Missing required input: task_id.",
+  );
+
+  const staged = await tool.execute(
+    {
+      action: "stage",
+      task_id: "docs/plans/29-pi-adapter.md",
+      plan_paths: ["docs/plans/29-pi-adapter.md"],
+      done: ["slice 1"],
+      current: "slice 2",
+      next: [],
+      working_tree: null,
+      mid_through: null,
+    },
+    { sessionID: SESSION },
+  );
+  expect(staged.content).toBe("Task anchor staged for the next compaction.");
+  expect(runtime.pendingAnchors.has(SESSION)).toBe(true);
+
+  const cleared = await tool.execute({ action: "clear" }, { sessionID: SESSION });
+  expect(cleared.content).toBe("Task anchor cleared.");
+});
+
 async function addedSearchTool() {
   const editor = { namespace: vi.fn(), add: vi.fn() };
   const context = {
@@ -276,6 +319,7 @@ test("session tool names match the stand-down removal list", async () => {
   await registerPruneTool(context, { stateDirectory: STATE });
   await registerRecallTool(context, { stateDirectory: STATE });
   await registerSearchTool(context, { stateDirectory: STATE });
+  await registerAnchorTool(context, { stateDirectory: STATE, runtime: createContextRuntime() });
 
   const names = editor.add.mock.calls.map(([tool]) => (tool as { name: string }).name);
   expect(names).toEqual([...CONTEXT_MANAGEMENT_TOOL_NAMES]);

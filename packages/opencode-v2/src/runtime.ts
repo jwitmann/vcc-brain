@@ -14,6 +14,7 @@ import {
   type BrainUpdateActivityState,
 } from "@jwitmann/vcc-brain-core/brain-updates";
 import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import type { AnchorRecord } from "@jwitmann/vcc-brain-core/context/anchor";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import { join } from "node:path";
 
@@ -89,7 +90,14 @@ export type ContextRuntime = {
   // a much later host-initiated compaction. A host-initiated compaction finds
   // no entry and is labeled manual.
   readonly pendingCauses: Map<string, PendingCause>;
+  // Staged task anchors, keyed by session. The task owner (plan command or
+  // equivalent) stages orientation state; the compaction hook consumes the
+  // entry exactly once into the anchor record on disk. A compaction with no
+  // staged entry writes nothing and behaves exactly as before.
+  readonly pendingAnchors: Map<string, PendingAnchor>;
 };
+
+export type PendingAnchor = Omit<AnchorRecord, "version" | "session_id" | "written_at">;
 
 export type PendingCause = {
   readonly cause: TriggerKind;
@@ -166,6 +174,7 @@ export function createContextRuntime(): ContextRuntime {
     reportedReceiptFailures: new Set(),
     hydrated: new Set(),
     pendingCauses: new Map(),
+    pendingAnchors: new Map(),
   };
 }
 

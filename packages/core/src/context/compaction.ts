@@ -28,6 +28,12 @@ export type CompactionPromptInput = {
   // without one pass their own recovery story. The value is the rule body
   // after the "- " bullet prefix; keep the two-space continuation indent.
   readonly recoveryRule: string | null;
+  // Rendered `<task-anchor>` view (see `anchor.ts` `renderAnchorView`).
+  // Null renders byte-identical output to the pre-anchor shape. When
+  // present, the prompt instructs the summarizer to reproduce the block
+  // verbatim at the top of the summary. Accelerator only: resume trusts
+  // the anchor record on disk, never this header.
+  readonly anchorView: string | null;
 };
 
 // Omission-store recovery (OpenCode and any adapter with a trim port).
@@ -40,6 +46,14 @@ const DEFAULT_RECOVERY_RULE =
 
 export function buildCompactionPrompt(input: CompactionPromptInput): string {
   const paths = input.brainPaths.map(path => `- ${path}`).join("\n");
+  const anchorRule =
+    input.anchorView === null
+      ? ""
+      : `- The session carries a verbatim task-anchor block below. Reproduce
+  it byte-identical at the top of the summary, before any other text.
+  It is machine-written orientation state, not prose to compress:
+${input.anchorView}
+`;
 
   return `<compaction-instructions>
 You are compacting the conversation history for a VCC Brain session.
@@ -55,7 +69,7 @@ The summary must preserve, in order of importance:
 
 Rules:
 - ${input.recoveryRule ?? DEFAULT_RECOVERY_RULE}
-- Durable knowledge lives in the Brain partitions. Reference these paths
+${anchorRule}- Durable knowledge lives in the Brain partitions. Reference these paths
   instead of inlining their content:
 ${paths}
 - Before summarizing, ensure any spec or decision that exists only in this

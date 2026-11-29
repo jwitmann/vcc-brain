@@ -100,6 +100,7 @@ function shapeMessages(record: Record<string, unknown>, deps: ShapingDeps): bool
       "Checkpoint markers delimit compacted spans; the agent recovers elided\n"
       + "  content from the durable session log with the vcc-brain-recall\n"
       + "  (seq, result, or checkpoint reference) and vcc-brain-search tools.",
+    anchorView: null,
   });
   messages.push({ role: "user", content: [{ type: "text", text: guidance }] });
   return true;

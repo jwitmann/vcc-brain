@@ -15,6 +15,7 @@ import {
   resolveVccCompilerConfig,
 } from "./compaction-compiler.ts";
 import { rememberSnapshot } from "./compaction-snapshot.ts";
+import { consumeStagedAnchor } from "./anchor.ts";
 
 import {
   ensureRefusalReceipt,
@@ -45,6 +46,11 @@ export type CompactionHookDeps = Omit<ContextManagementDeps, "requestCompaction"
   // Preamble refresh runs its own opt-in switch; the compaction hook only
   // arms the post-compaction re-render when refresh is enabled.
   readonly refreshEnabled: boolean;
+  // Cache eviction for the anchor resume section: the preamble render is
+  // cached per session, and the anchor lands on disk at compaction time,
+  // after the entry was cached. Null when the caller owns no preamble
+  // cache (the resume section then appears on the next fresh render).
+  readonly onAnchorWritten: ((sessionID: string) => void) | null;
 };
 
 export function registerCompactionHook(
@@ -94,6 +100,24 @@ export function registerCompactionHook(
         : "manual";
     runtime.pendingCauses.delete(sessionID);
 
+    // Anchor consume: a staged task anchor lands on disk now, before either
+    // compaction path runs, so the record exists regardless of which engine
+    // produces the checkpoint. The rendered view rides the shaped path only
+    // (the deterministic-override checkpoint carries no shaping prompt).
+    const anchorView = await consumeStagedAnchor(
+      deps.stateDirectory,
+      runtime,
+      sessionID,
+      deps,
+      new Date().toISOString(),
+    );
+    if (isContextStale(deps)) {
+      return;
+    }
+    if (anchorView !== null && deps.onAnchorWritten !== null) {
+      deps.onAnchorWritten(sessionID);
+    }
+
     // Deterministic override first: when the compiler produces a smaller
     // checkpoint with a keepID tail pointer, persist it verbatim with no
     // model call. Otherwise fall back to shaping the host's own summary.
@@ -126,7 +150,11 @@ export function registerCompactionHook(
     } else {
       event.system.push({
         type: "text",
-        text: buildCompactionPrompt({ brainPaths: deps.brainPaths, recoveryRule: null }),
+        text: buildCompactionPrompt({
+          brainPaths: deps.brainPaths,
+          recoveryRule: null,
+          anchorView,
+        }),
       });
     }
     const written = await appendReceipt(

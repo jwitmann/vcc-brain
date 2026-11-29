@@ -6,6 +6,7 @@ test("compaction prompt references Brain paths without inlining content", () => 
   const prompt = buildCompactionPrompt({
     brainPaths: ["~/.operator/user", ".operator", ".operator-shared"],
     recoveryRule: null,
+    anchorView: null,
   });
 
   expect(prompt).toContain("~/.operator/user");
@@ -18,12 +19,37 @@ test("compaction prompt accepts an adapter-specific recovery rule", () => {
   const prompt = buildCompactionPrompt({
     brainPaths: [".operator"],
     recoveryRule: "Recover via the bespoke-widget tool.",
+    anchorView: null,
   });
   expect(prompt).toContain("Recover via the bespoke-widget tool.");
   expect(prompt).not.toContain("vcc-brain-read_omitted");
 });
 
 test("compaction prompt preserves omission notices verbatim", () => {
-  const prompt = buildCompactionPrompt({ brainPaths: [".operator"], recoveryRule: null });
+  const prompt = buildCompactionPrompt({
+    brainPaths: [".operator"],
+    recoveryRule: null,
+    anchorView: null,
+  });
   expect(prompt).toContain("Keep every omission notice verbatim");
+});
+
+test("compaction prompt without an anchor carries no anchor text", () => {
+  const prompt = buildCompactionPrompt({
+    brainPaths: [".operator"],
+    recoveryRule: null,
+    anchorView: null,
+  });
+  expect(prompt).not.toContain("task-anchor");
+});
+
+test("compaction prompt reproduces the anchor view verbatim", () => {
+  const view = "<task-anchor>\ntask: docs/plans/29-pi-adapter.md\n</task-anchor>";
+  const prompt = buildCompactionPrompt({
+    brainPaths: [".operator"],
+    recoveryRule: null,
+    anchorView: view,
+  });
+  expect(prompt).toContain(view);
+  expect(prompt).toContain("Reproduce");
 });

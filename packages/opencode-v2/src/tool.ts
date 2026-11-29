@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { InvalidSearchPatternError } from "@jwitmann/vcc-brain-core/context/search";
+import { anchorClear } from "@jwitmann/vcc-brain-core/context/anchor";
 import {
   DEFAULT_RETENTION,
   pruneOmissions,
@@ -8,7 +9,6 @@ import {
 } from "@jwitmann/vcc-brain-core/context/store";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 import type { Context } from "@opencode/plugin/promise/plugin";
-
 import {
   classifySnapshotStore,
   findForeignCheckpointHeader,
@@ -19,6 +19,8 @@ import {
   resolveRecallSelections,
   searchSnapshot,
 } from "./compaction-snapshot.ts";
+import { stageAnchor } from "./anchor.ts";
+import type { ContextRuntime } from "./runtime.ts";
 
 export type ReadOmittedDeps = {
   // ~/.vcc-brain/state (legacy ~/.operator/state also checked); the adapter computes it from the user home.
@@ -40,6 +42,7 @@ export const CONTEXT_MANAGEMENT_TOOL_NAMES: readonly string[] = [
   "vcc-brain-prune",
   "vcc-brain-recall",
   "vcc-brain-search",
+  "vcc-brain-anchor",
 ];
 
 function isOmissionID(contentID: string): boolean {
@@ -497,4 +500,138 @@ export async function registerRecallSessionTool(context: Context): Promise<void>
       },
     });
   });
+}
+
+// Registers vcc-brain-anchor: the producer side of the deterministic task
+// anchor. The agent stages orientation state (plan paths, checklist,
+// working tree, mid-through note) when starting or progressing a task; the
+// compaction hook consumes it once into the on-disk record, and the
+// preamble surfaces it at resume. The clear action removes the record on
+// task completion (a valid-looking anchor for finished work is poison).
+// Flat hyphenated name, same as the other tools (see above).
+export async function registerAnchorTool(
+  context: Context,
+  deps: ReadOmittedDeps & { readonly runtime: ContextRuntime },
+): Promise<void> {
+  await context.tool.transform(editor => {
+    editor.add({
+      name: "vcc-brain-anchor",
+      options: { codemode: false },
+      description:
+        "Stage or clear the session task anchor: orientation state that survives "
+        + "compaction deterministically. Action stage records plan paths and checklist "
+        + "position for the next compaction; action clear removes the record on task completion.",
+      input: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            description: 'Either "stage" or "clear".',
+          },
+          task_id: {
+            type: "string",
+            description: "Task identifier, e.g. a plan path (stage only).",
+          },
+          plan_paths: {
+            type: "array",
+            items: { type: "string" },
+            description: "Plan files to re-read at resume (stage only).",
+          },
+          done: {
+            type: "array",
+            items: { type: "string" },
+            description: "Completed checklist entries (stage only).",
+          },
+          current: {
+            type: "string",
+            description: "Current checklist entry, or null (stage only).",
+          },
+          next: {
+            type: "array",
+            items: { type: "string" },
+            description: "Upcoming checklist entries (stage only).",
+          },
+          working_tree: {
+            type: "array",
+            items: { type: "string" },
+            description: "Working-tree sketch lines, or null (stage only).",
+          },
+          mid_through: {
+            type: "string",
+            description: "One-line mid-through note, or null (stage only).",
+          },
+        },
+        required: ["action"],
+      },
+      execute: async (input, toolContext) => {
+        if (!isRecord(input) || (input.action !== "stage" && input.action !== "clear")) {
+          return { content: 'Missing or invalid input: action must be "stage" or "clear".' };
+        }
+        if (input.action === "clear") {
+          const cleared = await anchorClear(deps.stateDirectory, toolContext.sessionID);
+          if (!cleared.ok) {
+            return { content: "Could not clear the task anchor for this session." };
+          }
+          return { content: "Task anchor cleared." };
+        }
+        if (typeof input.task_id !== "string" || input.task_id.trim() === "") {
+          return { content: "Missing required input: task_id." };
+        }
+        if (!isStringArray(input.plan_paths)) {
+          return { content: "Missing required input: plan_paths must be an array of strings." };
+        }
+        const done = input.done === undefined ? [] : input.done;
+        const next = input.next === undefined ? [] : input.next;
+        if (!isStringArray(done) || !isStringArray(next)) {
+          return { content: "Invalid input: done and next must be arrays of strings." };
+        }
+        if (
+          input.current !== undefined
+          && input.current !== null
+          && typeof input.current !== "string"
+        ) {
+          return { content: "Invalid input: current must be a string or null." };
+        }
+        if (
+          input.working_tree !== undefined
+          && input.working_tree !== null
+          && !isStringArray(input.working_tree)
+        ) {
+          return { content: "Invalid input: working_tree must be an array of strings or null." };
+        }
+        if (
+          input.mid_through !== undefined
+          && input.mid_through !== null
+          && typeof input.mid_through !== "string"
+        ) {
+          return { content: "Invalid input: mid_through must be a string or null." };
+        }
+        stageAnchor(deps.runtime, toolContext.sessionID, {
+          task_id: input.task_id,
+          plan_paths: input.plan_paths,
+          checklist: {
+            done,
+            current:
+              input.current === undefined || input.current === null
+                ? null
+                : (input.current as string),
+            next,
+          },
+          working_tree:
+            input.working_tree === undefined || input.working_tree === null
+              ? null
+              : (input.working_tree as readonly string[]),
+          mid_through:
+            input.mid_through === undefined || input.mid_through === null
+              ? null
+              : (input.mid_through as string),
+        });
+        return { content: "Task anchor staged for the next compaction." };
+      },
+    });
+  });
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(entry => typeof entry === "string");
 }

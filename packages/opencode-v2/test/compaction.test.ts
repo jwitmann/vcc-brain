@@ -126,6 +126,7 @@ const DEPS = {
   isBrainAvailable: () => true,
   reportReceiptFailure: () => undefined,
   refreshEnabled: false,
+  onAnchorWritten: null,
 };
 
 beforeEach(() => {

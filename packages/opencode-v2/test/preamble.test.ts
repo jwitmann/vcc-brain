@@ -26,6 +26,7 @@ test("returns an immutable preamble for each session", async () => {
     sessionID: "session-one",
     projectDirectory,
     homeDirectory,
+    stateDirectory: projectDirectory,
     cache,
   });
   expect(first.ok).toBe(true);
@@ -37,6 +38,7 @@ test("returns an immutable preamble for each session", async () => {
     sessionID: "session-one",
     projectDirectory,
     homeDirectory,
+    stateDirectory: projectDirectory,
     cache,
   });
   expect(repeated).toEqual(first);
@@ -45,10 +47,67 @@ test("returns an immutable preamble for each session", async () => {
     sessionID: "session-two",
     projectDirectory,
     homeDirectory,
+    stateDirectory: projectDirectory,
     cache,
   });
   expect(other.ok).toBe(true);
   if (other.ok) expect(other.value.content).toContain("changed instructions");
+});
+
+test("appends the task anchor resume section when a record exists", async () => {
+  const projectDirectory = await temporaryDirectory("vcc-brain-v2-project-");
+  const homeDirectory = await temporaryDirectory("vcc-brain-v2-home-");
+  const stateDirectory = await temporaryDirectory("vcc-brain-v2-state-");
+  const privateRoot = join(projectDirectory, ".vcc-brain");
+  await mkdir(privateRoot);
+  await writeFile(join(privateRoot, "vcc-brain.md"), "original instructions");
+  const { anchorSet, ANCHOR_VERSION } = await import("@jwitmann/vcc-brain-core/context/anchor");
+  const written = await anchorSet(stateDirectory, {
+    version: ANCHOR_VERSION,
+    session_id: "session-anchored",
+    task_id: "docs/plans/29-pi-adapter.md",
+    written_at: "2026-11-29T20:00:00.000Z",
+    plan_paths: ["docs/plans/29-pi-adapter.md"],
+    checklist: { done: [], current: "slice 2", next: [] },
+    working_tree: null,
+    mid_through: null,
+  });
+  expect(written.ok).toBe(true);
+
+  const cache = new Map<string, ReturnType<typeof loadPreamble>>();
+  const rendered = await loadPreamble({
+    sessionID: "session-anchored",
+    projectDirectory,
+    homeDirectory,
+    stateDirectory,
+    cache,
+  });
+  expect(rendered.ok).toBe(true);
+  if (!rendered.ok) return;
+  expect(rendered.value.content).toContain("## Task Anchor");
+  expect(rendered.value.content).toContain("docs/plans/29-pi-adapter.md");
+  expect(rendered.value.content).toContain("Current: slice 2.");
+});
+
+test("renders unchanged when no anchor record exists", async () => {
+  const projectDirectory = await temporaryDirectory("vcc-brain-v2-project-");
+  const homeDirectory = await temporaryDirectory("vcc-brain-v2-home-");
+  const stateDirectory = await temporaryDirectory("vcc-brain-v2-state-");
+  const privateRoot = join(projectDirectory, ".vcc-brain");
+  await mkdir(privateRoot);
+  await writeFile(join(privateRoot, "vcc-brain.md"), "original instructions");
+
+  const cache = new Map<string, ReturnType<typeof loadPreamble>>();
+  const rendered = await loadPreamble({
+    sessionID: "session-plain",
+    projectDirectory,
+    homeDirectory,
+    stateDirectory,
+    cache,
+  });
+  expect(rendered.ok).toBe(true);
+  if (!rendered.ok) return;
+  expect(rendered.value.content).not.toContain("## Task Anchor");
 });
 
 async function temporaryDirectory(prefix: string): Promise<string> {

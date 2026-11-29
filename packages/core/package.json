@@ -13,6 +13,7 @@
     "./context/receipts": "./src/context/receipts.ts",
     "./context/triggers": "./src/context/triggers.ts",
     "./context/compaction": "./src/context/compaction.ts",
+    "./context/anchor": "./src/context/anchor.ts",
     "./context/compiler": "./src/context/compiler.ts",
     "./context/recall": "./src/context/recall.ts",
     "./context/search": "./src/context/search.ts",

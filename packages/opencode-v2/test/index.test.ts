@@ -144,7 +144,7 @@ test("registers context management hooks and tools when enabled", async () => {
     "compaction",
   ]);
   expect(subscribe).toHaveBeenCalled();
-  expect(toolTransform).toHaveBeenCalledTimes(6);
+  expect(toolTransform).toHaveBeenCalledTimes(7);
 });
 
 test("stays inert when disabled", async () => {
@@ -476,6 +476,7 @@ test("stands down on first activity when the engine loads late", async () => {
     "vcc-brain-prune",
     "vcc-brain-recall",
     "vcc-brain-search",
+    "vcc-brain-anchor",
   ]);
   expect(emitToast).toHaveBeenCalledWith(
     "toast",

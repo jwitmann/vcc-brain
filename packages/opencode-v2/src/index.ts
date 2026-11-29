@@ -39,6 +39,7 @@ import { DEFAULT_PREAMBLE_REFRESH_CONFIG, parsePreambleRefreshConfig } from "./r
 import { sharedContextRuntime } from "./runtime.ts";
 import {
   CONTEXT_MANAGEMENT_TOOL_NAMES,
+  registerAnchorTool,
   registerPruneTool,
   registerReadOmittedTool,
   registerRecallSessionTool,
@@ -206,6 +207,7 @@ const VccBrainPlugin = Plugin.define({
         sessionID: event.sessionID,
         projectDirectory: context.location.directory,
         homeDirectory: homedir(),
+        stateDirectory: resolveStateDirectory(homedir()),
         cache,
       });
       brainAvailable.set(
@@ -338,6 +340,9 @@ const VccBrainPlugin = Plugin.define({
               reportReceiptFailure,
               refreshEnabled: refreshConfig.enabled,
               isCurrent: isActive,
+              onAnchorWritten: sessionID => {
+                cache.delete(sessionID);
+              },
             },
             runtime,
           );
@@ -348,6 +353,7 @@ const VccBrainPlugin = Plugin.define({
         if (fullMode) {
           await registerRecallTool(context, { stateDirectory });
           await registerSearchTool(context, { stateDirectory });
+          await registerAnchorTool(context, { stateDirectory, runtime });
         }
         await registerSearchSessionsTool(context, {
           projectDirectory: context.location.directory,

@@ -31,6 +31,9 @@ Repository-wide VCC Brain product knowledge published with the project.
 - `commands.md`
   - Description: Command contract for the three VCC Brain workflows (`user-init`, `project-init`, `index`) and their setup guides.
   - Read If: Implementing adapter commands or changing setup workflows.
+- `compaction-anchor.md`
+  - Description: Deterministic task-orientation preservation across compaction — session-namespaced file-backed anchor KV, lifecycle, staleness-as-id-check, shaping view, and resume rule.
+  - Read If: Changing compaction shaping, session resume, or anchor lifecycle.
 - `index-staleness.md`
   - Description: Structural-drift detection for the Project Index — stamp fields, structural hash definition, Helper stamp/lint behavior, preamble warning limits, and non-goals.
   - Read If: Implementing or changing index stamping, staleness warnings, or the stamp/lint workflow.

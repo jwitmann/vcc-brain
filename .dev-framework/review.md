@@ -1,36 +1,66 @@
-# Peer Review — rename context mode to `"vcc"` (2026-11-27)
+# Review — compaction anchor (2026-11-29 session, branch `feat/compaction-anchor`)
 
 ## Scope
 
-This session renames the unreleased context-management mode from `"trim-only"` to `"vcc"`, with no compatibility alias. It also clarifies the OpenCode ownership split and corrects documentation contradictions found during review.
+Product code + docs. Deterministic task-anchor channel for VCC compaction
+(spec: `.vcc-brain-shared/specs/compaction-anchor.md`):
 
-Changed files:
+- Core: `packages/core/src/context/anchor.ts` (new: `anchorSet`/`anchorGet`/
+  `anchorClear`, `renderAnchorView`, `renderAnchorResumeSection`, deepened
+  record guard, line sanitization), `anchor.test.ts` (new, 8 tests),
+  `compaction.ts` (`anchorView` field + verbatim rule), `compaction.test.ts`
+  (explicit nulls + 2 new tests), `preamble-v1/v2.ts` (resume tenet line),
+  `package.json` (`./context/anchor` export).
+- OpenCode adapter: `src/anchor.ts` (new: `stageAnchor`/
+  `consumeStagedAnchor`/`loadSessionAnchor`, retain-on-write-failure),
+  `compaction.ts` (consume in hook, `onAnchorWritten` eviction callback),
+  `preamble.ts` (anchor resume section via shared core renderer),
+  `tool.ts` (`vcc-brain-anchor` stage/clear producer tool),
+  `runtime.ts` (`PendingAnchor` as `Omit<AnchorRecord, ...>`),
+  `index.ts`/`refresh.ts` (stateDirectory + cache eviction wiring),
+  tests (`anchor.test.ts` new incl. retain-on-failure; preamble resume
+  tests; tool stage/clear test; updated counts/removal list).
+- DeepSeek: `shaping.ts` (explicit `anchorView: null`, byte-identical).
+- Docs: new `compaction-anchor.md` spec, catalog entry, opencode-v2
+  `implementation.md` Task Anchor binding section.
 
-- `packages/opencode-v2/src/context-config.ts` — mode union and validation accept `"full"` and `"vcc"`; comments updated.
-- `packages/opencode-v2/src/context.ts` — `"vcc"` comments now distinguish suppressed threshold compaction calls from retained end-of-run calls.
-- `packages/opencode-v2/src/index.ts` — mode coexistence comments updated.
-- `packages/opencode-v2/src/tool.ts` — full-mode removal-set comment identifies the `"vcc"` subset.
-- `packages/opencode-v2/test/context-config.test.ts` — accepts `"vcc"`, retains `"full"` default, and uses a neutral result variable.
-- `packages/opencode-v2/test/context.test.ts` — mode value and test name cover no snapshot or threshold compaction requests in `"vcc"` mode.
-- `packages/opencode-v2/test/index.test.ts` — external-engine ownership-partition test uses `"vcc"`.
-- `.vcc-brain-shared/specs/opencode-v2/implementation.md` — coexistence contract names full mode versus supported `"vcc"` coexistence, and distinguishes threshold from task-complete calls.
-- `README.md` — the Context Management bullet uses “with built-in fallback” and states the OpenCode-specific full/`"vcc"` ownership mapping; the example and pairing section name `"vcc"` coexistence.
-- `docs/harnesses/opencode-v2.md` — setup guidance qualifies full mode; the overview separates trim from full-mode snapshot recall and compaction override; trigger and option text matches actual call behavior.
-- `.dev-framework/review.md` — this review, rewritten fresh for this session.
+## Cadence applied
 
-The untracked local `.vcc-brain/config.json` was also changed to `"mode": "vcc"` so this checkout does not fail validation after restart; it is not part of the repository diff.
+Full battery: pattern-guardian, style-enforcer, code-reviewer as parallel
+subagents on `main...HEAD`, then fixes, then re-run of affected scopes.
+Markdown lint on changed docs.
 
-## Review cadence and findings
+## Findings and resolutions
 
-- **style-enforcer:** found contradictory coexistence guidance, a stale `trimmed` test variable, and unformatted code values. All were corrected; targeted re-review found no remaining style issues.
-- **pattern-guardian:** found that documentation implied threshold compaction calls remained active in `"vcc"` mode and that setup guidance contradicted coexistence. It later caught adapter-neutral README wording, an unconditional snapshot/override description, and an overbroad test name. All were corrected; targeted re-review found no remaining blockers.
-- **code-reviewer:** found no correctness defects. It identified the misleading “compaction requests are never ours” comment, which was corrected to distinguish threshold and completion calls; targeted re-review confirmed the behavior matches the gating.
-- **test-grounder:** temporarily restored the four pre-rename source files. The focused suite then failed exactly two tests: config parsing rejected `"vcc"`, and setup did not register the expected ownership-partition hooks. The rename was restored with `git stash pop`; the same tests pass in the final tree. A repository-wide search found no `trim-only`, `trim_only`, or `trimOnly` remnants.
+- Pattern (no blocking): `PendingAnchor` duplicated core shape → resolved
+  as `Omit<AnchorRecord, "version" | "session_id" | "written_at">`.
+- Style blocking: multi-line `AnchorClearError` return → extracted named
+  `AnchorClearError` union. Style blocking (rejected with evidence):
+  H1/H2 in spec vs H3 rule — sibling specs (`commands.md`, `preamble.md`,
+  `index-staleness.md`) all use H1/H2; established convention wins.
+- Style should-fix: hand-built preamble section duplicated core renderer →
+  resolved with core-owned `renderAnchorResumeSection`.
+- Code-reviewer should-fix, all resolved: (1) no producer / no clear
+  caller → new `vcc-brain-anchor` agent tool (stage/clear); (2)
+  consume-then-write lost staged data on failure → delete only on success,
+  retain + receipt warn otherwise (locked by test); (3) unsanitized staged
+  strings forge lines → `sanitizeAnchorLine` at render; (4) shallow guard
+  vs `renderAnchorView` assumptions → full element-type validation; (5)
+  preamble cache staleness with refresh off → `onAnchorWritten` eviction
+  callback wired to `cache.delete`.
 
-No blocking or should-fix findings remain.
+## Verification
 
-## Verification on the final tree
+- `bun run check packages/core`: green (19 files, 187 tests).
+- `bun run check packages/opencode-v2`: green (21 files, 198 tests).
+- `bun run check packages/deepseek`: green (9 files, 77 tests).
+- Root `bun run check`: green (71 files, 640 tests).
+- Adversarial proof script: hostile summary without anchor header →
+  resume section still recovers plan path + current entry from disk.
+- `markdownlint-cli2` (repo config): 117 files, 0 issues.
 
-- `bun run check packages/opencode-v2` — 20 files, 191 tests passed; format, lint, and typecheck passed.
-- `bun run check` — 69 files, 623 tests passed; workspace format, lint, typecheck, and Markdown lint passed.
-- Repository-wide old-mode search — no matches.
+## Resolution
+
+All blocking and should-fix items addressed and re-verified. No open
+findings. Ready to commit on `feat/compaction-anchor`; no push per
+standing rules.

@@ -1,6 +1,6 @@
 # OpenCode V2 Adapter Implementation
 
-Last Updated: November 27, 2026
+Last Updated: November 29, 2026
 
 How `@jwitmann/vcc-brain-opencode-v2` binds the general adapter contract as the default OpenCode integration. V2 is an incompatible plugin platform and therefore remains a separate package; the unversioned npm package and source directory still belong to legacy V1. Behavioral deviations are recorded against [`../reference/implementation.md`](../reference/implementation.md), not other bindings.
 
@@ -84,6 +84,10 @@ Two compaction/recall stacks in one session produce two snapshot stores and two 
 Checkpoint recognition is shape-tolerant across VCC-family engines: besides the assistant carrying-lone-compaction-block shape, a user-text message carrying both `<compacted-checkpoint>` tags counts as a checkpoint, so a foreign engine's tagged checkpoint stays ordinal-recallable from our snapshot. When a checkpoint ordinal has no servable checkpoint but the snapshot carries a foreign `-compaction` header, `vcc-brain-recall` names the header and hands the agent to the owning engine's recall tool instead of reporting zero checkpoints.
 
 `"vcc"` mode (`mode: "vcc"`, default `"full"`) partitions ownership with an external VCC engine instead of standing down: trim, threshold and task-complete trigger evaluation, receipts, and the omission store with `vcc-brain-read_omitted`/`vcc-brain-prune` stay on. Threshold compaction calls are suppressed, while task-complete calls still fire; the engine summarizes whatever the host compacts. Snapshot maintenance, the compaction hook, per-session `vcc-brain-recall`/`vcc-brain-search`, and engine stand-down stay off. Cross-session recall tools are engine-independent and stay registered in both modes. An invalid `mode` value fails loudly like any other mistyped option.
+
+### Task Anchor
+
+Deterministic orientation state across compaction (contract: `specs/compaction-anchor.md`). The agent stages plan paths and checklist position with the `vcc-brain-anchor` tool (`stage`/`clear`); the compaction hook consumes the staged entry once into `~/.vcc-brain/state/context-anchor/<sessionID>.json` (atomic write, retained on write failure for retry at the next compaction) and passes the rendered `<task-anchor>` view into the shaped prompt. The deterministic-override path carries no shaping prompt but still persists the record. Preamble load appends a `## Task Anchor` section naming the plan files when a record exists for the session; the hook evicts the per-session preamble cache entry on write so the section appears even with refresh disabled. The tool registers in full mode and stands down with the other session tools. Clearing on task completion is the producer's duty: a valid-looking anchor for finished work is poison.
 
 ## Preamble Refresh
 

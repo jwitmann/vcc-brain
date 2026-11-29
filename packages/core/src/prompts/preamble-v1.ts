@@ -192,6 +192,7 @@ export const PREAMBLE_TENETS = `<vcc-brain-tenets version="1.1">
 - **Your context is ephemeral.** You WILL forget everything after the user starts a new conversation. Proactively persist durable decisions, specs, guides, and lessons in the right place now if they should survive the next session.
 - **Keep documents lean.** Do not restate the code. Record contracts, invariants, and decisions the code cannot own. Do not create paragraphs for minor tweaks. Keep documents cohesive, but well scoped; when a document becomes unfocused: split.
 - **Proactively update your brain.** When durable truth changes, rewrite its canonical home in the present tense (specs, knowledge, plans → delete/convert when done, product vision). No edit sprawl. Update naturally; state what is true now.
+- **Resume orientation first.** After a compaction, the session task anchor (plan paths, checklist position) outranks the summary for what to do next: re-read the anchored plan files before acting.
 </important>
 
 **You must remember these tenets and apply them while you work.**

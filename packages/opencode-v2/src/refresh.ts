@@ -94,7 +94,13 @@ export async function maybeRefreshPreamble(
   }
 
   cache.delete(sessionID);
-  const rendered = await loadPreamble({ sessionID, projectDirectory, homeDirectory, cache });
+  const rendered = await loadPreamble({
+    sessionID,
+    projectDirectory,
+    homeDirectory,
+    stateDirectory: deps.stateDirectory,
+    cache,
+  });
   if (!rendered.ok || !rendered.value.loaded) {
     // Evict the failed render: the next request's initial load must attempt
     // a genuinely fresh render (which doubles as the retry) instead of
