@@ -28,9 +28,10 @@ delegate with aliased error types (`anchor.ts`); backoff record + tests
 (`failure-backoff.ts`, `failure-backoff.test.ts`); export-map entries
 (`package.json`); async persist/clear with stale-generation re-checks
 (`events.ts`); disk hydration when memory is null (`runtime.ts`); hook
-clear of the disk record (`compaction.ts`); `rename`/`rm` memfs additions
-+ two restart-survival tests (`events.test.ts`, `compaction.test.ts`,
-`context.test.ts`).
+clear of the disk record (`compaction.ts`).
+
+- `rename`/`rm` memfs additions + two restart-survival tests
+  (`events.test.ts`, `compaction.test.ts`, `context.test.ts`).
 
 ## Cadence applied (fourth pass)
 
