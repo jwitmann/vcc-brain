@@ -5,6 +5,14 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v2.9.0] - 2026-11-29
+
+### Features
+
+- deterministic task-anchor channel for compaction ([`e7dab5d`](https://github.com/jwitmann/vcc-brain/commit/e7dab5d58dd75add62620d63e8272a94318a27f1))
+- review fixes - shared guard, narrowed tool inputs, typed helpers ([`97cc211`](https://github.com/jwitmann/vcc-brain/commit/97cc21156280e6b96092ae669744cd46b4b21aa9))
+- persist compaction-failure backoff across restarts ([`70147fa`](https://github.com/jwitmann/vcc-brain/commit/70147fa6a39720367652a3fae0b0505601f8a575))
+
 ## [v2.8.1] - 2026-11-27
 
 ### Features
