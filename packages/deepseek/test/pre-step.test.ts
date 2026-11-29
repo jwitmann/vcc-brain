@@ -1,7 +1,19 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
+import {
+  FAILURE_BACKOFF_VERSION,
+  failureBackoffGet,
+} from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import { DEFAULT_CONTEXT_MANAGEMENT_CONFIG } from "../src/config.ts";
 import { maybeEnforceCompaction, type PreStepDeps } from "../src/pre-step.ts";
-import { createDshRuntime, PENDING_CAUSE_TTL_MS, sessionRuntime } from "../src/runtime.ts";
+import {
+  createDshRuntime,
+  ensureSessionHydrated,
+  PENDING_CAUSE_TTL_MS,
+  sessionRuntime,
+} from "../src/runtime.ts";
 
 function deps(overrides: Partial<PreStepDeps> = {}): PreStepDeps {
   return {
@@ -115,25 +127,32 @@ describe("pre-step enforcement", () => {
   });
 
   test("a dispatch throw arms the backoff instead of hot-looping", async () => {
-    const runtime = createDshRuntime();
-    const now = Date.now();
-    const compactIfNeeded = vi.fn(async () => {
-      throw new Error("transient host error");
-    });
-    const session = sessionRuntime(runtime, "session-test");
-    session.pendingCompaction = { cause: "task-complete", estimate: 100000, at: now };
-    session.lastEstimate = 100000;
-    session.contextWindow = 1000000;
+    // Isolated state dir: arming now persists a disk record, which must
+    // not leak into tests hydrating the shared dir.
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-pre-step-"));
+    try {
+      const runtime = createDshRuntime();
+      const now = Date.now();
+      const compactIfNeeded = vi.fn(async () => {
+        throw new Error("transient host error");
+      });
+      const session = sessionRuntime(runtime, "session-test");
+      session.pendingCompaction = { cause: "task-complete", estimate: 100000, at: now };
+      session.lastEstimate = 100000;
+      session.contextWindow = 1000000;
 
-    const fired = await maybeEnforceCompaction(
-      payload(),
-      deps({ compaction: { compactIfNeeded } }),
-      runtime,
-      now,
-      { allowCommandFallback: false },
-    );
-    expect(fired).toBe(false);
-    expect(session.lastCompactionFailure).toEqual({ at: now, estimate: 100000 });
+      const fired = await maybeEnforceCompaction(
+        payload(),
+        deps({ compaction: { compactIfNeeded }, stateDirectory }),
+        runtime,
+        now,
+        { allowCommandFallback: false },
+      );
+      expect(fired).toBe(false);
+      expect(session.lastCompactionFailure).toEqual({ at: now, estimate: 100000 });
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
   });
 
   test("a missing service skips enforcement and leaves the stash intact", async () => {
@@ -201,28 +220,36 @@ describe("pre-step enforcement", () => {
   });
 
   test("a command-reported failure arms the backoff and drops the intent", async () => {
-    const runtime = createDshRuntime();
-    const now = Date.now();
-    const execute = vi.fn(async () => ({ result: { kind: "error" } }));
-    const session = sessionRuntime(runtime, "session-test");
-    session.pendingCompaction = { cause: "task-complete", estimate: 100000, at: now };
-    session.lastEstimate = 100000;
-    session.contextWindow = 1000000;
+    // Isolated state dir: arming now persists a disk record, which must
+    // not leak into tests hydrating the shared dir.
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-pre-step-"));
+    try {
+      const runtime = createDshRuntime();
+      const now = Date.now();
+      const execute = vi.fn(async () => ({ result: { kind: "error" } }));
+      const session = sessionRuntime(runtime, "session-test");
+      session.pendingCompaction = { cause: "task-complete", estimate: 100000, at: now };
+      session.lastEstimate = 100000;
+      session.contextWindow = 1000000;
 
-    const fired = await maybeEnforceCompaction(
-      payload(),
-      deps({
-        compaction: undefined,
-        compactionForAgent: () => null,
-        commands: { execute },
-      }),
-      runtime,
-      now,
-      { allowCommandFallback: true },
-    );
-    expect(fired).toBe(false);
-    expect(session.pendingCompaction).toBe(null);
-    expect(session.lastCompactionFailure).toEqual({ at: now, estimate: 100000 });
+      const fired = await maybeEnforceCompaction(
+        payload(),
+        deps({
+          compaction: undefined,
+          compactionForAgent: () => null,
+          commands: { execute },
+          stateDirectory,
+        }),
+        runtime,
+        now,
+        { allowCommandFallback: true },
+      );
+      expect(fired).toBe(false);
+      expect(session.pendingCompaction).toBe(null);
+      expect(session.lastCompactionFailure).toEqual({ at: now, estimate: 100000 });
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
   });
 
   test("an unknown /compact command leaves the stash for a later composition", async () => {
@@ -303,26 +330,113 @@ describe("pre-step enforcement", () => {
   });
 
   test("a failed command attempt drops the cause entry it recorded", async () => {
-    const runtime = createDshRuntime();
-    const now = Date.now();
-    const execute = vi.fn(async () => ({ result: { kind: "error" } }));
-    const session = sessionRuntime(runtime, "session-test");
-    session.pendingCompaction = { cause: "task-complete", estimate: 100000, at: now };
-    session.lastEstimate = 100000;
-    session.contextWindow = 1000000;
+    // Isolated state dir: arming now persists a disk record, which must
+    // not leak into tests hydrating the shared dir.
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-pre-step-"));
+    try {
+      const runtime = createDshRuntime();
+      const now = Date.now();
+      const execute = vi.fn(async () => ({ result: { kind: "error" } }));
+      const session = sessionRuntime(runtime, "session-test");
+      session.pendingCompaction = { cause: "task-complete", estimate: 100000, at: now };
+      session.lastEstimate = 100000;
+      session.contextWindow = 1000000;
 
-    const fired = await maybeEnforceCompaction(
-      payload(),
-      deps({
-        compaction: undefined,
-        compactionForAgent: () => null,
-        commands: { execute },
-      }),
-      runtime,
-      now,
-      { allowCommandFallback: true },
-    );
-    expect(fired).toBe(false);
-    expect(runtime.pendingCauses.get("session-test")).toBe(undefined);
+      const fired = await maybeEnforceCompaction(
+        payload(),
+        deps({
+          compaction: undefined,
+          compactionForAgent: () => null,
+          commands: { execute },
+          stateDirectory,
+        }),
+        runtime,
+        now,
+        { allowCommandFallback: true },
+      );
+      expect(fired).toBe(false);
+      expect(runtime.pendingCauses.get("session-test")).toBe(undefined);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("a dispatch throw persists the backoff to disk", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-backoff-"));
+    try {
+      const runtime = createDshRuntime();
+      const now = Date.now();
+      const compactIfNeeded = vi.fn(async () => {
+        throw new Error("transient host error");
+      });
+      const session = sessionRuntime(runtime, "session-persist");
+      session.pendingCompaction = { cause: "task-complete", estimate: 100000, at: now };
+      session.lastEstimate = 100000;
+      session.contextWindow = 1000000;
+
+      const fired = await maybeEnforceCompaction(
+        payload("session-persist"),
+        deps({ compaction: { compactIfNeeded }, stateDirectory }),
+        runtime,
+        now,
+        { allowCommandFallback: false },
+      );
+      expect(fired).toBe(false);
+
+      const stored = await failureBackoffGet(stateDirectory, "session-persist");
+      expect(stored.ok).toBe(true);
+      expect(stored.ok && stored.value).toEqual({
+        version: FAILURE_BACKOFF_VERSION,
+        session_id: "session-persist",
+        at: now,
+        estimate: 100000,
+      });
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("failure backoff survives a fresh process mid-cooldown", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-backoff-"));
+    try {
+      const before = createDshRuntime();
+      const now = Date.now();
+      const failing = vi.fn(async () => {
+        throw new Error("transient host error");
+      });
+      const session = sessionRuntime(before, "session-restart");
+      session.pendingCompaction = { cause: "task-complete", estimate: 100000, at: now };
+      session.lastEstimate = 100000;
+      session.contextWindow = 1000000;
+      await maybeEnforceCompaction(
+        payload("session-restart"),
+        deps({ compaction: { compactIfNeeded: failing }, stateDirectory }),
+        before,
+        now,
+        { allowCommandFallback: false },
+      );
+
+      // A restart wipes memory but not the disk record: the fresh process
+      // hydrates the backoff on first touch and stays suppressed instead
+      // of rejoining the host's retry loop.
+      const after = createDshRuntime();
+      await ensureSessionHydrated(stateDirectory, after, "session-restart");
+      const later = sessionRuntime(after, "session-restart");
+      later.pendingCompaction = { cause: "task-complete", estimate: 100000, at: now };
+      later.lastEstimate = 100000;
+      later.contextWindow = 1000000;
+      const compactIfNeeded = vi.fn(async () => ({ ok: true }));
+      const fired = await maybeEnforceCompaction(
+        payload("session-restart"),
+        deps({ compaction: { compactIfNeeded }, stateDirectory }),
+        after,
+        now,
+        { allowCommandFallback: false },
+      );
+      expect(fired).toBe(false);
+      expect(compactIfNeeded).not.toHaveBeenCalled();
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
   });
 });

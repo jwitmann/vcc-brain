@@ -6,6 +6,7 @@ import {
   type DshRuntime,
   isDshStale,
   PENDING_CAUSE_TTL_MS,
+  persistCompactionFailure,
   sessionRuntime,
   shouldSuppressCompactionRequest,
 } from "./runtime.ts";
@@ -207,7 +208,17 @@ export async function maybeEnforceCompaction(
       // and drop the intent.
       runtime.pendingCauses.delete(sessionId);
       if (session.lastEstimate !== null) {
-        session.lastCompactionFailure = { at: now, estimate: session.lastEstimate };
+        await persistCompactionFailure(
+          deps.stateDirectory,
+          runtime,
+          deps,
+          sessionId,
+          now,
+          session.lastEstimate,
+        );
+        // A reload inside the write window must not wipe a live
+        // generation's freshly stashed intent.
+        if (isDshStale(deps)) return false;
       }
       session.pendingCompaction = null;
       return false;
@@ -222,7 +233,15 @@ export async function maybeEnforceCompaction(
     // compaction must stay labeled manual.
     runtime.pendingCauses.delete(sessionId);
     if (session.lastEstimate !== null) {
-      session.lastCompactionFailure = { at: now, estimate: session.lastEstimate };
+      await persistCompactionFailure(
+        deps.stateDirectory,
+        runtime,
+        deps,
+        sessionId,
+        now,
+        session.lastEstimate,
+      );
+      if (isDshStale(deps)) return false;
     }
     session.pendingCompaction = null;
     return false;

@@ -1,7 +1,16 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { failureBackoffGet } from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import { DEFAULT_CONTEXT_MANAGEMENT_CONFIG } from "../src/config.ts";
 import { dispatchSessionEvent, type EventsDeps } from "../src/events.ts";
-import { countSessionCompletedCalls, createDshRuntime, sessionRuntime } from "../src/runtime.ts";
+import {
+  countSessionCompletedCalls,
+  createDshRuntime,
+  ensureSessionHydrated,
+  sessionRuntime,
+} from "../src/runtime.ts";
 
 function deps(overrides: Partial<EventsDeps> = {}): EventsDeps {
   return {
@@ -200,25 +209,105 @@ describe("session-event tool counter", () => {
   });
 
   test("failed compaction arms the backoff and skips the receipt", async () => {
-    const runtime = createDshRuntime();
-    const d = deps({
-      config: { ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG, enabled: true },
-      tokenMeter: {
-        measure: () => ({ totalTokens: 5000 }),
-        contextPressure: () => ({}),
-      },
-    });
-    // Seed an estimate first so the failure has something to arm against.
-    sessionRuntime(runtime, session.id).lastEstimate = 4000;
-    await dispatchSessionEvent(
-      session,
-      { type: "compaction/end", data: { turn: 1, compactionId: "c1", error: "boom" } },
-      d,
-      runtime,
-    );
-    const entry = sessionRuntime(runtime, session.id);
-    expect(entry.lastCompactionFailure).toEqual({ at: expect.any(Number), estimate: 4000 });
-    expect(entry.pendingCompaction).toBe(null);
+    // Isolated state dir: arming now persists a disk record, which must
+    // not leak into later tests hydrating the shared dir.
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-events-"));
+    try {
+      const runtime = createDshRuntime();
+      const d = deps({
+        config: { ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG, enabled: true },
+        stateDirectory,
+        tokenMeter: {
+          measure: () => ({ totalTokens: 5000 }),
+          contextPressure: () => ({}),
+        },
+      });
+      // Seed an estimate first so the failure has something to arm against.
+      sessionRuntime(runtime, session.id).lastEstimate = 4000;
+      await dispatchSessionEvent(
+        session,
+        { type: "compaction/end", data: { turn: 1, compactionId: "c1", error: "boom" } },
+        d,
+        runtime,
+      );
+      const entry = sessionRuntime(runtime, session.id);
+      expect(entry.lastCompactionFailure).toEqual({ at: expect.any(Number), estimate: 4000 });
+      expect(entry.pendingCompaction).toBe(null);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("failed compaction persists the backoff to disk", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-events-"));
+    try {
+      const runtime = createDshRuntime();
+      const d = deps({ stateDirectory });
+      sessionRuntime(runtime, session.id).lastEstimate = 4000;
+      await dispatchSessionEvent(
+        session,
+        { type: "compaction/end", data: { turn: 1, compactionId: "c1", error: "boom" } },
+        d,
+        runtime,
+      );
+      const stored = await failureBackoffGet(stateDirectory, session.id);
+      expect(stored.ok).toBe(true);
+      expect(stored.ok && stored.value?.estimate).toBe(4000);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("successful compaction clears the persisted backoff", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-events-"));
+    try {
+      const runtime = createDshRuntime();
+      const d = deps({ stateDirectory });
+      sessionRuntime(runtime, session.id).lastEstimate = 4000;
+      await dispatchSessionEvent(
+        session,
+        { type: "compaction/end", data: { turn: 1, compactionId: "c1", error: "boom" } },
+        d,
+        runtime,
+      );
+      await dispatchSessionEvent(
+        session,
+        { type: "compaction/end", data: { turn: 1, compactionId: "c2" } },
+        d,
+        runtime,
+      );
+      expect(sessionRuntime(runtime, session.id).lastCompactionFailure).toBeNull();
+      const stored = await failureBackoffGet(stateDirectory, session.id);
+      expect(stored.ok).toBe(true);
+      expect(stored.ok && stored.value).toBeNull();
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("failure backoff hydrates from disk on first touch", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-events-"));
+    try {
+      const before = createDshRuntime();
+      const d = deps({ stateDirectory });
+      sessionRuntime(before, session.id).lastEstimate = 4000;
+      await dispatchSessionEvent(
+        session,
+        { type: "compaction/end", data: { turn: 1, compactionId: "c1", error: "boom" } },
+        d,
+        before,
+      );
+
+      // A restart wipes memory but not the disk record.
+      const after = createDshRuntime();
+      await ensureSessionHydrated(stateDirectory, after, session.id);
+      expect(sessionRuntime(after, session.id).lastCompactionFailure).toEqual({
+        at: expect.any(Number),
+        estimate: 4000,
+      });
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
   });
 
   function completedTurn() {

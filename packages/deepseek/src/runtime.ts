@@ -5,6 +5,11 @@ import {
 } from "@jwitmann/vcc-brain-core/brain-updates";
 import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
+  FAILURE_BACKOFF_VERSION,
+  failureBackoffGet,
+  failureBackoffSet,
+} from "@jwitmann/vcc-brain-core/context/failure-backoff";
+import {
   dedupDeltaTokens,
   EMPTY_TRIGGER_STATE,
   type TriggerKind,
@@ -216,6 +221,16 @@ export async function ensureSessionHydrated(
     }
   }
   session.triggerState = { fired: { ...fired, ...session.triggerState.fired } };
+  // A restart mid-cooldown must not re-request: hydrate a persisted
+  // failure backoff the previous process recorded. Live state wins ties.
+  // Only a readable record seeds; a failed read retries on the next touch
+  // alongside the receipts above.
+  if (session.lastCompactionFailure === null) {
+    const backoff = await failureBackoffGet(stateDirectory, sessionId);
+    if (backoff.ok && backoff.value !== null) {
+      session.lastCompactionFailure = { at: backoff.value.at, estimate: backoff.value.estimate };
+    }
+  }
   runtime.hydrated.add(sessionId);
 }
 
@@ -233,6 +248,34 @@ export async function ensureRefusalReceipt(
     reason: "brain-unavailable",
   });
   if (!written.ok) reportReceiptFailureOnce(runtime, deps, sessionId, "refusal");
+}
+
+// Records a host-reported failed compaction in memory and on disk. The
+// disk record is what keeps a restart mid-cooldown from re-requesting and
+// rejoining the host's retry loop. Best-effort: a failed write resolves
+// through the receipt channel, the in-memory stamp still covers this
+// process. The in-memory mutation lands after the await behind a staleness
+// re-check, so a reload inside the write window leaves no phantom stamp on
+// the live generation's runtime. Three stamp sites share it (pre-step
+// command failure, pre-step throw, compaction-end error); live state wins
+// ties with hydration.
+export async function persistCompactionFailure(
+  stateDirectory: string,
+  runtime: DshRuntime,
+  deps: Pick<DshDeps, "reportReceiptFailure" | "isCurrent">,
+  sessionId: string,
+  at: number,
+  estimate: number,
+): Promise<void> {
+  const written = await failureBackoffSet(stateDirectory, {
+    version: FAILURE_BACKOFF_VERSION,
+    session_id: sessionId,
+    at,
+    estimate,
+  });
+  if (isDshStale(deps)) return;
+  sessionRuntime(runtime, sessionId).lastCompactionFailure = { at, estimate };
+  if (!written.ok) reportReceiptFailureOnce(runtime, deps, sessionId, "compact");
 }
 
 export function reportReceiptFailureOnce(

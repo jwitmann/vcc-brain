@@ -1,3 +1,4 @@
+import { failureBackoffClear } from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import { evaluateTrigger } from "@jwitmann/vcc-brain-core/context/triggers";
 import type { Context } from "@deepseek-ai/cordis";
@@ -11,6 +12,7 @@ import {
   ensureSessionHydrated,
   isDshStale,
   PENDING_CAUSE_TTL_MS,
+  persistCompactionFailure,
   reportReceiptFailureOnce,
   sessionRuntime,
   shouldSuppressCompactionRequest,
@@ -241,12 +243,33 @@ async function handleCompactionEnd(
     // under the same backend, so a later success without a fresh summary
     // still attributes correctly.
     if (session.lastEstimate !== null) {
-      session.lastCompactionFailure = { at: Date.now(), estimate: session.lastEstimate };
+      await persistCompactionFailure(
+        deps.stateDirectory,
+        runtime,
+        deps,
+        sessionId,
+        Date.now(),
+        session.lastEstimate,
+      );
+      // A reload inside the write window must not wipe a live
+      // generation's freshly stashed intent.
+      if (isDshStale(deps)) return;
     }
     session.pendingCompaction = null;
     return;
   }
+  // The attempt resolved: the backoff served its purpose. Both memory and
+  // the disk record clear, so a restart after this point behaves
+  // unsuppressed. The memory clear lands after the await behind a staleness
+  // re-check; a clear failure reports once and compactions continue.
+  // Skipping the receipt below when stale is safe: every live setup holds
+  // its own event subscription, so the live generation processes the same
+  // `compaction/end` and writes the receipt; a torn-down generation never
+  // reaches this handler at all.
+  const cleared = await failureBackoffClear(deps.stateDirectory, sessionId);
+  if (isDshStale(deps)) return;
   session.lastCompactionFailure = null;
+  if (!cleared.ok) reportReceiptFailureOnce(runtime, deps, sessionId, "compact");
   session.pendingCompaction = null;
   // The checkpoint rewrote history: refresh the preamble without gates.
   session.preambleRefreshPending = true;
