@@ -1,66 +1,90 @@
-# Review — compaction anchor (2026-11-29 session, branch `feat/compaction-anchor`)
+# Review — compaction anchor (2026-11-29 session, branch `feat/compaction-anchor`, second pass)
 
 ## Scope
 
-Product code + docs. Deterministic task-anchor channel for VCC compaction
-(spec: `.vcc-brain-shared/specs/compaction-anchor.md`):
+Product code + docs. Deterministic task-anchor channel for VCC compaction.
+Every file changed this session (branch `main...HEAD`, 24 files):
 
-- Core: `packages/core/src/context/anchor.ts` (new: `anchorSet`/`anchorGet`/
-  `anchorClear`, `renderAnchorView`, `renderAnchorResumeSection`, deepened
-  record guard, line sanitization), `anchor.test.ts` (new, 8 tests),
-  `compaction.ts` (`anchorView` field + verbatim rule), `compaction.test.ts`
-  (explicit nulls + 2 new tests), `preamble-v1/v2.ts` (resume tenet line),
-  `package.json` (`./context/anchor` export).
-- OpenCode adapter: `src/anchor.ts` (new: `stageAnchor`/
-  `consumeStagedAnchor`/`loadSessionAnchor`, retain-on-write-failure),
-  `compaction.ts` (consume in hook, `onAnchorWritten` eviction callback),
-  `preamble.ts` (anchor resume section via shared core renderer),
-  `tool.ts` (`vcc-brain-anchor` stage/clear producer tool),
-  `runtime.ts` (`PendingAnchor` as `Omit<AnchorRecord, ...>`),
-  `index.ts`/`refresh.ts` (stateDirectory + cache eviction wiring),
-  tests (`anchor.test.ts` new incl. retain-on-failure; preamble resume
-  tests; tool stage/clear test; updated counts/removal list).
-- DeepSeek: `shaping.ts` (explicit `anchorView: null`, byte-identical).
-- Docs: new `compaction-anchor.md` spec, catalog entry, opencode-v2
-  `implementation.md` Task Anchor binding section.
+- `.dev-framework/review.md` — this artifact (committed prior pass, rewritten now).
+- `.vcc-brain-shared/catalog.md` — catalog entry for the new spec.
+- `.vcc-brain-shared/specs/compaction-anchor.md` (new) — standalone contract:
+  session-namespaced file-backed anchor KV, lifecycle, staleness-as-id-check,
+  shaping view, resume rule, host bindings, adversarial test.
+- `.vcc-brain-shared/specs/opencode-v2/implementation.md` — Task Anchor
+  binding section + date bump.
+- `.vcc-brain/specs/working-state.md` — private session notes (git-ignored,
+  not committable; covered here for completeness).
+- `packages/core/package.json` — `./context/anchor` export entry.
+- `packages/core/src/context/anchor.ts` (new) — `anchorSet`/`anchorGet`/
+  `anchorClear`, `renderAnchorView`, `renderAnchorResumeSection`,
+  deepened record guard, line sanitization.
+- `packages/core/src/context/anchor.test.ts` (new, 8 tests).
+- `packages/core/src/context/compaction.ts` — `anchorView` field + verbatim rule.
+- `packages/core/src/context/compaction.test.ts` — explicit nulls + 2 new tests.
+- `packages/core/src/prompts/preamble-v1.ts`, `preamble-v2.ts` — resume tenet line.
+- `packages/core/src/utils.ts` — shared `isStringArray` guard export.
+- `packages/deepseek/src/shaping.ts` — explicit `anchorView: null` (byte-identical).
+- `packages/opencode-v2/src/anchor.ts` (new) — `stageAnchor`/
+  `consumeStagedAnchor` (retain-on-write-failure)/`loadSessionAnchor`.
+- `packages/opencode-v2/src/compaction.ts` — consume in hook, `onAnchorWritten`.
+- `packages/opencode-v2/src/index.ts` — stateDirectory, cache eviction, tool registration.
+- `packages/opencode-v2/src/preamble.ts` — anchor resume section via core renderer.
+- `packages/opencode-v2/src/refresh.ts` — stateDirectory passthrough.
+- `packages/opencode-v2/src/runtime.ts` — `PendingAnchor` as `Omit<AnchorRecord, ...>`.
+- `packages/opencode-v2/src/tool.ts` — `vcc-brain-anchor` stage/clear producer tool.
+- `packages/opencode-v2/test/anchor.test.ts` (new, 4 tests incl. retain-on-failure).
+- `packages/opencode-v2/test/compaction.test.ts` — `onAnchorWritten: null` in DEPS.
+- `packages/opencode-v2/test/index.test.ts` — tool count 7, removal list +anchor.
+- `packages/opencode-v2/test/preamble.test.ts` — stateDirectory + 2 resume tests.
+- `packages/opencode-v2/test/tool.test.ts` — anchor tool stage/clear test, `rm` mock.
+- Note: gate-listed `packages/core/src/context/store.ts` has zero diff vs main
+  (verified `git diff main...HEAD --name-only`); transient tracker entry, no change.
 
 ## Cadence applied
 
-Full battery: pattern-guardian, style-enforcer, code-reviewer as parallel
-subagents on `main...HEAD`, then fixes, then re-run of affected scopes.
-Markdown lint on changed docs.
+Full battery, second pass on the fix deltas (first-pass reports reused where
+scope unchanged): style-enforcer, pattern-guardian, code-reviewer as parallel
+subagents; test-grounder evidence below. Markdown lint on changed docs.
 
 ## Findings and resolutions
 
-- Pattern (no blocking): `PendingAnchor` duplicated core shape → resolved
-  as `Omit<AnchorRecord, "version" | "session_id" | "written_at">`.
-- Style blocking: multi-line `AnchorClearError` return → extracted named
-  `AnchorClearError` union. Style blocking (rejected with evidence):
-  H1/H2 in spec vs H3 rule — sibling specs (`commands.md`, `preamble.md`,
-  `index-staleness.md`) all use H1/H2; established convention wins.
-- Style should-fix: hand-built preamble section duplicated core renderer →
-  resolved with core-owned `renderAnchorResumeSection`.
-- Code-reviewer should-fix, all resolved: (1) no producer / no clear
-  caller → new `vcc-brain-anchor` agent tool (stage/clear); (2)
-  consume-then-write lost staged data on failure → delete only on success,
-  retain + receipt warn otherwise (locked by test); (3) unsanitized staged
-  strings forge lines → `sanitizeAnchorLine` at render; (4) shallow guard
-  vs `renderAnchorView` assumptions → full element-type validation; (5)
-  preamble cache staleness with refresh off → `onAnchorWritten` eviction
-  callback wired to `cache.delete`.
+- Style should-fix: `as` casts in anchor tool after manual guards → narrowed
+  into typed `const ...Raw: unknown` locals, guarded, then assigned (no casts).
+- Style/pattern should-fix (same finding, both reporters): local `isStringArray`
+  duplicated in `tool.ts` vs core `anchor.ts` → exported from core `utils.ts`
+  (alongside `isRecord`), reused in tool + guard; `isAnchorRecord` rewritten
+  cast-free on `isRecord` with dot access (also satisfies `useLiteralKeys`).
+- Style should-fix: untyped test helpers → `stagedFields(): PendingAnchor`,
+  `sampleRecord(): AnchorRecord`, typed `silentDeps`.
+- Style note rejected (out of scope, pre-existing): `let sequence` in `tool.ts`
+  recall-cross section is not this branch's code; untouched.
+- Style claim rejected with evidence (unchanged): H1/H2 in specs matches all
+  sibling specs (`commands.md`, `preamble.md`, `index-staleness.md`).
+- Pattern: `PendingAnchor` duplication resolved via `Omit`; render ownership
+  single-sourced in core; anchor tool registration matches sibling conventions
+  (codemode false, hyphenated name, full-mode-only, stand-down covered).
+- Code-reviewer final pass: Blocking none, should-fix none. Verified sound:
+  tool validation chain, retain-on-failure, eviction-only-on-success, cache
+  closure scope, strict version check, `memfs.rm` real (24 tool tests pass).
 
-## Verification
+## Test-grounder evidence (commands actually run)
 
+- Fail-without: 3 tests failed mid-session before the wiring/count updates
+  (`toolTransform` 6→7, stand-down removal list, session-tool-names list),
+  all pass after — the tests track the change. New suites import branch-only
+  modules (`context/anchor`, `registerAnchorTool`), so they cannot pass
+  without this change.
+- `bun run test` on the 4 anchor-touched suites: 39/39 pass.
 - `bun run check packages/core`: green (19 files, 187 tests).
 - `bun run check packages/opencode-v2`: green (21 files, 198 tests).
 - `bun run check packages/deepseek`: green (9 files, 77 tests).
 - Root `bun run check`: green (71 files, 640 tests).
-- Adversarial proof script: hostile summary without anchor header →
-  resume section still recovers plan path + current entry from disk.
+- Adversarial proof script: hostile summary without anchor header → resume
+  section still recovers plan path + current entry from disk.
 - `markdownlint-cli2` (repo config): 117 files, 0 issues.
 
 ## Resolution
 
-All blocking and should-fix items addressed and re-verified. No open
-findings. Ready to commit on `feat/compaction-anchor`; no push per
+All blocking (none) and should-fix items resolved and re-verified this
+session. Committing the fix delta on `feat/compaction-anchor`; no push per
 standing rules.

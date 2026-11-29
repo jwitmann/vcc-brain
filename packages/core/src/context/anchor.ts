@@ -15,7 +15,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { isSafePathSegment } from "./store.ts";
-import { failure, success, type Result } from "../utils.ts";
+import { failure, isRecord, isStringArray, success, type Result } from "../utils.ts";
 
 export const ANCHOR_VERSION = 1;
 
@@ -50,30 +50,28 @@ function anchorPath(stateDirectory: string, sessionID: string): string {
   return join(stateDirectory, "context-anchor", `${sessionID}.json`);
 }
 
-function isStringArray(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every(entry => typeof entry === "string");
-}
-
 function isAnchorRecord(value: unknown): value is AnchorRecord {
-  if (typeof value !== "object" || value === null) {
+  if (!isRecord(value)) {
     return false;
   }
-  const record = value as Record<string, unknown>;
-  const checklist = record["checklist"];
-  const workingTree = record["working_tree"];
-  const midThrough = record["mid_through"];
+  const checklist = value.checklist;
+  const workingTree = value.working_tree;
+  const midThrough = value.mid_through;
+  if (!isRecord(checklist)) {
+    return false;
+  }
+  const done = checklist.done;
+  const next = checklist.next;
+  const current = checklist.current;
   return (
-    record["version"] === ANCHOR_VERSION
-    && typeof record["session_id"] === "string"
-    && typeof record["task_id"] === "string"
-    && typeof record["written_at"] === "string"
-    && isStringArray(record["plan_paths"])
-    && typeof checklist === "object"
-    && checklist !== null
-    && isStringArray((checklist as Record<string, unknown>)["done"])
-    && isStringArray((checklist as Record<string, unknown>)["next"])
-    && ((checklist as Record<string, unknown>)["current"] === null
-      || typeof (checklist as Record<string, unknown>)["current"] === "string")
+    value.version === ANCHOR_VERSION
+    && typeof value.session_id === "string"
+    && typeof value.task_id === "string"
+    && typeof value.written_at === "string"
+    && isStringArray(value.plan_paths)
+    && isStringArray(done)
+    && isStringArray(next)
+    && (current === null || typeof current === "string")
     && (workingTree === null || isStringArray(workingTree))
     && (midThrough === null || typeof midThrough === "string")
   );

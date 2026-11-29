@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { consumeStagedAnchor, loadSessionAnchor, stageAnchor } from "../src/anchor.ts";
-import { createContextRuntime } from "../src/runtime.ts";
+import { createContextRuntime, type PendingAnchor } from "../src/runtime.ts";
 
 let stateDirectory: string;
 
@@ -16,7 +16,7 @@ afterEach(async () => {
   await rm(stateDirectory, { recursive: true, force: true });
 });
 
-function stagedFields() {
+function stagedFields(): PendingAnchor {
   return {
     task_id: "docs/plans/29-pi-adapter.md",
     plan_paths: ["docs/plans/29-pi-adapter.md"],
@@ -26,7 +26,10 @@ function stagedFields() {
   };
 }
 
-const silentDeps = {
+const silentDeps: Pick<
+  Parameters<typeof consumeStagedAnchor>[3],
+  "reportReceiptFailure" | "isCurrent"
+> = {
   reportReceiptFailure: () => {},
   isCurrent: () => true,
 };

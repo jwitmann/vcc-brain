@@ -7,7 +7,7 @@ import {
   pruneOmissions,
   readOmission,
 } from "@jwitmann/vcc-brain-core/context/store";
-import { isRecord } from "@jwitmann/vcc-brain-core/utils";
+import { isRecord, isStringArray } from "@jwitmann/vcc-brain-core/utils";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import {
   classifySnapshotStore,
@@ -580,58 +580,42 @@ export async function registerAnchorTool(
         if (!isStringArray(input.plan_paths)) {
           return { content: "Missing required input: plan_paths must be an array of strings." };
         }
-        const done = input.done === undefined ? [] : input.done;
-        const next = input.next === undefined ? [] : input.next;
-        if (!isStringArray(done) || !isStringArray(next)) {
+        const doneRaw: unknown = input.done === undefined ? [] : input.done;
+        const nextRaw: unknown = input.next === undefined ? [] : input.next;
+        if (!isStringArray(doneRaw) || !isStringArray(nextRaw)) {
           return { content: "Invalid input: done and next must be arrays of strings." };
         }
-        if (
-          input.current !== undefined
-          && input.current !== null
-          && typeof input.current !== "string"
-        ) {
+        const done: readonly string[] = doneRaw;
+        const next: readonly string[] = nextRaw;
+        const currentRaw: unknown =
+          input.current === undefined || input.current === null ? null : input.current;
+        if (currentRaw !== null && typeof currentRaw !== "string") {
           return { content: "Invalid input: current must be a string or null." };
         }
-        if (
-          input.working_tree !== undefined
-          && input.working_tree !== null
-          && !isStringArray(input.working_tree)
-        ) {
+        const current: string | null = currentRaw;
+        const workingTreeRaw: unknown =
+          input.working_tree === undefined || input.working_tree === null
+            ? null
+            : input.working_tree;
+        if (workingTreeRaw !== null && !isStringArray(workingTreeRaw)) {
           return { content: "Invalid input: working_tree must be an array of strings or null." };
         }
-        if (
-          input.mid_through !== undefined
-          && input.mid_through !== null
-          && typeof input.mid_through !== "string"
-        ) {
+        const workingTree: readonly string[] | null = workingTreeRaw;
+        const midThroughRaw: unknown =
+          input.mid_through === undefined || input.mid_through === null ? null : input.mid_through;
+        if (midThroughRaw !== null && typeof midThroughRaw !== "string") {
           return { content: "Invalid input: mid_through must be a string or null." };
         }
+        const midThrough: string | null = midThroughRaw;
         stageAnchor(deps.runtime, toolContext.sessionID, {
           task_id: input.task_id,
           plan_paths: input.plan_paths,
-          checklist: {
-            done,
-            current:
-              input.current === undefined || input.current === null
-                ? null
-                : (input.current as string),
-            next,
-          },
-          working_tree:
-            input.working_tree === undefined || input.working_tree === null
-              ? null
-              : (input.working_tree as readonly string[]),
-          mid_through:
-            input.mid_through === undefined || input.mid_through === null
-              ? null
-              : (input.mid_through as string),
+          checklist: { done, current, next },
+          working_tree: workingTree,
+          mid_through: midThrough,
         });
         return { content: "Task anchor staged for the next compaction." };
       },
     });
   });
-}
-
-function isStringArray(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every(entry => typeof entry === "string");
 }
