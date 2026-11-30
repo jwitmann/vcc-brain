@@ -1,6 +1,6 @@
 # Pi Adapter Implementation
 
-Last Updated: November 30, 2026
+Last Updated: December 1, 2026
 
 How `@jwitmann/vcc-brain-pi` binds the general adapter contract with first-class Pi support. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md). Behavioral deviations are recorded against the reference implementation, not other bindings.
 
@@ -16,9 +16,9 @@ vcc-brain-helper install pi
 
 Helper invokes `pi install npm:@jwitmann/vcc-brain-pi`. The unversioned source participates in Pi's native package update flow. Local development registers the package root, either persistently as a local package source or per run with `-e packages/pi`; never register the npm package and local path together.
 
-## Feature Scope (Tier 2)
+## Feature Scope (Tier 1)
 
-Pi is a Tier 2 adapter: memory injection, setup commands, footer status, and native updates. It intentionally has no context management and no cross-session recall — those are Tier 1 (OpenCode V2, DeepSeek) surfaces. Provided surfaces:
+Pi is a Tier 1 adapter: memory injection, setup commands, footer status, native updates, plus full context management (trim), compaction shaping and observation, per-session snapshot with recall and search tools, cross-session recall, brain updates, and preamble refresh. Provided surfaces:
 
 - Immutable core-rendered preamble injection on every outgoing model call
 - Canonical all-or-nothing load diagnostic and visible recovery cue
@@ -27,6 +27,12 @@ Pi is a Tier 2 adapter: memory injection, setup commands, footer status, and nat
 - Instruction-based command handoff and agent-driven repair workflow
 - Harness status UI with local-build or package-version identity
 - Helper-managed installation and harness-native package updates
+- Outputs-only trim with omission store and `read_omitted` recovery
+- Threshold triggers with shaped self-requested compactions
+- Compaction observation receipts for host-driven cuts
+- Per-session snapshot with `vcc-brain-recall` and `vcc-brain-search` tools
+- Cross-session recall via `vcc-brain-search-sessions` and `vcc-brain-recall-session` (helper subprocess)
+- Brain-update reminders and preamble refresh on the `context` event
 
 ## Preamble Injection
 
@@ -56,9 +62,30 @@ Pi does not expose native package-update results through `ExtensionAPI`, so the 
 
 Pi checks mutable package sources asynchronously at interactive startup and displays its native update notification when a package update exists. VCC Brain does not perform a package registry check or mutate Pi's shared package store. Users apply updates with `pi update --extensions`; local and version-pinned package sources remain under Pi's rules.
 
+## Context Management
+
+Config lives in the Pi settings file (`~/.pi/agent/settings.json`, `"vcc-brain": { "contextManagement": ..., "brainUpdates": ..., "preambleRefresh": ... }`); an absent file or absent block means the disabled default. A present block with wrong-typed values fails loud (notify plus skip), never silently falls back. Sources: `context-config.ts`, `brain-config.ts`, `context-handler.ts`.
+
+- Trim runs on the `context` event and is outputs-only: only completed non-error `toolResult` messages with non-empty text outside the trailing keep window are candidates. Tool-call inputs, user messages, and error results are never touched. Elided payloads persist in the omission store at `<sessionDir>/vcc-brain/omitted` (core `storeOmissions`, content-ID notices) and come back through the `read_omitted` recovery tool. Sources: `context-trim.ts`, `context-handler.ts`.
+- Threshold triggers evaluate host-reported usage (`getContextUsage`) through core `evaluateTrigger`: `turn_end` feeds the `request` event, `agent_end` feeds `task-complete` (gated by `compactOnComplete` plus floor in core). A firing trigger self-requests `ctx.compact()` with `CompactOptions.customInstructions` carrying the Brain-referencing shaped prompt — this is where Pi shaping lands, because `session_before_compact` offers no shaping return. Dedup is per session (core `TriggerState`) and resets on session shutdown. Source: `triggers.ts`.
+- Compaction observation records host-driven cuts: `session_compact` appends a `CompactReceipt` with engine `unknown` (a host-chosen backend the adapter cannot see) so Pi compactions stay auditable in the same log as trims. Compaction decisions (cancel or override) stay with the host and pi-tuck; VCC Brain never grows a competing compactor. When context management is disabled the adapter stays fully silent. Source: `compaction-shaping.ts`.
+- Per-session snapshot: after trim, the `context` handler cleans Pi messages (`cleanPiMessage`: user text, assistant `text`/`thinking`/`toolCall`, `toolResult` with image bytes dropped and unknown part types kept as labels) and persists the envelope (`version`, `messages`, `count`, `lastID?`, `writtenAt`) growth-guarded via `rememberPiSnapshot`. The snapshot feeds the `vcc-brain-recall` (`seq`, `result`, `checkpoint` references) and `vcc-brain-search` (pattern plus budget rendering) tools. Seqs are positional 1-based ordinals — see Remaining Gaps. Source: `recall-snapshot.ts`.
+- Preamble refresh and brain-update reminders evaluate per `context` event after trim, mirroring the opencode-v2 preamble hook order (refresh, then the nudge). Deviations: no generation counter exists on this host so config gates are the only staleness protection; the host exposes no prompt-cache report so the cold-cache gate always passes while the estimate floor still applies. A compaction landing arms a one-shot refresh bypass (`markPiRefreshPending`) because the cache flushed by construction. Sources: `refresh.ts`, `brain-config.ts`.
+
+## Cross-Session Recall
+
+Thin helper-subprocess tools mirroring `packages/opencode-v2/src/tool.ts`: `vcc-brain-search-sessions` and `vcc-brain-recall-session` validate input, invoke `vcc-brain-helper recall-cross query|recall` via `execFile` (overridable with `VCC_BRAIN_HELPER_BIN`), and return stdout. All sqlite and session-store access lives in the Helper CLI; results require one `vcc-brain-helper recall-cross index` run on the machine first. The Helper Pi ingester (`packages/helper/src/commands/recall-cross/pi.ts`) reads `~/.pi/agent/sessions/<slug>/*.jsonl` (system entries skipped, recall-tool self-pollution guarded, ordinal seqs) under `pi:` source keys; the DSH orphan sweep excludes `pi:` keys so the three sweeps stay disjoint. Source: `search-sessions.ts`.
+
+## Remaining Gaps
+
+- No deterministic verbatim override: the VCC region compiler (`compaction-compiler.ts`) is written against OpenCode request parts and has no Pi-message port yet. Until one lands, every Pi compaction is a shaped host summary. Blocked behind a host lever too: `session_before_compact` on Pi 0.85.1 returns only `{ cancel?, compaction? }`, with no summary shaping return.
+- Snapshot seq alignment: recall seqs are positional ordinals while OpenCode routes seq assignment through `toCompilerNode` so recall seqs match checkpoint `(seq N)` pointers. Pi has no checkpoints yet; the shaping round that lands them must revisit seq assignment so the two agree.
+
 ## Differences From Reference
 
-Pathway selections: bundled-core resolution (bundled into the package with Pi's runtime packages as `"*"` peers), transform injection as a prepended synthetic user message, slash commands, footer status UI, and harness-native updates through Pi's startup notification and `pi update --extensions`. All are accepted reference pathways; there are no behavioral deviations.
+Pathway selections: bundled-core resolution (bundled into the package with Pi's runtime packages as `"*"` peers), transform injection as a prepended synthetic user message, slash commands, footer status UI, and harness-native updates through Pi's startup notification and `pi update --extensions`. All are accepted reference pathways.
+
+Behavioral notes against the reference (not deviations from other bindings): trim is outputs-only (Pi `AgentMessage` shapes do not match core's `RequestMessage` part model, so planning is a thin Pi-side collector over the shared omission contracts rather than the turn-aware core planner); trigger evaluation rides `turn_end`/`agent_end` plus host `getContextUsage` instead of request events plus a hand-rolled estimator; shaping rides self-requested `ctx.compact({ customInstructions })` instead of a hook return; refresh has no generation counter and no cache report; cross-session recall shells to the Helper instead of reading the store in-process.
 
 ### Potential Compaction Source
 
@@ -89,8 +116,8 @@ Pathway selections: bundled-core resolution (bundled into the package with Pi's 
 
 ## Verification
 
-- Pi unit coverage verifies pending-render coalescing, stable synthetic messages, canonical diagnostics, fatal aborts, session reset, footer lifecycle, all three instruction-based commands, and duplicate-name behavior.
-- Helper integration coverage verifies construction of `pi install npm:@jwitmann/vcc-brain-pi` through a live child process.
+- Pi unit coverage verifies pending-render coalescing, stable synthetic messages, canonical diagnostics, fatal aborts, session reset, footer lifecycle, all three instruction-based commands, duplicate-name behavior, outputs-only trim with omission recovery, threshold triggers with shaped self-requested compaction, compaction observation receipts, per-session snapshot with recall and search tools, brain-update and refresh config, preamble refresh with the compaction bypass, pi-tuck namespace guards, and cross-session recall tools.
+- Helper integration coverage verifies construction of `pi install npm:@jwitmann/vcc-brain-pi` through a live child process, plus Pi JSONL session ingest (user, assistant-text, and tool-result turns with recall-tool self-pollution guard) behind the `recall-cross` index, query, forget, and `--harness pi` surfaces.
 - The built npm package contains only `dist`, package metadata, and its README; `vcc-brain-core` is bundled with no runtime package import.
 - Pi 0.84.2 loads both the package root and built entry. The integration mechanism and differences were also verified against Pi 0.85.1 source.
 - Release validation should repeat model-boundary faux-provider coverage for retries, compaction, session replacement, `/reload`, and independently spawned subagents, plus isolated installation after the npm version exists.
