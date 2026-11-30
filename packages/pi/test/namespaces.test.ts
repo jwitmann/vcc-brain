@@ -53,7 +53,7 @@ test("registers only preamble, lifecycle, and setup surfaces", () => {
   const { events, commands, tools } = captureRegistrations();
   expect(events.sort()).toEqual(["context", "session_shutdown", "session_start"]);
   expect(commands.sort()).toEqual([...VCC_BRAIN_COMMAND_NAMES].sort());
-  expect(tools).toEqual(["vcc-brain-read_omitted"]);
+  expect(tools).toEqual(["vcc-brain-read_omitted", "vcc-brain-recall", "vcc-brain-search"]);
 });
 
 test("claims no pi-tuck command or compaction event namespace", () => {

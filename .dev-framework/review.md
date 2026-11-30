@@ -1,27 +1,29 @@
-# Review — Pi Tier-1 round 2 (trim wiring + read_omitted)
+# Review — Pi Tier-1 round 3 (snapshot + recall/search tools)
 
 ## Scope (this session)
 
-- `packages/pi/src/context-trim.ts` — refactored to core two-phase shape: `planPiTrim` collects `PiTrimRequest[]`, `buildPiTrimNotices(requests, ids)` maps store-assigned IDs to replacements. Payloads the store rejects keep original content.
-- `packages/pi/src/context-handler.ts` (new) — `loadPiContextConfig` (`~/.pi/agent/settings.json` → `vcc-brain.contextManagement`, fail-loud), `trimPiMessages` (store-first via `storeOmissions`, count-capped `pruneOmissions`, `TrimReceipt`), `maybeTrimPiContext` (single-handler trim pass), `registerPiContextManagement` (`vcc-brain-read_omitted` tool with `details: null` per `AgentToolResult`).
-- `packages/pi/src/index.ts` — single `context` handler runs trim (best-effort) then prepends the cached preamble; no second `context` registration.
-- `packages/pi/test/context-trim.test.ts` — 8 tests (two-phase build drops store-rejected requests; config parse accept/reject).
-- `packages/pi/test/namespaces.test.ts` — mock gains `registerTool`; asserts exactly `["vcc-brain-read_omitted"]` plus continued pi-tuck non-collision (comment updated: no competing compactor, trim + recovery tool allowed).
-- `packages/pi/test/index.test.ts` — mock gains `registerTool` + `sessionManager` (`getSessionId`/`getSessionDir`); trim stays off in these tests (no settings block → disabled default).
-- Not in scope: snapshot/recall tools, `session_before_compact` shaping, triggers, brain updates/refresh, cross-session recall — next rounds.
+- `packages/pi/src/recall-snapshot.ts` (new) — Pi-side snapshot/cleaning/recall module on core `recall`/`search` contracts:
+  - `cleanPiMessage` projects Pi `user`/`assistant`/`toolResult` messages (text, thinking→reasoning, toolCall, image→media label) to the shared cleaned-message envelope shape (`version`, `messages`, `count`, `lastID?`, `writtenAt`, version 1).
+  - `rememberPiSnapshot`/`writePiSnapshot`/`readPiSnapshot`/`piSnapshotNeedsWrite` — same growth-guarded best-effort semantics as opencode-v2; per-session file under `<sessionDir>/vcc-brain/context-snapshot/<sessionID>.json`.
+  - `toPiSnapshotEvents` assigns positional 1-based seqs (documented deviation: no `toCompilerNode` checkpoint alignment — Pi has no checkpoints yet; the shaping round must revisit this).
+  - `resolvePiRecallSelections`/`recallFromPiSnapshot`/`searchPiSnapshot` + Pi reply formatters; `result` references require `tool/result` event type (same as core).
+- `packages/pi/src/context-handler.ts` — snapshot maintenance in `maybeTrimPiContext` (untrimmed messages, before trim; per-session `PiSnapshotSeen` guard), plus `vcc-brain-recall` (`type`/`id`) and `vcc-brain-search` (`pattern`) tools with `details: null` and invalid-pattern handling.
+- `packages/pi/src/index.ts` — `session_shutdown` resets the snapshot guard (`resetPiSnapshotSeen`, scoped then global fallback).
+- `packages/pi/test/recall-snapshot.test.ts` (new) — 9 tests: role projection, empty/non-message drops, thinking/media mapping, write/read round-trip, growth-guard skip, missing→null, seq recall verbatim, result accept/reject, search hits with seq pointers.
+- `packages/pi/test/namespaces.test.ts` — tools now exactly `["vcc-brain-read_omitted", "vcc-brain-recall", "vcc-brain-search"]`; pi-tuck non-collision intact.
+- Not in scope: `session_before_compact` shaping, turn triggers, brain updates/refresh, cross-session recall — next rounds.
 
 ## Findings and resolutions
 
-- Typecheck drove the fixes: `AgentToolResult` requires `details` (added `details: null`); `readOmission` value can be `null` (treated as unreadable with reason).
-- Single-handler decision: two `context` registrations would risk replacement clobbering, so trim runs inside the existing preamble handler (`maybeTrimPiContext`), not a second `pi.on("context")`.
-- Receipt shape conforms to core `TrimReceipt` (`trigger: "ratio"`, `tokens`/`removed` = measured removed tokens, `omissions`); `appendReceipt(receiptRoot, sessionID, …)` matches the `(root, sessionID, receipt)` signature.
-- Store root is per-session (`<sessionDir>/vcc-brain/omitted`); session identity from `sessionManager.getSessionId()`/`getSessionDir()`.
+- Read the opencode-v2 `compaction-snapshot.ts` + `tool.ts` recall/search sections first and mirrored them; Pi-local cleaning only where message shapes diverge.
+- `readOmission`-style null handling reused for snapshot classify (`failed`/`empty`/`ready` never diverge per tool).
+- Core `resolveRecallReference` drives `result` validation structurally — Pi event type string is exactly `"tool/result"`.
 
 ## Review battery
 
 | Reviewer | Session | Status | Outcome |
 |----------|---------|--------|---------|
-| typecheck+tests | this round | green | `check.sh packages/pi`: 0 `error TS`, 4 files / 19 tests pass |
-| fail-before | this round | proven | pre-mock-update run: 7 failed (registerTool missing, sessionManager missing) → post-fix 19 passed |
+| typecheck+tests | this round | green | `check.sh packages/pi`: 0 `error TS`, 5 files / 28 tests pass |
+| fail-before | this round | proven | seq-base mutation (`+1` → `+0`): 3 failed (recall/search); restored → 28 passed |
 
-- `bun run check packages/pi`: green (4 files, 19 tests). Root `bun run check` re-runs before release.
+- Root `bun run check` re-runs before release.

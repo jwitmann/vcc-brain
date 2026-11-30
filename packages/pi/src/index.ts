@@ -9,7 +9,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import packageJson from "../package.json" with { type: "json" };
 import { registerCommands } from "./commands.ts";
-import { maybeTrimPiContext, registerPiContextManagement } from "./context-handler.ts";
+import {
+  maybeTrimPiContext,
+  registerPiContextManagement,
+  resetPiSnapshotSeen,
+} from "./context-handler.ts";
 
 export default function operatorPi(pi: ExtensionAPI): void {
   let message: Awaited<ReturnType<typeof renderMessage>> | null = null;
@@ -70,6 +74,11 @@ export default function operatorPi(pi: ExtensionAPI): void {
     pending = null;
     recoveryNoticeShown = false;
     failureNoticeShown = false;
+    try {
+      resetPiSnapshotSeen(context.sessionManager.getSessionId());
+    } catch {
+      resetPiSnapshotSeen();
+    }
   });
 }
 

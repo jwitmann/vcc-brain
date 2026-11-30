@@ -18,6 +18,18 @@ import {
   parsePiContextManagementBlock,
   type PiContextManagementConfig,
 } from "./context-config.ts";
+import {
+  classifyPiSnapshotStore,
+  formatPiRecallReply,
+  formatPiSearchReply,
+  InvalidSearchPatternError,
+  readPiSnapshot,
+  recallFromPiSnapshot,
+  rememberPiSnapshot,
+  resolvePiRecallSelections,
+  searchPiSnapshot,
+  type PiSnapshotSeen,
+} from "./recall-snapshot.ts";
 import { buildPiTrimNotices, planPiTrim, type PiTrimMessage } from "./context-trim.ts";
 
 // Pi context-management wiring: trim-on-context plus the read_omitted
@@ -72,9 +84,30 @@ export async function loadPiContextConfig(
   return result.value;
 }
 
-export function piStateRoots(sessionDir: string): { omittedRoot: string; receiptRoot: string } {
+export function piStateRoots(sessionDir: string): {
+  readonly omittedRoot: string;
+  readonly receiptRoot: string;
+  readonly snapshotRoot: string;
+} {
   const base = join(sessionDir, "vcc-brain");
-  return { omittedRoot: join(base, "omitted"), receiptRoot: join(base, "receipts") };
+  return {
+    omittedRoot: join(base, "omitted"),
+    receiptRoot: join(base, "receipts"),
+    snapshotRoot: join(base, "context-snapshot"),
+  };
+}
+
+// Growth-guard state for per-turn snapshot maintenance: the last
+// successfully written snapshot's identity per session. Reset on session
+// shutdown so a reused session ID never inherits a stale guard.
+const piSnapshotSeen = new Map<string, PiSnapshotSeen>();
+
+export function resetPiSnapshotSeen(sessionID?: string): void {
+  if (sessionID === undefined) {
+    piSnapshotSeen.clear();
+    return;
+  }
+  piSnapshotSeen.delete(sessionID);
 }
 
 // Applies one trim pass over mutable Pi messages. Returns how many payloads
@@ -167,6 +200,143 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
       return { content: [{ type: "text", text: result.value }], details: null };
     },
   });
+
+  pi.registerTool({
+    name: "vcc-brain-recall",
+    label: "VCC Brain Recall",
+    description:
+      "Restore the exact original content of this session's history from the per-session snapshot. "
+      + 'Takes a reference type and id: type "seq" with a seq selection like "3-7"; '
+      + 'type "result" with a tool-result seq like "3"; type "checkpoint" with an '
+      + 'ordinal like "1" (1 = oldest). Only works after the first snapshot write in this session.',
+    parameters: Type.Object({ type: Type.String(), id: Type.String() }),
+    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+      const input = params as { readonly type?: unknown; readonly id?: unknown };
+      if (input.type !== "seq" && input.type !== "result" && input.type !== "checkpoint") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Missing or invalid input: type must be one of seq, result, checkpoint.",
+            },
+          ],
+          details: null,
+        };
+      }
+      if (typeof input.id !== "string" || input.id.trim() === "") {
+        return { content: [{ type: "text", text: "Missing required input: id." }], details: null };
+      }
+      let snapshotRoot: string;
+      let sessionID: string;
+      try {
+        sessionID = ctx.sessionManager.getSessionId();
+        snapshotRoot = piStateRoots(ctx.sessionManager.getSessionDir()).snapshotRoot;
+      } catch {
+        return {
+          content: [{ type: "text", text: "Could not determine the current Pi session." }],
+          details: null,
+        };
+      }
+      const classified = classifyPiSnapshotStore(await readPiSnapshot(snapshotRoot, sessionID));
+      if (classified.status === "failed") {
+        return {
+          content: [{ type: "text", text: "Could not read snapshot for this session." }],
+          details: null,
+        };
+      }
+      if (classified.status === "empty") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "No snapshot yet for this session. Recall is available after the first context event.",
+            },
+          ],
+          details: null,
+        };
+      }
+      const resolved = resolvePiRecallSelections(classified.messages, input.type, input.id);
+      if (resolved.errors.length > 0 || resolved.selections.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: resolved.errors.length > 0 ? resolved.errors.join("; ") : "Nothing to recall.",
+            },
+          ],
+          details: null,
+        };
+      }
+      const recalled = recallFromPiSnapshot(classified.messages, resolved.selections);
+      return {
+        content: [{ type: "text", text: formatPiRecallReply(input.type, input.id, recalled) }],
+        details: null,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "vcc-brain-search",
+    label: "VCC Brain Search",
+    description:
+      "Search this session's history by keyword or regex. "
+      + "Returns matching events with (seq N) pointers; use vcc-brain-recall to "
+      + "restore any hit's full original content. Only works after the first snapshot write in this session.",
+    parameters: Type.Object({ pattern: Type.String() }),
+    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+      const input = params as { readonly pattern?: unknown };
+      if (typeof input.pattern !== "string" || input.pattern.trim() === "") {
+        return {
+          content: [{ type: "text", text: "Missing required input: pattern." }],
+          details: null,
+        };
+      }
+      let snapshotRoot: string;
+      let sessionID: string;
+      try {
+        sessionID = ctx.sessionManager.getSessionId();
+        snapshotRoot = piStateRoots(ctx.sessionManager.getSessionDir()).snapshotRoot;
+      } catch {
+        return {
+          content: [{ type: "text", text: "Could not determine the current Pi session." }],
+          details: null,
+        };
+      }
+      const classified = classifyPiSnapshotStore(await readPiSnapshot(snapshotRoot, sessionID));
+      if (classified.status === "failed") {
+        return {
+          content: [{ type: "text", text: "Could not read snapshot for this session." }],
+          details: null,
+        };
+      }
+      if (classified.status === "empty") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "No snapshot yet for this session. Search is available after the first context event.",
+            },
+          ],
+          details: null,
+        };
+      }
+      try {
+        const found = searchPiSnapshot(classified.messages, input.pattern);
+        return {
+          content: [{ type: "text", text: formatPiSearchReply(input.pattern, found) }],
+          details: null,
+        };
+      } catch (error) {
+        if (error instanceof InvalidSearchPatternError) {
+          return {
+            content: [{ type: "text", text: `Invalid search pattern: ${error.source}.` }],
+            details: null,
+          };
+        }
+        throw error;
+      }
+    },
+  });
 }
 
 // Runs one trim pass over the outgoing context messages when context
@@ -196,7 +366,19 @@ export async function maybeTrimPiContext(
   } catch {
     return;
   }
-  const { omittedRoot, receiptRoot } = piStateRoots(sessionDir);
+  const { omittedRoot, receiptRoot, snapshotRoot } = piStateRoots(sessionDir);
+  // Snapshot first, on the untrimmed messages: recall restores full
+  // original content, so the snapshot must predate omission notices.
+  // Growth-guarded and best-effort; a failed write leaves the previous
+  // snapshot in place and the next turn retries.
+  const remembered = await rememberPiSnapshot(
+    snapshotRoot,
+    sessionID,
+    messages as readonly unknown[],
+    new Date().toISOString(),
+    piSnapshotSeen.get(sessionID) ?? null,
+  );
+  if (remembered.seen !== null) piSnapshotSeen.set(sessionID, remembered.seen);
   const { omissionCount, removedTokens } = await trimPiMessages(
     messages,
     config.keepRecentTurns,
