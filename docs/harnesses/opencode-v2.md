@@ -46,7 +46,7 @@ Why shaped compaction matters: a plain summarizer rewrites what it touches, incl
 2. Estimated context passes `ratio` of the model window: trim bulky tool I/O, then call for a compaction if still over.
 3. Estimated context passes `hardCapTokens`: same as above, absolute.
 
-In full mode these rules issue compaction *calls* — requests to the host. In `"vcc"` mode threshold rules still trim but do not request compaction; only the end-of-run rule still calls. The summary itself is the VCC engine's work: our deterministic override in full mode, the standalone engine in `"vcc"` mode. Triggers decide *when*; the engine decides *how*.
+In both modes these rules issue compaction *calls* — requests to the host. In full mode the summary is our deterministic override; in `"vcc"` mode it is the standalone engine's work. Triggers decide *when*; the engine decides *how*.
 
 Trimming replaces completed tool inputs and outputs with short notices and stores the originals on disk; compaction summarizes history through the host's normal compaction, shaped to reference your Brain instead of inlining it. The host's own native compaction keeps working unchanged — this feature acts earlier and audits everything it does.
 
@@ -100,7 +100,7 @@ Alternative: organization-wide defaults through the `plugins` entry's `options` 
 ```
 
 - `enabled`: the master switch. Vanilla VCC Brain behavior is unchanged while `false`.
-- `mode`: `"full"` (default) or `"vcc"`. `"vcc"` partitions ownership with an external VCC compaction engine: trim, trigger evaluation, receipts, and omission recovery stay on, while the compaction hook, snapshot, per-session recall/search, and engine stand-down stay off. Threshold compaction calls are suppressed; end-of-run calls still fire. The engine summarizes whatever the host compacts. An invalid value fails loudly.
+- `mode`: `"full"` (default) or `"vcc"`. `"vcc"` partitions ownership with an external VCC compaction engine: trim, trigger evaluation, receipts, omission recovery, and threshold plus end-of-run compaction calls stay on, while the compaction hook, snapshot, per-session recall/search, and engine stand-down stay off. The engine shapes whatever the host compacts. An invalid value fails loudly.
 - `ratio`: trim past this fraction of the model's declared window.
 - `hardCapTokens`: trim past this absolute size. The backstop when the model window is unknown.
 - `keepRecentTurns`: the most recent assistant turns are never trimmed.

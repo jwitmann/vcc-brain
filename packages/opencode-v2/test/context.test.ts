@@ -323,7 +323,7 @@ test("requests compaction when the estimate stays over threshold after trim", as
   expect(requestCompaction).toHaveBeenCalledWith(SESSION, "ratio");
 });
 
-test("vcc mode trims without snapshots or threshold compaction requests", async () => {
+test("vcc mode trims without snapshots but still requests threshold compaction", async () => {
   const { context, sessionHook } = contextHookFake(100000);
   const requestCompaction = vi.fn();
   registerContextHook(
@@ -339,14 +339,20 @@ test("vcc mode trims without snapshots or threshold compaction requests", async 
   );
   const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
 
-  const event = fakeEvent(readCall(), CALL_ROLES);
+  // Untrimmable bulk text keeps the post-trim estimate over threshold, so
+  // vcc mode requests a threshold compaction for the external engine to
+  // shape — alongside the trim of the tool result below.
+  const event = fakeEvent(
+    [[{ type: "text", text: "word ".repeat(40000) }], ...readCall()],
+    ["user", ...CALL_ROLES],
+  );
   await hook(event);
 
-  const resultPart = (event.messages[RESULT_INDEX]?.content[0] ?? {}) as {
+  const resultPart = (event.messages[RESULT_INDEX + 1]?.content[0] ?? {}) as {
     result: { value: string };
   };
   expect(resultPart.result.value).toContain("<tool-output-omission-notice>");
-  expect(requestCompaction).not.toHaveBeenCalled();
+  expect(requestCompaction).toHaveBeenCalledWith(SESSION, "ratio");
   expect(fs.existsSync(`${STATE}/context-snapshot/${SESSION}.json`)).toBe(false);
   const receipts = await readReceipts(`${STATE}/context-log`, SESSION);
   expect(receipts.ok && receipts.value).toHaveLength(1);

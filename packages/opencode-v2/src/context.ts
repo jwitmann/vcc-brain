@@ -44,9 +44,10 @@ export function registerContextHook(
     }
     const sessionID = event.sessionID;
     const config = deps.config;
-    // "vcc" mode (an external VCC engine owns compaction and recall):
-    // trim, receipts, and omission recovery stay; snapshot maintenance
-    // and threshold compaction requests stay off, while end-of-run
+    // "vcc" mode (an external VCC engine owns shaping and recall):
+    // trim, receipts, omission recovery, and threshold compaction
+    // requests stay on — the request is ours, shaping is the engine's;
+    // snapshot maintenance stays off, while end-of-run
     // compaction calls remain ours.
     const fullMode = isFullContextMode(config);
 
@@ -146,13 +147,10 @@ export function registerContextHook(
     if (!exceedsThresholds(estimateAfterTrim, windowTokens ?? 0, config)) {
       return;
     }
-    // Threshold compaction requests are full-mode only: in "vcc"
-    // mode the external engine (or the host) compacts on its own
-    // triggers, and task-complete requests still flow through the
-    // completion trigger below.
-    if (!fullMode) {
-      return;
-    }
+    // Threshold compaction requests run in both modes: "vcc" mode leaves
+    // shaping to the external engine (no compaction hook, no recall/search
+    // tools here), but the request itself is still ours — the engine only
+    // shapes compactions the host runs, it never schedules them.
     if (shouldSuppressCompactionRequest(session, estimatedTokens, windowTokens ?? 0, Date.now())) {
       // The host already failed a compaction at this estimate: the trim
       // above still applies and stays receipted, but re-requesting would

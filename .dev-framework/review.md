@@ -1,60 +1,20 @@
-# Review — no-branch rule lock-in (2026-11-29 session, on `main`)
+# Review — vcc mode threshold compaction requests
 
 ## Scope
 
-Docs-only: removed the stale stacked-branch workflow instruction the agent
-had been citing, and updated the live sections of the private working-state
-notes that still described branches, stacks, and fork-era PRs. No product
-code changed in this pass. Every file changed, one full path per entry:
+- `packages/opencode-v2/src/context.ts` — removed the `!fullMode` early return that suppressed threshold compaction requests in `"vcc"` mode; updated the mode comment.
+- `packages/opencode-v2/test/context.test.ts` — renamed the vcc test; fixture now carries untrimmable bulk text so the post-trim estimate stays over threshold, asserting trim + `requestCompaction(SESSION, "ratio")` + no snapshot + one trim receipt.
+- `.vcc-brain-shared/specs/opencode-v2/implementation.md`, `docs/harnesses/opencode-v2.md` — threshold calls fire in both modes; the engine shapes, triggers decide when.
 
-- `.vcc-brain/vcc-brain.md`
-- `.vcc-brain/catalog.md`
-- `.vcc-brain/specs/working-state.md`
-- `AGENTS.md`
-- `.dev-framework/review.md`
+## Findings
 
-What each file carries: `vcc-brain.md` workflow section replaced
-(everything to `main`, no branches/stacks, never push or open PRs
-unprompted); `catalog.md` one-line description de-branched;
-`working-state.md` frontmatter + standing no-branch rule + replaced stale
-fork-era next-actions + dated 2026-11-29 entry (dated history entries left
-untouched); `AGENTS.md` branch language removed (fork-local, uncommitted
-by design); this artifact rewritten fresh.
+- Root cause (evidence): in `vcc` mode nobody scheduled compactions — our threshold path returned early, task-complete was the only caller, and the external `opencode-vcc-port` engine shapes compactions but never initiates one. Receipts confirm: 67 trim receipts (e.g. 722K→−281K) with no matching threshold compaction, host bar never dropping. Matches the design-repo spec (trim-then-compact, no mode carve-out); the suppression came from the later trim-only mode commit.
+- Division of labor after fix: we trim + request in both modes; in `vcc` mode shaping/recall stay with the engine (no compaction hook, no recall/search tools, no stand-down registered here). No conflict with the one-provider rule — requests and shaping are complementary, not duplicate providers.
+- DSH package untouched: no mode concept there.
 
-All five paths are git-ignored/excluded (verified: `git check-ignore`
-matches all four content files; `AGENTS.md` lives in `.git/info/exclude`;
-`.dev-framework/review.md` is the tracked exception). Nothing in this
-pass is committable, and nothing was committed.
+## Verification
 
-## Cadence applied
-
-Docs-only cadence per the gate rule: no specialists (no product code),
-markdown lint on the changed files, scope plus result recorded here.
-No specialist scope from prior passes was touched, so no re-runs.
-
-## Lint evidence (commands actually run)
-
-- `bun run lint:md` (repo config): 117 files, 0 issues. The finding glob
-  (`**/*.md`, ignore-agnostic) covers all four changed content files.
-- Direct invocation on the four paths confirms the same 117-file, 0-issue
-  result — the files are inside the linted set, not outside it.
-- `git status --short`: clean; `git check-ignore` confirms the four
-  content files are ignored as designed (private partition + fork-local
-  file never enter the diff).
-
-## Findings and resolutions
-
-No blocking findings. Notes, all addressed in the pass:
-
-- `working-state.md` still contains dated fork-era entries naming
-  branches, stacks, and PR #52. Left untouched deliberately: they are a
-  historical log, and the new standing-rule section at the top explicitly
-  marks them as non-instructions. Rewriting history would destroy context.
-- `AGENTS.md` (fork-local) also carried branch conventions and was
-  updated for consistency, though it never enters a commit.
-
-## Resolution
-
-No open findings. Nothing to commit (all content paths ignored by design).
-Root product gate unaffected: green on `main` (73 files, 658 tests) from
-the prior pass, no product files touched since.
+- `bun run build:opencode-v2` rebuilt `dist` (gitignored) so the local plugin install picks the fix up on next session start.
+- `bun run check` (root): 73 files, 658 tests, all green.
+- `bun run lint:md`: 0 issues.
+- Fail-before/pass-after: the strengthened vcc test fails on the old code path (early return → `requestCompaction` never called) and passes now; full-mode tests unchanged.
