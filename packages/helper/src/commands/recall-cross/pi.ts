@@ -1,0 +1,393 @@
+import { createHash } from "node:crypto";
+
+import { RECALL_CROSS_EXCERPT_HEADER } from "@jwitmann/vcc-brain-core/recall-cross/ranking";
+import type { SessionRecord } from "@jwitmann/vcc-brain-core/recall-cross/types";
+import { Data, Effect, FileSystem } from "effect";
+
+import { listFiles } from "../../filesystem.ts";
+import { isRecord } from "../../utils.ts";
+import { normalizeProject, RECALL_TOOL_NAMES } from "./dsh.ts";
+import type { RecallIndexPaths } from "./index.ts";
+import {
+  coerceNumber,
+  ensureRecallIndexPaths,
+  insertTurns,
+  openDatabase,
+  RECALL_RETENTION_MS,
+  readForgottenIds,
+} from "./store.ts";
+
+// Pi session ingest. Reads `*.jsonl` session files under a sessions root
+// (`~/.pi/agent/sessions/<slug>/*.jsonl`), one JSON object per line, and
+// converges user/assistant text plus tool-result text to the shared
+// `SessionRecord` shape. Runs only in the helper CLI process (node);
+// adapters never import this module.
+//
+// Shape notes (verified against live sessions 2026-11-29): a `session`
+// header line (`{type, version: 3, id, timestamp, cwd}`), then `message`
+// entries (`{type, id, timestamp, message: {role, content, ...}}`) with
+// roles `system` (string content, skipped), `user` (content list of text
+// parts), `assistant` (content list of text/thinking/toolCall parts), and
+// `toolResult` (`toolCallId`, `isError`, content list). Non-message entries
+// (`model_change`, `context_edit`, `custom`, …) never enter the index.
+// Pi entries carry hex ids, not numeric seqs, so the index seq is the
+// 1-based ordinal over kept message entries and the pointer names the file
+// plus that ordinal.
+
+// Tool-call input is unbounded provider JSON; the index keeps the tool name
+// only (no arguments at all) so one giant tool call cannot bloat the index.
+export function defaultPiSessionsRoot(home: string): string {
+  return `${home}/.pi/agent/sessions`;
+}
+
+// Source key for one Pi session inside one file. Stored in the shared
+// `files`/`turns.source_file` columns; the `pi:` prefix keeps the DSH
+// orphan sweep (path-based) from touching these rows. The middle segment
+// is the basename plus a short hash of the full path: two files in
+// different directories sharing a basename must never share a key.
+export function piSourceKey(filePath: string, sessionId: string): string {
+  const base =
+    filePath
+      .split("/")
+      .filter(part => part !== "")
+      .pop() ?? "session.jsonl";
+  const digest = createHash("sha256").update(filePath).digest("hex").slice(0, 8);
+  return `pi:${base}:${digest}:${sessionId}`;
+}
+
+export class PiSessionError extends Data.TaggedError("PiSessionError")<{
+  readonly file: string;
+  readonly reason: "no-header" | "unsupported-version" | "undecodable";
+}> {}
+
+export type PiFileIngest = {
+  readonly sessionId: string;
+  readonly records: readonly SessionRecord[];
+  readonly turnsSkipped: number;
+  readonly corruptLines: number;
+  readonly partial: boolean;
+};
+
+export type PiFileSkip = {
+  readonly file: string;
+  readonly reason: string;
+};
+
+export type PiIngestSummary = {
+  readonly records: readonly SessionRecord[];
+  readonly filesRead: number;
+  readonly filesSkipped: readonly PiFileSkip[];
+  readonly turnsSkipped: number;
+  readonly corruptLines: number;
+};
+
+type CandidateTurn = {
+  readonly seq: number;
+  readonly time: number;
+  readonly kind: "user" | "assistant" | "tool";
+  readonly text: string;
+  readonly resultCallId: string | null;
+};
+
+// Join the `{type: "text", text}` items of a message content value. A bare
+// string (system prompts) passes through; non-text items (thinking, tool
+// calls, media) never enter the index.
+function joinTextItems(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  const parts: string[] = [];
+  for (const item of content) {
+    if (isRecord(item) && item.type === "text" && typeof item.text === "string") {
+      parts.push(item.text);
+    }
+  }
+  return parts.join("\n");
+}
+
+function readString(record: Record<string, unknown>, key: string): string | null {
+  const value = record[key];
+  return typeof value === "string" ? value : null;
+}
+
+function readTime(value: unknown): number {
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  return coerceNumber(value);
+}
+
+// Ingest one Pi session file. Corrupt JSONL lines skip with a count; a
+// missing header or wrong format version fails the file while the walk
+// continues. Every indexed session is whole by construction.
+export const ingestPiFile = Effect.fn("ingestPiFile")(function* (file: string, slug: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const raw = yield* fileSystem.readFile(file);
+  let text: string;
+  try {
+    text = Buffer.from(raw).toString("utf8");
+  } catch {
+    return yield* new PiSessionError({ file, reason: "undecodable" });
+  }
+
+  let sessionId: string | null = null;
+  let cwd: string | null = null;
+  let sessionTime = 0;
+  let corruptLines = 0;
+  let ordinal = 0;
+  const candidates: CandidateTurn[] = [];
+  const recallCallIds = new Set<string>();
+
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") {
+      continue;
+    }
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      corruptLines += 1;
+      continue;
+    }
+    if (!isRecord(event)) {
+      corruptLines += 1;
+      continue;
+    }
+    const type = readString(event, "type");
+
+    if (type === "session") {
+      if (coerceNumber(event.version) !== 3) {
+        return yield* new PiSessionError({ file, reason: "unsupported-version" });
+      }
+      if (sessionId === null) {
+        sessionId = readString(event, "id");
+        cwd = readString(event, "cwd");
+        sessionTime = readTime(event.timestamp);
+      }
+      continue;
+    }
+    if (type !== "message") {
+      continue;
+    }
+    const envelope = event.message;
+    if (!isRecord(envelope) || typeof envelope.role !== "string") {
+      corruptLines += 1;
+      continue;
+    }
+    const time = readTime(event.timestamp) || sessionTime;
+    if (envelope.role === "assistant" && Array.isArray(envelope.content)) {
+      for (const part of envelope.content) {
+        if (
+          isRecord(part)
+          && part.type === "toolCall"
+          && typeof part.name === "string"
+          && RECALL_TOOL_NAMES.has(part.name)
+          && typeof part.id === "string"
+        ) {
+          recallCallIds.add(part.id);
+        }
+      }
+      const turnText = joinTextItems(envelope.content).trim();
+      if (turnText !== "") {
+        ordinal += 1;
+        candidates.push({
+          seq: ordinal,
+          time,
+          kind: "assistant",
+          text: turnText,
+          resultCallId: null,
+        });
+      }
+      continue;
+    }
+    if (envelope.role === "user") {
+      const turnText = joinTextItems(envelope.content).trim();
+      if (turnText !== "") {
+        ordinal += 1;
+        candidates.push({ seq: ordinal, time, kind: "user", text: turnText, resultCallId: null });
+      }
+      continue;
+    }
+    if (envelope.role === "toolResult") {
+      const turnText = joinTextItems(envelope.content).trim();
+      if (turnText !== "") {
+        const callId = readString(envelope, "toolCallId");
+        ordinal += 1;
+        candidates.push({ seq: ordinal, time, kind: "tool", text: turnText, resultCallId: callId });
+      }
+    }
+  }
+
+  if (sessionId === null) {
+    return yield* new PiSessionError({ file, reason: "no-header" });
+  }
+
+  const records: SessionRecord[] = [];
+  let turnsSkipped = 0;
+  const storedId = `pi:${sessionId}`;
+  const project = normalizeProject(cwd, slug);
+  for (const turn of candidates) {
+    if (
+      turn.text.includes(RECALL_CROSS_EXCERPT_HEADER)
+      || (turn.resultCallId !== null && recallCallIds.has(turn.resultCallId))
+    ) {
+      turnsSkipped += 1;
+      continue;
+    }
+    records.push({
+      harness: "pi",
+      sessionId: storedId,
+      project,
+      timestamp: turn.time,
+      seq: turn.seq,
+      kind: turn.kind,
+      text: turn.text,
+      pointer: `${file}#entry=${turn.seq}`,
+      howToPull: `Pi session file ${file}, entry ${turn.seq}`,
+    });
+  }
+  return {
+    sessionId,
+    records,
+    turnsSkipped,
+    corruptLines,
+    partial: false,
+  } satisfies PiFileIngest;
+});
+
+// Walk a Pi sessions root for every session log, ingest each, and keep
+// going past per-file failures with the reason recorded.
+export const ingestPiSessions = Effect.fn("ingestPiSessions")(function* (root: string) {
+  const files = (yield* listFiles(root)).filter(entry => entry.relativePath.endsWith(".jsonl"));
+  const records: SessionRecord[] = [];
+  const filesSkipped: PiFileSkip[] = [];
+  let filesRead = 0;
+  let turnsSkipped = 0;
+  let corruptLines = 0;
+  for (const entry of files) {
+    const slug = entry.relativePath.split("/")[0] ?? "";
+    const result = yield* Effect.result(ingestPiFile(entry.path, slug));
+    if (result._tag === "Failure") {
+      const failure = result.failure;
+      filesSkipped.push({
+        file: entry.path,
+        reason: failure instanceof PiSessionError ? failure.reason : String(failure),
+      });
+      continue;
+    }
+    filesRead += 1;
+    records.push(...result.success.records);
+    turnsSkipped += result.success.turnsSkipped;
+    corruptLines += result.success.corruptLines;
+  }
+  return {
+    records,
+    filesRead,
+    filesSkipped,
+    turnsSkipped,
+    corruptLines,
+  } satisfies PiIngestSummary;
+});
+
+// Full sync over a Pi sessions root. Fingerprint is sha256 of file bytes;
+// unchanged files skip ingest. Changed files delete-then-insert their rows
+// under the `pi:`-prefixed source key. Orphaned sources lose their rows.
+// Expiry deletes turns older than the 30-day backstop relative to `now`.
+export const syncPiIndex = Effect.fn("syncPiIndex")(function* (
+  paths: RecallIndexPaths,
+  sessionsRoot: string,
+  now: number,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  yield* ensureRecallIndexPaths(paths);
+  const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
+  try {
+    const entries = (yield* listFiles(sessionsRoot)).filter(entry =>
+      entry.relativePath.endsWith(".jsonl"),
+    );
+    const seen = new Set<string>();
+    let filesRead = 0;
+    let turnsIndexed = 0;
+    const filesSkipped: PiFileSkip[] = [];
+    const forgotten = yield* readForgottenIds(paths.forgetLog);
+    for (const entry of entries) {
+      const slug = entry.relativePath.split("/")[0] ?? "";
+      const result = yield* Effect.result(ingestPiFile(entry.path, slug));
+      if (result._tag === "Failure") {
+        const failure = result.failure;
+        filesSkipped.push({
+          file: entry.path,
+          reason: failure instanceof PiSessionError ? failure.reason : String(failure),
+        });
+        continue;
+      }
+      const raw = yield* fileSystem.readFile(entry.path);
+      const hash = createHash("sha256").update(raw).digest("hex");
+      const source = piSourceKey(entry.path, result.success.sessionId);
+      seen.add(source);
+      const stored = db.prepare("SELECT hash FROM files WHERE path = ?").get(source);
+      if (isRecord(stored) && stored.hash === hash) {
+        // Unchanged file: skip ingest. A forgotten session stays forgotten
+        // here because `forget` already deleted its rows, and the
+        // kept-filter below drops its turns on any future change
+        // (delete-then-insert records the new fingerprint with zero rows) —
+        // the same skip semantics as the OpenCode sync.
+        continue;
+      }
+      const kept = result.success.records.filter(record => !forgotten.has(record.sessionId));
+      filesRead += 1;
+      turnsIndexed += kept.length;
+      db.exec("BEGIN");
+      try {
+        insertTurns(db, kept, source);
+        db.prepare("INSERT OR REPLACE INTO files (path, hash, indexed_at) VALUES (?, ?, ?)").run(
+          source,
+          hash,
+          now,
+        );
+        db.exec("COMMIT");
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // Rollback best-effort; the original error carries the failure.
+        }
+        throw error;
+      }
+    }
+    // Orphan sweep: indexed Pi sources no longer on disk lose their rows.
+    // Harness-scoped by construction (`pi:` keys), like the OpenCode sweep.
+    const known = db.prepare("SELECT path FROM files WHERE path LIKE 'pi:%'").all() as unknown[];
+    let filesRemoved = 0;
+    for (const row of known) {
+      if (!isRecord(row)) {
+        continue;
+      }
+      const path = typeof row.path === "string" ? row.path : "";
+      if (path !== "" && !seen.has(path)) {
+        db.prepare("DELETE FROM turns WHERE source_file = ?").run(path);
+        db.prepare("DELETE FROM files WHERE path = ?").run(path);
+        filesRemoved += 1;
+      }
+    }
+    const cutoff = now - RECALL_RETENTION_MS;
+    db.prepare("DELETE FROM turns WHERE CAST(timestamp AS INTEGER) < ?").run(cutoff);
+    const expired = db.prepare("SELECT changes() AS n").get();
+    const rowsExpired = isRecord(expired) ? coerceNumber(expired.n) : 0;
+    return {
+      filesRead,
+      filesSkipped,
+      turnsIndexed,
+      filesRemoved,
+      rowsExpired,
+    };
+  } finally {
+    db.close();
+  }
+});
+
+export type PiServices = FileSystem.FileSystem;

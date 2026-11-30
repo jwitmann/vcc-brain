@@ -29,6 +29,7 @@ import {
 } from "./index.ts";
 import { defaultOpencodeDbPaths, isOpencodeCold, syncOpencodeIndex } from "./opencode.ts";
 import { resolveMutualPeers } from "./peers.ts";
+import { defaultPiSessionsRoot, syncPiIndex } from "./pi.ts";
 
 export type RecallQueryOptions = {
   readonly keywords: readonly string[];
@@ -47,6 +48,13 @@ export type RecallQueryOptions = {
 // the work — an explicit `--harness dsh` skips OpenCode entirely.
 function opencodeWants(harness: RecallHarness | "all" | undefined): boolean {
   return harness === undefined || harness === "all" || harness === "opencode";
+}
+
+// Pi sessions are plain JSONL (no sqlite backfill cost), so the query path
+// syncs them unconditionally — same as the DSH sync on the line below —
+// unless the caller scoped to another harness.
+function piWants(harness: RecallHarness | "all" | undefined): boolean {
+  return harness === undefined || harness === "all" || harness === "pi";
 }
 
 const syncOpencodeForQuery = Effect.fn("syncOpencodeForQuery")(function* (
@@ -230,6 +238,9 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
     };
   }
   yield* syncDshIndex(paths, sessionsRoot, options.now);
+  if (piWants(options.harness)) {
+    yield* syncPiIndex(paths, defaultPiSessionsRoot(home), options.now);
+  }
   const opencodeError = yield* syncOpencodeForQuery(
     paths,
     home,
@@ -289,7 +300,20 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
     };
   }
   yield* syncDshIndex(paths, sessionsRoot, now);
-  if (sessionId.startsWith("opencode:") || !sessionId.startsWith("dsh:")) {
+  // Pi ingest is cheap JSONL (same rationale as the unconditional query
+  // sync above): bare unprefixed ids sync Pi too, so a fresh Pi session
+  // recalled by raw id cannot miss. The Opencode branch below stays
+  // cold-gated for the sqlite backfill cost.
+  if (
+    sessionId.startsWith("pi:")
+    || (!sessionId.startsWith("dsh:") && !sessionId.startsWith("opencode:"))
+  ) {
+    yield* syncPiIndex(paths, defaultPiSessionsRoot(home), now);
+  }
+  if (
+    sessionId.startsWith("opencode:")
+    || (!sessionId.startsWith("dsh:") && !sessionId.startsWith("pi:"))
+  ) {
     const opencodeError = yield* syncOpencodeForQuery(
       paths,
       home,
@@ -342,6 +366,7 @@ export const recallCrossQuery = Effect.fn("recallCrossQuery")(function* (
     options.harness !== undefined
     && options.harness !== "dsh"
     && options.harness !== "opencode"
+    && options.harness !== "pi"
     && options.harness !== "all"
   ) {
     return {
@@ -353,7 +378,7 @@ export const recallCrossQuery = Effect.fn("recallCrossQuery")(function* (
   if (keywords.map(keyword => keyword.trim()).filter(term => term !== "").length === 0) {
     return {
       exitCode: 2 as const,
-      output: "Usage: recall-cross query [--harness dsh|opencode|all] <keywords>",
+      output: "Usage: recall-cross query [--harness dsh|opencode|pi|all] <keywords>",
       hits: [] as const,
     };
   }

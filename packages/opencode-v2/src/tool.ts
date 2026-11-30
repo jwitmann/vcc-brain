@@ -342,6 +342,15 @@ export const HELPER_BIN = "vcc-brain-helper";
 /** Cooperative timeout for one helper invocation. */
 export const HELPER_TIMEOUT_MS = 60_000;
 
+/**
+ * Binary override for development installs and tests. Mirrors the Pi
+ * adapter's `VCC_BRAIN_HELPER_BIN` override so every harness runner
+ * resolves the helper the same way.
+ */
+function helperBin(): string {
+  return process.env.VCC_BRAIN_HELPER_BIN ?? HELPER_BIN;
+}
+
 export type HelperRunResult = {
   readonly exitCode: number;
   readonly output: string;
@@ -351,7 +360,7 @@ export type HelperRunResult = {
 export function runHelperBinary(argument_: readonly string[]): Promise<HelperRunResult> {
   return new Promise(resolve => {
     execFile(
-      HELPER_BIN,
+      helperBin(),
       [...argument_],
       { timeout: HELPER_TIMEOUT_MS },
       (error, stdout, stderr) => {
@@ -386,7 +395,7 @@ export async function registerSearchSessionsTool(
       options: { codemode: false },
       description:
         "Search OTHER sessions (cross-session recall) for keywords, scoped to this project plus mutual peers. "
-        + "Returns matching turns with stored session ids (like opencode:ses_... or dsh:<uuid>); "
+        + "Returns matching turns with stored session ids (like opencode:ses_..., dsh:<uuid>, or pi:<id>); "
         + "call vcc-brain-recall-session to restore a session's full turns. "
         + "Use vcc-brain-search (not this tool) for the current conversation. "
         + "OpenCode results require one `vcc-brain-helper recall-cross index` run on this machine first.",
@@ -400,7 +409,7 @@ export async function registerSearchSessionsTool(
           harness: {
             type: "string",
             description: "Limit results to one harness.",
-            enum: ["dsh", "opencode", "all"],
+            enum: ["dsh", "opencode", "pi", "all"],
           },
         },
         required: ["keywords"],
@@ -426,8 +435,13 @@ export async function registerSearchSessionsTool(
           deps.projectDirectory,
         ];
         if (input.harness !== undefined && input.harness !== "") {
-          if (input.harness !== "dsh" && input.harness !== "opencode" && input.harness !== "all") {
-            return { content: "Invalid input: harness must be one of dsh, opencode, all." };
+          if (
+            input.harness !== "dsh"
+            && input.harness !== "opencode"
+            && input.harness !== "pi"
+            && input.harness !== "all"
+          ) {
+            return { content: "Invalid input: harness must be one of dsh, opencode, pi, all." };
           }
           invocation.push("--harness", input.harness as string);
         }
@@ -453,14 +467,14 @@ export async function registerRecallSessionTool(context: Context): Promise<void>
       options: { codemode: false },
       description:
         "Restore the full turns of one indexed past session by its stored session id "
-        + "(like opencode:ses_... or dsh:<uuid>), optionally a single turn by sequence number. "
+        + "(like opencode:ses_..., dsh:<uuid>, or pi:<id>), optionally a single turn by sequence number. "
         + "Use vcc-brain-recall (not this tool) for the current conversation.",
       input: {
         type: "object",
         properties: {
           sessionId: {
             type: "string",
-            description: "Stored session id, like opencode:ses_... or dsh:<uuid>.",
+            description: "Stored session id, like opencode:ses_..., dsh:<uuid>, or pi:<id>.",
           },
           seq: {
             type: "string",

@@ -1,0 +1,105 @@
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { describe, expect, test } from "vitest";
+
+import { registerPiCrossSessionRecall, runHelperBinary } from "../src/search-sessions.ts";
+
+type ToolDef = {
+  readonly name: string;
+  readonly execute: (
+    toolCallId: string,
+    params: unknown,
+    signal: unknown,
+    onUpdate: unknown,
+    ctx: unknown,
+  ) => Promise<{ readonly content: readonly { readonly text?: string }[] }>;
+};
+
+function captureTools(): Map<string, ToolDef> {
+  const tools = new Map<string, ToolDef>();
+  registerPiCrossSessionRecall({
+    registerTool: (tool: ToolDef) => tools.set(tool.name, tool),
+  } as unknown as ExtensionAPI);
+  return tools;
+}
+
+function ctx() {
+  return { cwd: "/proj" };
+}
+
+describe("vcc-brain-search-sessions validation", () => {
+  test("rejects missing keywords and dash-prefixed words", async () => {
+    const tools = captureTools();
+    const search = tools.get("vcc-brain-search-sessions");
+    expect(search).toBeDefined();
+    if (search === undefined) return;
+    const missing = await search.execute("t", { keywords: "  " }, null, null, ctx());
+    expect(missing.content[0]?.text).toContain("Missing required input: keywords.");
+    const dash = await search.execute("t", { keywords: "foo -bar" }, null, null, ctx());
+    expect(dash.content[0]?.text).toContain("must not start with '-'.");
+    const harness = await search.execute(
+      "t",
+      { keywords: "foo", harness: "nope" },
+      null,
+      null,
+      ctx(),
+    );
+    expect(harness.content[0]?.text).toContain("must be one of dsh, opencode, pi, all.");
+  });
+
+  test("queries the helper with the query argv shape", async () => {
+    const tools = captureTools();
+    const search = tools.get("vcc-brain-search-sessions");
+    expect(search).toBeDefined();
+    if (search === undefined) return;
+    const dir = mkdtempSync(join(tmpdir(), "pi-helper-stub-"));
+    const stub = join(dir, "stub-helper.sh");
+    writeFileSync(stub, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+    chmodSync(stub, 0o755);
+    const previous = process.env.VCC_BRAIN_HELPER_BIN;
+    process.env.VCC_BRAIN_HELPER_BIN = stub;
+    try {
+      const done = await search.execute(
+        "t",
+        { keywords: "restart pi", harness: "pi" },
+        null,
+        null,
+        ctx(),
+      );
+      const lines = (done.content[0]?.text ?? "").split("\n").filter(line => line !== "");
+      expect(lines[0]).toBe("recall-cross");
+      expect(lines[1]).toBe("query");
+      expect(lines).toContain("--harness");
+      expect(lines).toContain("pi");
+      expect(lines).toContain("--project-dir");
+      expect(lines.slice(-2)).toEqual(["restart", "pi"]);
+    } finally {
+      if (previous === undefined) delete process.env.VCC_BRAIN_HELPER_BIN;
+      else process.env.VCC_BRAIN_HELPER_BIN = previous;
+    }
+  });
+});
+
+describe("vcc-brain-recall-session validation", () => {
+  test("rejects missing ids, dash prefixes, and bad seqs", async () => {
+    const tools = captureTools();
+    const recall = tools.get("vcc-brain-recall-session");
+    expect(recall).toBeDefined();
+    if (recall === undefined) return;
+    const missing = await recall.execute("t", { sessionId: "" }, null, null, ctx());
+    expect(missing.content[0]?.text).toContain("Missing required input: sessionId.");
+    const dash = await recall.execute("t", { sessionId: "-x" }, null, null, ctx());
+    expect(dash.content[0]?.text).toContain("must not start with '-'.");
+    const seq = await recall.execute("t", { sessionId: "pi:abc", seq: "x" }, null, null, ctx());
+    expect(seq.content[0]?.text).toContain("non-negative integer");
+  });
+
+  test("runHelperBinary reports missing helper without throwing", async () => {
+    const result = await runHelperBinary(["recall-cross", "query", "zzz-no-match-implausible"]);
+    expect(typeof result.exitCode).toBe("number");
+    expect(typeof result.output).toBe("string");
+  });
+});

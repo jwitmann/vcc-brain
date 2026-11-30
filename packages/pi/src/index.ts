@@ -17,6 +17,7 @@ import {
   resetPiSnapshotSeen,
 } from "./context-handler.ts";
 import { maybeRefreshPiPreambleAndRemind, resetPiRefreshState } from "./refresh.ts";
+import { registerPiCrossSessionRecall } from "./search-sessions.ts";
 import { registerPiTriggers, resetPiTriggerState } from "./triggers.ts";
 
 export default function operatorPi(pi: ExtensionAPI): void {
@@ -28,6 +29,7 @@ export default function operatorPi(pi: ExtensionAPI): void {
 
   registerCommands(pi);
   registerPiContextManagement(pi);
+  registerPiCrossSessionRecall(pi);
   registerPiCompactionShaping(pi);
   registerPiTriggers(pi);
 

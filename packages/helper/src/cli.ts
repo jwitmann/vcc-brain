@@ -115,7 +115,7 @@ export function runCli(
         ) {
           return {
             exitCode: 2,
-            output: "Usage: recall-cross forget [--harness dsh|opencode] <session-id>",
+            output: "Usage: recall-cross forget [--harness dsh|opencode|pi] <session-id>",
           };
         }
         const harness =
@@ -130,7 +130,7 @@ export function runCli(
         if (id === undefined || positional.length > 1) {
           return {
             exitCode: 2,
-            output: "Usage: recall-cross forget [--harness dsh|opencode] <session-id>",
+            output: "Usage: recall-cross forget [--harness dsh|opencode|pi] <session-id>",
           };
         }
         return yield* recallCrossForget(context, id, harness, Date.now());
@@ -144,7 +144,7 @@ export function runCli(
         ) {
           return {
             exitCode: 2,
-            output: "Usage: recall-cross query [--harness dsh|opencode|all] <keywords>",
+            output: "Usage: recall-cross query [--harness dsh|opencode|pi|all] <keywords>",
           };
         }
         const harness =
@@ -158,7 +158,7 @@ export function runCli(
           return {
             exitCode: 2,
             output:
-              "Usage: recall-cross query [--harness dsh|opencode|all] [--root <path>] <keywords>",
+              "Usage: recall-cross query [--harness dsh|opencode|pi|all] [--root <path>] <keywords>",
           };
         }
         const root =
@@ -172,7 +172,7 @@ export function runCli(
           return {
             exitCode: 2,
             output:
-              "Usage: recall-cross query [--harness dsh|opencode|all] [--project <name>] <keywords>",
+              "Usage: recall-cross query [--harness dsh|opencode|pi|all] [--project <name>] <keywords>",
           };
         }
         const project =
@@ -186,7 +186,7 @@ export function runCli(
           return {
             exitCode: 2,
             output:
-              "Usage: recall-cross query [--harness dsh|opencode|all] [--project <name>] [--project-dir <path>] <keywords>",
+              "Usage: recall-cross query [--harness dsh|opencode|pi|all] [--project <name>] [--project-dir <path>] <keywords>",
           };
         }
         const projectDir =
@@ -301,7 +301,7 @@ export function runCli(
       return {
         exitCode: 2,
         output:
-          "Usage: recall-cross index [--root <path>] | recall-cross forget [--harness dsh|opencode] <session-id> | recall-cross query [--harness dsh|opencode|all] <keywords> | recall-cross recall <session-id> [--seq N]",
+          "Usage: recall-cross index [--root <path>] | recall-cross forget [--harness dsh|opencode|pi] <session-id> | recall-cross query [--harness dsh|opencode|pi|all] <keywords> | recall-cross recall <session-id> [--seq N]",
       };
     }
     if (arguments_.length !== 2) {

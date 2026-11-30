@@ -9,15 +9,18 @@ import { createHash } from "node:crypto";
 import type { SessionRecord } from "@jwitmann/vcc-brain-core/recall-cross/types";
 import { Effect, FileSystem } from "effect";
 
-import { ensurePrivateDirectory, listFiles } from "../../filesystem.ts";
+import { listFiles } from "../../filesystem.ts";
 import { type CliContext, isRecord } from "../../utils.ts";
 import { DshSessionError, ingestDshFile } from "./dsh.ts";
 import { defaultOpencodeDbPaths, syncOpencodeIndex } from "./opencode.ts";
+import { defaultPiSessionsRoot, syncPiIndex } from "./pi.ts";
 import {
   coerceNumber,
   coerceText,
+  ensureRecallIndexPaths,
   insertTurns,
   openDatabase,
+  RECALL_INDEX_SCHEMA,
   RECALL_RETENTION_MS,
   readForgottenIds,
   type SqliteDatabase,
@@ -26,7 +29,8 @@ import {
 // Re-exported so existing importers (`query.ts`, fixture tests) keep one
 // import site while the implementation lives in `store.ts`.
 export type { SqliteDatabase };
-export { coerceNumber, coerceText, insertTurns, openDatabase, RECALL_RETENTION_MS };
+export { coerceNumber, coerceText, ensureRecallIndexPaths, insertTurns, openDatabase };
+export { RECALL_RETENTION_MS };
 
 export const RECALL_INDEX_DIR_NAME = "recall-index";
 export const RECALL_INDEX_FILE_NAME = "index.sqlite";
@@ -51,41 +55,6 @@ export function fingerprintBytes(raw: Uint8Array): string {
   return createHash("sha256").update(raw).digest("hex");
 }
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS files (
-  path TEXT PRIMARY KEY,
-  hash TEXT NOT NULL,
-  indexed_at INTEGER NOT NULL
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS turns USING fts5(
-  harness, session_id, project, timestamp, seq, kind, text, pointer, how_to_pull, source_file,
-  tokenize = 'trigram'
-);
-`;
-
-// Enforce 0700 dir / 0600 file at every entry, before any read or write.
-// Creation mode does not repair pre-existing looser perms, so the entry
-// check does: chmod unconditionally (no-op when already correct).
-export const ensureRecallIndexPaths = Effect.fn("ensureRecallIndexPaths")(function* (
-  paths: RecallIndexPaths,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  yield* ensurePrivateDirectory(paths.dir);
-  const fileKind = yield* fileSystem.stat(paths.sqlite).pipe(
-    Effect.map(info => info.type),
-    Effect.catch(() => Effect.succeed(null)),
-  );
-  if (fileKind === null) {
-    const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
-    try {
-      db.exec(SCHEMA);
-    } finally {
-      db.close();
-    }
-  }
-  yield* fileSystem.chmod(paths.sqlite, 0o600);
-});
-
 export type RecallSyncSummary = {
   readonly filesRead: number;
   readonly filesSkipped: readonly { readonly file: string; readonly reason: string }[];
@@ -104,8 +73,9 @@ export function rowToRecord(value: unknown): SessionRecord | null {
   }
   // Defensive coercion is intentional: a corrupt row must never crash sync.
   const kindText = coerceText(value.kind);
+  const harnessText = coerceText(value.harness);
   return {
-    harness: coerceText(value.harness) === "opencode" ? "opencode" : "dsh",
+    harness: harnessText === "opencode" || harnessText === "pi" ? harnessText : "dsh",
     sessionId,
     project: coerceText(value.project),
     timestamp: coerceNumber(value.timestamp),
@@ -156,7 +126,7 @@ export const syncDshIndex = Effect.fn("syncDshIndex")(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
   try {
-    db.exec(SCHEMA);
+    db.exec(RECALL_INDEX_SCHEMA);
     const entries = (yield* listFiles(sessionsRoot)).filter(entry =>
       entry.relativePath.endsWith("/session.v4.jsonl.zstd"),
     );
@@ -208,10 +178,10 @@ export const syncDshIndex = Effect.fn("syncDshIndex")(function* (
       }
     }
     // Orphan sweep: indexed DSH source files no longer on disk lose their
-    // rows. OpenCode rows (`opencode:…` source keys, owned by the OpenCode
-    // sync) are excluded here and swept there.
+    // rows. OpenCode and Pi rows (`opencode:…` / `pi:…` source keys, owned by
+    // their own syncs) are excluded here and swept there.
     const known = db
-      .prepare("SELECT path FROM files WHERE path NOT LIKE 'opencode:%'")
+      .prepare("SELECT path FROM files WHERE path NOT LIKE 'opencode:%' AND path NOT LIKE 'pi:%'")
       .all() as unknown[];
     let filesRemoved = 0;
     for (const row of known) {
@@ -255,11 +225,12 @@ export const recallCrossIndex = Effect.fn("recallCrossIndex")(function* (
   const paths = recallIndexPaths(context.home);
   const dsh = yield* syncDshIndex(paths, root, now);
   const opencode = yield* syncOpencodeIndex(paths, defaultOpencodeDbPaths(context.home), now);
+  const pi = yield* syncPiIndex(paths, defaultPiSessionsRoot(context.home), now);
   const lines = [
-    `Indexed ${dsh.turnsIndexed + opencode.turnsIndexed} turns from ${dsh.filesRead + opencode.filesRead} sources (dsh: ${dsh.turnsIndexed}/${dsh.filesRead}, opencode: ${opencode.turnsIndexed}/${opencode.filesRead}).`,
-    `Skipped ${dsh.filesSkipped.length + opencode.filesSkipped.length}, removed ${dsh.filesRemoved + opencode.filesRemoved} orphans, expired ${dsh.rowsExpired + opencode.rowsExpired}.`,
+    `Indexed ${dsh.turnsIndexed + opencode.turnsIndexed + pi.turnsIndexed} turns from ${dsh.filesRead + opencode.filesRead + pi.filesRead} sources (dsh: ${dsh.turnsIndexed}/${dsh.filesRead}, opencode: ${opencode.turnsIndexed}/${opencode.filesRead}, pi: ${pi.turnsIndexed}/${pi.filesRead}).`,
+    `Skipped ${dsh.filesSkipped.length + opencode.filesSkipped.length + pi.filesSkipped.length}, removed ${dsh.filesRemoved + opencode.filesRemoved + pi.filesRemoved} orphans, expired ${dsh.rowsExpired + opencode.rowsExpired + pi.rowsExpired}.`,
   ];
-  for (const skip of [...dsh.filesSkipped, ...opencode.filesSkipped]) {
+  for (const skip of [...dsh.filesSkipped, ...opencode.filesSkipped, ...pi.filesSkipped]) {
     lines.push(`skip ${skip.file}: ${skip.reason}`);
   }
   return { exitCode: 0, output: lines.join("\n") };
@@ -272,7 +243,7 @@ export const recallCrossForget = Effect.fn("recallCrossForget")(function* (
   now: number,
 ) {
   const paths = recallIndexPaths(context.home);
-  if (harness !== undefined && harness !== "dsh" && harness !== "opencode") {
+  if (harness !== undefined && harness !== "dsh" && harness !== "opencode" && harness !== "pi") {
     return { exitCode: 2, output: `Unknown harness: ${harness}` };
   }
   return yield* forgetSession(paths, sessionId, { harness, now });
@@ -282,7 +253,7 @@ function parseForgetId(
   sessionId: string,
   harness: string | null,
 ): { harness: string; id: string } | null {
-  const prefixed = sessionId.match(/^(dsh|opencode):(.+)$/);
+  const prefixed = sessionId.match(/^(dsh|opencode|pi):(.+)$/);
   if (prefixed !== null) {
     const [, prefix, rest] = prefixed;
     if (harness !== null && harness !== prefix) {

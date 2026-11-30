@@ -1,15 +1,16 @@
 // Cross-session recall core types: the frozen interface every downstream step
 // (helper ingest/index/query, adapter tools) depends on. Harness-agnostic:
-// DSH and OpenCode rows converge to `SessionRecord` at ingest, and every
-// consumer below the helper boundary speaks only these shapes.
+// DSH, OpenCode, and Pi rows converge to `SessionRecord` at ingest, and
+// every consumer below the helper boundary speaks only these shapes.
 
-export type RecallHarness = "dsh" | "opencode";
+export type RecallHarness = "dsh" | "opencode" | "pi";
 
 // One indexed turn. `pointer` is an opaque per-harness string the helper
 // resolves back to full text; `howToPull` is the human-readable fetch path.
 // Stored session ids are harness-prefixed (`dsh:<uuid>`,
-// `opencode:<sessionId>`) so forget identity is never ambiguous. `kind`
-// records which side spoke so the renderer can attribute excerpts.
+// `opencode:<sessionId>`, `pi:<sessionId>`) so forget identity is never
+// ambiguous. `kind` records which side spoke so the renderer can attribute
+// excerpts.
 export type SessionRecord = {
   readonly harness: RecallHarness;
   readonly sessionId: string;

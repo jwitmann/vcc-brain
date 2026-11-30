@@ -63,7 +63,13 @@ test("registers only preamble, lifecycle, and setup surfaces", () => {
     "turn_end",
   ]);
   expect(commands.sort()).toEqual([...VCC_BRAIN_COMMAND_NAMES].sort());
-  expect(tools).toEqual(["vcc-brain-read_omitted", "vcc-brain-recall", "vcc-brain-search"]);
+  expect(tools).toEqual([
+    "vcc-brain-read_omitted",
+    "vcc-brain-recall",
+    "vcc-brain-search",
+    "vcc-brain-search-sessions",
+    "vcc-brain-recall-session",
+  ]);
 });
 
 test("claims no pi-tuck command or compaction-decision namespace", () => {

@@ -1,0 +1,207 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { NodeFileSystem, NodePath } from "@effect/platform-node";
+import { Effect, type FileSystem, Layer, type Path } from "effect";
+import { afterEach, beforeEach, expect, test } from "vitest";
+
+import { forgetSession, recallIndexPaths } from "../src/commands/recall-cross/index.ts";
+import {
+  ingestPiFile,
+  ingestPiSessions,
+  PiSessionError,
+  piSourceKey,
+  syncPiIndex,
+} from "../src/commands/recall-cross/pi.ts";
+import { recallSessionTurns } from "../src/commands/recall-cross/query.ts";
+
+const services = Layer.merge(NodeFileSystem.layer, NodePath.layer);
+
+let directory: string;
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "vcc-brain-recall-cross-pi-"));
+});
+
+afterEach(() => {
+  rmSync(directory, { recursive: true, force: true });
+});
+
+function run<A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>): Promise<A> {
+  return Effect.runPromise(effect.pipe(Effect.provide(services)));
+}
+
+function sessionFile(lines: ReadonlyArray<Record<string, unknown>>): string {
+  return `${lines.map(line => JSON.stringify(line)).join("\n")}\n`;
+}
+
+function header(id: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    type: "session",
+    version: 3,
+    id,
+    timestamp: "2026-11-29T07:59:48.739Z",
+    cwd: "/home/user/proj",
+    ...extra,
+  };
+}
+
+function userMessage(text: string): Record<string, unknown> {
+  return {
+    type: "message",
+    id: "a1",
+    timestamp: "2026-11-29T08:00:00.000Z",
+    message: { role: "user", content: [{ type: "text", text }], timestamp: 1 },
+  };
+}
+
+function assistantMessage(content: unknown): Record<string, unknown> {
+  return {
+    type: "message",
+    id: "a2",
+    timestamp: "2026-11-29T08:00:01.000Z",
+    message: { role: "assistant", content, timestamp: 2 },
+  };
+}
+
+function toolResultMessage(toolCallId: string, text: string): Record<string, unknown> {
+  return {
+    type: "message",
+    id: "a3",
+    timestamp: "2026-11-29T08:00:02.000Z",
+    message: {
+      role: "toolResult",
+      toolCallId,
+      isError: false,
+      content: [{ type: "text", text }],
+      timestamp: 3,
+    },
+  };
+}
+
+test("ingests user, assistant, and tool-result text with ordinal seqs", async () => {
+  const file = join(directory, "s.jsonl");
+  writeFileSync(
+    file,
+    sessionFile([
+      header("sess-one"),
+      userMessage("how do I restart pi"),
+      assistantMessage([{ type: "text", text: "run the resume command" }]),
+      toolResultMessage("call-1", "session list output"),
+    ]),
+  );
+  const result = await run(ingestPiFile(file, "slug"));
+  expect(result.records.map(record => [record.kind, record.seq, record.text])).toEqual([
+    ["user", 1, "how do I restart pi"],
+    ["assistant", 2, "run the resume command"],
+    ["tool", 3, "session list output"],
+  ]);
+  expect(result.records[0]?.sessionId).toBe("pi:sess-one");
+  expect(result.records[0]?.harness).toBe("pi");
+  expect(result.records[0]?.project).toBe("proj");
+  expect(result.records[0]?.pointer).toBe(`${file}#entry=1`);
+});
+
+test("skips system prompts and control entries, counts corrupt lines", async () => {
+  const file = join(directory, "s.jsonl");
+  writeFileSync(
+    file,
+    sessionFile([
+      header("sess-two"),
+      {
+        type: "message",
+        id: "s1",
+        timestamp: "2026-11-29T08:00:00.000Z",
+        message: { role: "system", content: "You are a coding assistant", timestamp: 0 },
+      },
+      { type: "model_change", id: "m1", timestamp: "2026-11-29T08:00:00.000Z" },
+      "not-json",
+      userMessage("hello"),
+    ]),
+  );
+  const result = await run(ingestPiFile(file, "slug"));
+  expect(result.records.map(record => record.text)).toEqual(["hello"]);
+  expect(result.corruptLines).toBe(1);
+});
+
+test("excludes recall tool traffic and excerpt-carrying turns", async () => {
+  const file = join(directory, "s.jsonl");
+  writeFileSync(
+    file,
+    sessionFile([
+      header("sess-three"),
+      assistantMessage([
+        { type: "toolCall", id: "r1", name: "vcc-brain-search-sessions", arguments: {} },
+      ]),
+      toolResultMessage("r1", "past turns here"),
+      toolResultMessage("other", "real output"),
+    ]),
+  );
+  const result = await run(ingestPiFile(file, "slug"));
+  expect(result.records.map(record => record.text)).toEqual(["real output"]);
+  expect(result.turnsSkipped).toBe(1);
+});
+
+test("fails files without a header or with the wrong version", async () => {
+  const noHeader = join(directory, "no-header.jsonl");
+  writeFileSync(noHeader, sessionFile([userMessage("orphan")]));
+  const missing = await run(ingestPiFile(noHeader, "slug").pipe(Effect.result));
+  if (missing._tag === "Failure" && missing.failure instanceof PiSessionError) {
+    expect(missing.failure.reason).toBe("no-header");
+  } else {
+    expect.unreachable("expected a no-header PiSessionError");
+  }
+  const badVersion = join(directory, "bad-version.jsonl");
+  writeFileSync(badVersion, sessionFile([header("x", { version: 99 })]));
+  const versioned = await run(ingestPiFile(badVersion, "slug").pipe(Effect.result));
+  if (versioned._tag === "Failure" && versioned.failure instanceof PiSessionError) {
+    expect(versioned.failure.reason).toBe("unsupported-version");
+  } else {
+    expect.unreachable("expected an unsupported-version PiSessionError");
+  }
+});
+
+test("walks slug directories and falls back to the slug for project", async () => {
+  const nested = join(directory, "myslug");
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(
+    join(nested, "2026-11-29T08-00-00-000Z_abc.jsonl"),
+    sessionFile([header("uuid-pi", { cwd: null }), userMessage("nested layout")]),
+  );
+  const summary = await run(ingestPiSessions(directory));
+  expect(summary.filesRead).toBe(1);
+  expect(summary.filesSkipped).toEqual([]);
+  expect(summary.records.map(record => record.text)).toEqual(["nested layout"]);
+  expect(summary.records[0]?.project).toBe("myslug");
+});
+
+test("piSourceKey namespaces by basename, path hash, and session", () => {
+  const a = piSourceKey("/x/sessions/s.jsonl", "id-1");
+  const b = piSourceKey("/y/sessions/s.jsonl", "id-1");
+  expect(a.startsWith("pi:s.jsonl:")).toBe(true);
+  expect(a.endsWith(":id-1")).toBe(true);
+  expect(a).not.toBe(b);
+});
+
+test("forget tombstone purges rows even when the file is unchanged", async () => {
+  const home = join(directory, "home");
+  const roots = join(home, ".pi", "agent", "sessions", "slug");
+  mkdirSync(roots, { recursive: true });
+  writeFileSync(
+    join(roots, "s.jsonl"),
+    sessionFile([header("doomed"), userMessage("durable knowledge")]),
+  );
+  const paths = recallIndexPaths(home);
+  const sessionsRoot = join(home, ".pi", "agent", "sessions");
+  const first = await run(syncPiIndex(paths, sessionsRoot, 1000));
+  expect(first.turnsIndexed).toBe(1);
+  const deleted = await run(forgetSession(paths, "pi:doomed", { now: 1000 }));
+  expect(deleted.output).toBe("deleted 1");
+  // File unchanged: the fingerprint skip must still purge forgotten rows —
+  // the session pulls as not-found, not just as zero new turns.
+  const second = await run(syncPiIndex(paths, sessionsRoot, 1000));
+  expect(second.turnsIndexed).toBe(0);
+  const pulled = await run(recallSessionTurns(paths, sessionsRoot, "pi:doomed", null, 1000, home));
+  expect(pulled.output).toBe("not-found");
+}, 60000);

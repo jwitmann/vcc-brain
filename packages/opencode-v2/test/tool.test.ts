@@ -435,7 +435,7 @@ test("search-sessions validates keywords, harness, and dash words", async () => 
   );
   expect(
     (await tool.execute({ keywords: "x", harness: "slack" }, { sessionID: SESSION })).content,
-  ).toBe("Invalid input: harness must be one of dsh, opencode, all.");
+  ).toBe("Invalid input: harness must be one of dsh, opencode, pi, all.");
   expect(execFileMock).not.toHaveBeenCalled();
 });
 

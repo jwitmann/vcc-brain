@@ -292,13 +292,13 @@ export function defineSearchTool() {
 
 const SEARCH_SESSIONS_DESCRIPTION =
   "Search OTHER sessions (cross-session recall) for keywords, scoped to this project plus mutual peers. "
-  + "Returns matching turns with their stored session ids (like dsh:<uuid> or opencode:ses_...), sequence numbers, and fetch paths. "
+  + "Returns matching turns with their stored session ids (like dsh:<uuid>, opencode:ses_..., or pi:<id>), sequence numbers, and fetch paths. "
   + "Then call vcc-brain-recall-session with a session id to restore that session's full turns. "
   + "Use vcc-brain-search (not this tool) for the current conversation. "
   + "OpenCode results require one `vcc-brain-helper recall-cross index` run on this machine first.";
 
 const RECALL_SESSION_DESCRIPTION =
-  "Restore the full turns of one indexed past session by its stored session id (like dsh:<uuid> or opencode:ses_...), "
+  "Restore the full turns of one indexed past session by its stored session id (like dsh:<uuid>, opencode:ses_..., or pi:<id>), "
   + "optionally a single turn by sequence number. "
   + "Use vcc-brain-recall (not this tool) for the current conversation.";
 
@@ -307,6 +307,15 @@ export const HELPER_BIN = "vcc-brain-helper";
 
 /** Cooperative timeout for one helper invocation. */
 export const HELPER_TIMEOUT_MS = 60_000;
+
+/**
+ * Binary override for development installs and tests. Mirrors the Pi
+ * adapter's `VCC_BRAIN_HELPER_BIN` override so every harness runner
+ * resolves the helper the same way.
+ */
+function helperBin(): string {
+  return process.env.VCC_BRAIN_HELPER_BIN ?? HELPER_BIN;
+}
 
 export type HelperRunResult = {
   readonly exitCode: number;
@@ -317,7 +326,7 @@ export type HelperRunResult = {
 export function runHelperBinary(argument_: readonly string[]): Promise<HelperRunResult> {
   return new Promise(resolve => {
     execFile(
-      HELPER_BIN,
+      helperBin(),
       [...argument_],
       { timeout: HELPER_TIMEOUT_MS },
       (error, stdout, stderr) => {
@@ -361,7 +370,7 @@ export function defineSearchSessionsTool() {
       },
       harness: {
         type: "string",
-        enum: ["dsh", "opencode", "all"],
+        enum: ["dsh", "opencode", "pi", "all"],
         description: "Limit results to one harness (default: all).",
       },
     },
@@ -394,8 +403,13 @@ export function defineSearchSessionsTool() {
         invocation.push("--project", cwd, "--project-dir", cwd);
       }
       if (args.harness !== undefined && (args.harness as string) !== "") {
-        if (args.harness !== "dsh" && args.harness !== "opencode" && args.harness !== "all") {
-          return emptySessions(`Invalid input: harness must be one of dsh, opencode, all.`);
+        if (
+          args.harness !== "dsh"
+          && args.harness !== "opencode"
+          && args.harness !== "pi"
+          && args.harness !== "all"
+        ) {
+          return emptySessions(`Invalid input: harness must be one of dsh, opencode, pi, all.`);
         }
         invocation.push("--harness", args.harness);
       }
@@ -425,7 +439,7 @@ export function defineRecallSessionTool() {
       sessionId: {
         type: "string",
         required: true,
-        description: "Stored session id, like dsh:<uuid> or opencode:ses_....",
+        description: "Stored session id, like dsh:<uuid>, opencode:ses_..., or pi:<id>.",
       },
       seq: {
         type: "string",
