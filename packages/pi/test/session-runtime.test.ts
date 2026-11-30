@@ -75,11 +75,17 @@ describe("resetPiSessionRuntime", () => {
     expect(isPiBrainAvailable(runtime, "s2")).toBe(true);
   });
 
-  test("an unknown session clears everything", () => {
+  test("an unknown session clears everything including hydration and backoff", () => {
     const runtime = createPiSessionRuntime();
     setPiBrainAvailable(runtime, "s1", true);
+    runtime.preambleSessionID = "s1";
+    runtime.hydrated.add("s1");
+    runtime.lastCompactionFailure.set("s1", { at: 1, estimate: 2 });
     resetPiSessionRuntime(runtime, null);
     expect(isPiBrainAvailable(runtime, "s1")).toBe(false);
+    expect(runtime.hydrated.has("s1")).toBe(false);
+    expect(runtime.lastCompactionFailure.has("s1")).toBe(false);
+    expect(runtime.preambleSessionID).toBeNull();
     expect(runtime.writeQueue.size).toBe(0);
   });
 });

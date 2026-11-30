@@ -51,10 +51,6 @@ function compactionEntry(id: string, summary: string, firstKeptEntryId: string) 
   };
 }
 
-function projectionEntry(id: string, type: string, messages: unknown[]) {
-  return { sourceEntry: { id, type }, messages };
-}
-
 function framedSummary(body: string): string {
   return [
     "[vcc-compaction test: 2 messages -> 2 entries]",
@@ -100,6 +96,25 @@ describe("toPiSourcedNodes", () => {
     expect(cleanedSeqs).toEqual(rawSeqs);
   });
 
+  test("empty messages drop out of both spellings identically", () => {
+    const raw = [
+      { role: "user", content: "" },
+      { role: "user", content: "kept" },
+      { role: "assistant", content: [{ type: "text", text: "" }] },
+    ];
+    const cleaned = raw.map(message => cleanPiMessage(message)).filter(message => message !== null);
+    const rawSeqs = toPiSourcedNodes(
+      raw.map((message, messageIndex) => ({ entryId: "e", messageIndex, message })),
+    ).map(item => item.seq);
+    const cleanedSeqs = toPiSourcedNodes(
+      cleaned.map((message, messageIndex) => ({ entryId: "e", messageIndex, message })),
+    ).map(item => item.seq);
+    // The empty user text and the empty assistant text consume no seq in
+    // either spelling; only the kept message is addressable.
+    expect(rawSeqs).toEqual([1]);
+    expect(cleanedSeqs).toEqual(rawSeqs);
+  });
+
   test("assigns the same seqs as toPiCompactionNodes, skips consuming none", () => {
     const messages = [
       { role: "user", content: "" },
@@ -126,7 +141,7 @@ describe("buildPiCheckpointMapping", () => {
   const a1 = assistantMessage("original answer");
   const kept = userMessage("kept tail");
 
-  function preparation(extra: Record<string, unknown> = {}) {
+  function preparation(extra: Record<string, unknown>) {
     return {
       firstKeptEntryId: "kept",
       messagesToSummarize: [u1, a1],
@@ -136,16 +151,12 @@ describe("buildPiCheckpointMapping", () => {
     };
   }
 
-  function projection() {
-    return [
-      projectionEntry("m1", "message", [u1]),
-      projectionEntry("m2", "message", [a1]),
-      projectionEntry("kept", "message", [kept]),
-    ];
+  function branch() {
+    return [messageEntry("m1", u1), messageEntry("m2", a1), messageEntry("kept", kept)];
   }
 
   test("maps the summarized range to entry ids with stable seqs", () => {
-    const mapping = buildPiCheckpointMapping(projection(), preparation(), 1, "summary", "t0");
+    const mapping = buildPiCheckpointMapping(branch(), preparation({}), 1, "summary", "t0");
     expect(mapping?.entries).toEqual([
       { seq: 1, entryId: "m1", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
       { seq: 2, entryId: "m2", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
@@ -156,13 +167,13 @@ describe("buildPiCheckpointMapping", () => {
 
   test("split-turn prefix rides with the range in compiled order", () => {
     const prefix = userMessage("keep going");
-    const splitProjection = [
-      projectionEntry("m1", "message", [u1]),
-      projectionEntry("turn", "message", [prefix]),
-      projectionEntry("kept", "message", [kept]),
+    const splitBranch = [
+      messageEntry("m1", u1),
+      messageEntry("turn", prefix),
+      messageEntry("kept", kept),
     ];
     const mapping = buildPiCheckpointMapping(
-      splitProjection,
+      splitBranch,
       preparation({ messagesToSummarize: [u1], turnPrefixMessages: [prefix] }),
       1,
       "summary",
@@ -174,10 +185,7 @@ describe("buildPiCheckpointMapping", () => {
 
   test("a previous summary becomes the seq-1 marker with shifted seqs", () => {
     const mapping = buildPiCheckpointMapping(
-      [
-        projectionEntry("c0", "compaction", [{ role: "user", content: "old summary" }]),
-        ...projection(),
-      ],
+      [compactionEntry("c0", "old summary", "m1"), ...branch()],
       preparation({ previousSummary: "old summary" }),
       2,
       "summary",
@@ -190,19 +198,13 @@ describe("buildPiCheckpointMapping", () => {
     ]);
   });
 
-  test("rejects a diverged projection instead of installing a wrong mapping", () => {
+  test("rejects a diverged branch instead of installing a wrong mapping", () => {
     expect(
-      buildPiCheckpointMapping(
-        projection(),
-        preparation({ messagesToSummarize: [u1] }),
-        1,
-        "s",
-        "t0",
-      ),
+      buildPiCheckpointMapping(branch(), preparation({ messagesToSummarize: [u1] }), 1, "s", "t0"),
     ).toBeNull();
     expect(
       buildPiCheckpointMapping(
-        projection(),
+        branch(),
         preparation({ messagesToSummarize: [userMessage("different object")] }),
         1,
         "s",
@@ -211,7 +213,7 @@ describe("buildPiCheckpointMapping", () => {
     ).toBeNull();
     expect(
       buildPiCheckpointMapping(
-        projection(),
+        branch(),
         preparation({ firstKeptEntryId: "missing" }),
         1,
         "s",
@@ -219,13 +221,7 @@ describe("buildPiCheckpointMapping", () => {
       ),
     ).toBeNull();
     expect(
-      buildPiCheckpointMapping(
-        projection(),
-        preparation({ previousSummary: "unseen" }),
-        1,
-        "s",
-        "t0",
-      ),
+      buildPiCheckpointMapping(branch(), preparation({ previousSummary: "unseen" }), 1, "s", "t0"),
     ).toBeNull();
   });
 });
@@ -504,7 +500,7 @@ describe("recall tool wiring", () => {
           signal: unknown,
           onUpdate: unknown,
           ctx: unknown,
-        ) => Promise<{ readonly content: readonly { readonly text?: string }[] }>;
+        ) => Promise<{ readonly content: readonly { readonly text: string | undefined }[] }>;
       };
       const byId = new Map(branch.map(entry => [entry.id, entry]));
       const done = await recall.execute("t", { type: "seq", id: "2" }, null, null, {
@@ -545,7 +541,7 @@ describe("recall tool wiring", () => {
           signal: unknown,
           onUpdate: unknown,
           ctx: unknown,
-        ) => Promise<{ readonly content: readonly { readonly text?: string }[] }>;
+        ) => Promise<{ readonly content: readonly { readonly text: string | undefined }[] }>;
       };
       const byId = new Map(branch.map(entry => [entry.id, entry]));
       const done = await recall.execute("t", { type: "checkpoint", id: "1" }, null, null, {
@@ -585,7 +581,7 @@ describe("recall tool wiring", () => {
           signal: unknown,
           onUpdate: unknown,
           ctx: unknown,
-        ) => Promise<{ readonly content: readonly { readonly text?: string }[] }>;
+        ) => Promise<{ readonly content: readonly { readonly text: string | undefined }[] }>;
       };
       const byId = new Map(branch.map(entry => [entry.id, entry]));
       const done = await recall.execute("t", { type: "seq", id: "1" }, null, null, {

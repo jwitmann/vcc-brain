@@ -1,12 +1,23 @@
 import { describe, expect, test } from "vitest";
 
+import { toPiCompactionNodes } from "../src/compaction-compiler.ts";
 import {
   cleanPiMessage,
-  recallFromPiSnapshot,
-  resolvePiRecallSelections,
-  searchPiSnapshot,
+  recallFromPlacedPiSnapshot,
+  resolvePiPlacedSelections,
+  searchPlacedPiSnapshot,
+  toPiSnapshotEvents,
   type PiCleanedMessage,
+  type PiPlacedMessage,
 } from "../src/recall-snapshot.ts";
+
+function placedConversation(): PiPlacedMessage[] {
+  return cleanedConversation().map((cleaned, index) => ({
+    seq: index + 1,
+    cleaned,
+    checkpoint: false,
+  }));
+}
 
 function cleanedConversation(): PiCleanedMessage[] {
   const conversation: unknown[] = [
@@ -71,22 +82,22 @@ describe("cleanPiMessage", () => {
 
 describe("recall and search", () => {
   test("seq recall restores the tool output verbatim", () => {
-    const messages = cleanedConversation();
-    const resolved = resolvePiRecallSelections(messages, "seq", "3");
+    const space = placedConversation();
+    const resolved = resolvePiPlacedSelections(space, "seq", "3");
     expect(resolved.errors).toEqual([]);
-    const recalled = recallFromPiSnapshot(messages, resolved.selections);
+    const recalled = recallFromPlacedPiSnapshot(space, resolved.selections);
     expect(recalled.text).toContain("export function login() {}");
   });
 
   test("result reference resolves a tool-result seq, rejects others", () => {
-    const messages = cleanedConversation();
-    expect(resolvePiRecallSelections(messages, "result", "3").errors).toEqual([]);
-    expect(resolvePiRecallSelections(messages, "result", "1").errors.length).toBeGreaterThan(0);
+    const space = placedConversation();
+    expect(resolvePiPlacedSelections(space, "result", "3").errors).toEqual([]);
+    expect(resolvePiPlacedSelections(space, "result", "1").errors.length).toBeGreaterThan(0);
   });
 
   test("search finds hits with seq pointers recall can restore", () => {
-    const messages = cleanedConversation();
-    const found = searchPiSnapshot(messages, "login");
+    const space = placedConversation();
+    const found = searchPlacedPiSnapshot(space, "login");
     expect(found.totalMatches).toBeGreaterThan(0);
     expect(found.text).toContain("(seq ");
   });
@@ -111,7 +122,6 @@ describe("post-cut checkpoint alignment", () => {
   });
 
   test("snapshot seqs follow the compiler rule with the checkpoint first", async () => {
-    const { toPiSnapshotEvents } = await import("../src/recall-snapshot.ts");
     const events = toPiSnapshotEvents([
       { role: "user", content: [{ type: "text", text: SUMMARY_WITH_TAGS }] },
       { role: "user", content: [{ type: "text", text: "after the cut" }] },
@@ -123,8 +133,6 @@ describe("post-cut checkpoint alignment", () => {
   });
 
   test("skipped messages consume no seq, matching toCompactionNodes", async () => {
-    const { toPiSnapshotEvents } = await import("../src/recall-snapshot.ts");
-    const { toPiCompactionNodes } = await import("../src/compaction-compiler.ts");
     const cleaned = [
       { role: "user", content: [] },
       { role: "user", content: [{ type: "text", text: "kept" }] },

@@ -60,23 +60,44 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
     const generation = runtime.epoch;
     const isCurrent = () => generation === runtime.epoch;
     try {
-      // The factory-global pending promise coalesces concurrent renders
-      // across sessions: the first consumer's availability mark below uses
-      // the consuming session's ID. Benign under Pi's single-active-session
-      // model; concurrent multi-session use would need a session-keyed map.
+      // A new session never inherits a warm cache: drop it before doing
+      // any work so the preamble and the Brain mark below always belong
+      // to the session being served, even without an intervening shutdown.
+      // The factory-global cache stays single-slot (Pi runs one active
+      // session); truly concurrent sessions serialize through re-renders.
+      const sessionID = piSessionID(context);
+      if (sessionID !== null && message !== null && sessionID !== runtime.preambleSessionID) {
+        message = null;
+        pending = null;
+      }
       pending ??= renderMessage(context.cwd);
-      const rendered = await pending;
+      let rendered: Awaited<ReturnType<typeof renderMessage>>;
+      try {
+        rendered = await pending;
+      } catch (cause) {
+        // A rejected render must not poison every later turn: drop the
+        // cached promise (and any half-established cache) so the next
+        // event retries fresh, then fail closed for this call.
+        message = null;
+        pending = null;
+        throw cause;
+      }
       if (!isCurrent()) {
         return { messages: event.messages };
+      }
+      // A concurrent session may have committed while this render flew:
+      // re-check before touching the shared cache.
+      if (sessionID !== null && message !== null && sessionID !== runtime.preambleSessionID) {
+        message = null;
       }
       // Brain availability follows fresh renders only: a cache-served event
       // keeps the previous mark, and a proven-unloaded fresh render (or a
       // failed refresh render) clears it. Re-reading Brain files on every
       // event would duplicate the fingerprint walk refresh already pays for.
-      const sessionID = piSessionID(context);
       const hadCache = message !== null;
       message ??= rendered;
       if (sessionID !== null && !hadCache) {
+        runtime.preambleSessionID = sessionID;
         setPiBrainAvailable(
           runtime,
           sessionID,

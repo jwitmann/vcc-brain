@@ -8,7 +8,11 @@ import {
 import { isSafePathSegment } from "@jwitmann/vcc-brain-core/context/store";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
-import { toPiSourcedNodes, type PiSourcedMessage } from "./compaction-compiler.ts";
+import {
+  toPiCompilerNode,
+  toPiSourcedNodes,
+  type PiSourcedMessage,
+} from "./compaction-compiler.ts";
 import { cleanPiMessage, type PiCleanedMessage } from "./recall-snapshot.ts";
 
 // Checkpoint-pointer mapping: the seq-stable counterpart of snapshot
@@ -148,60 +152,156 @@ export async function appendPiCheckpointMapping(
   return written ? next : null;
 }
 
-// Every landed checkpoint summary in branch order (oldest first) for
-// ordinal-addressed recall. Checkpoint texts are read straight off the
-// session record, so ordinals never depend on mapping presence.
-export function branchCheckpointSummaries(branch: readonly unknown[]): string[] {
-  const summaries: string[] = [];
+// Every landed checkpoint with its cut identity, in branch order (oldest
+// first), for ordinal-addressed recall. Checkpoint texts are read straight
+// off the session record, so ordinals never depend on mapping presence.
+export function branchCheckpoints(branch: readonly unknown[]): {
+  readonly summary: string;
+  readonly firstKeptEntryId: unknown;
+}[] {
+  const found: { readonly summary: string; readonly firstKeptEntryId: unknown }[] = [];
   for (const entry of branch) {
     if (!isRecord(entry) || entry.type !== "compaction") {
       continue;
     }
-    const summary = (entry as { readonly summary?: unknown }).summary;
-    if (typeof summary === "string" && summary.length > 0) {
-      summaries.push(summary);
+    const record = entry as { readonly summary?: unknown; readonly firstKeptEntryId?: unknown };
+    if (typeof record.summary === "string" && record.summary.length > 0) {
+      found.push({ summary: record.summary, firstKeptEntryId: record.firstKeptEntryId });
     }
   }
-  return summaries;
+  return found;
 }
 
-// True when the branch carries a VCC-framed checkpoint no stored mapping
-// covers (lost/corrupt store, deleted map file). Seq pointers for such a
+export function branchCheckpointSummaries(branch: readonly unknown[]): string[] {
+  return branchCheckpoints(branch).map(checkpoint => checkpoint.summary);
+}
+
+export function parseCheckpointOrdinal(id: string): number | null {
+  const token = id
+    .trim()
+    .replace(/^\((.*)\)$/u, "$1")
+    .trim();
+  const ordinal = token.replace(/^checkpoint\s+/iu, "");
+  const match = /^(\d+)$/u.exec(ordinal);
+  if (match === null) {
+    return null;
+  }
+  const index = Number(match[1]);
+  return Number.isSafeInteger(index) && index >= 1 ? index : null;
+}
+
+// Checkpoint-ordinal recall resolves straight off the branch: every landed
+// summary stays addressable by ordinal (1 = oldest) whether or not a
+// mapping owns its cut. Seq pointers inside older checkpoints name dead
+// ranges; only the latest checkpoint's seqs resolve through the space.
+export function recallCheckpointText(
+  branch: readonly unknown[],
+  id: string,
+): {
+  readonly content: { readonly type: "text"; readonly text: string }[];
+  readonly details: null;
+} {
+  const ordinal = parseCheckpointOrdinal(id);
+  const summaries = branchCheckpointSummaries(branch);
+  if (ordinal === null) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Invalid checkpoint reference "${id}" (expected an ordinal like "1" or "checkpoint 1").`,
+        },
+      ],
+      details: null,
+    };
+  }
+  const summary = summaries[ordinal - 1];
+  if (summary === undefined) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `checkpoint ${ordinal} not found (this session has ${summaries.length} checkpoint(s))`,
+        },
+      ],
+      details: null,
+    };
+  }
+  return {
+    content: [{ type: "text", text: `**vcc-brain-recall checkpoint ${id}**\n\n${summary}` }],
+    details: null,
+  };
+}
+
+// True when the branch carries a VCC-framed checkpoint with no covering
+// mapping (lost/corrupt store, deleted map file). Seq pointers for such a
 // cut cannot be reconstructed honestly, so seq/result/search tools must
-// refuse instead of returning plausible-but-wrong content. Checkpoint
-// ordinals stay servable: the texts themselves are directly readable.
+// refuse instead of returning plausible-but-wrong content. Coverage is the
+// (summary, firstKeptEntryId) pair: two cuts can share byte-identical
+// summaries only with byte-identical cuts, which the host refuses to make
+// twice in a row ("Already compacted"). Checkpoint ordinals stay servable:
+// the texts themselves are directly readable.
 export function hasUnmappedVccCheckpoint(
   branch: readonly unknown[],
   store: PiCheckpointStore | null,
 ): boolean {
-  const covered = new Set((store !== null ? store.mappings : []).map(mapping => mapping.summary));
-  return branchCheckpointSummaries(branch).some(
-    summary => summary.includes("[vcc-compaction ") && !covered.has(summary),
+  const covered = new Set(
+    (store !== null ? store.mappings : []).map(
+      mapping => `${mapping.firstKeptEntryId}\n${mapping.summary}`,
+    ),
+  );
+  return branchCheckpoints(branch).some(
+    checkpoint =>
+      checkpoint.summary.includes("[vcc-compaction ")
+      && !covered.has(`${String(checkpoint.firstKeptEntryId)}\n${checkpoint.summary}`),
   );
 }
 
-export type PiProjectedEntry = {
-  readonly sourceEntry: { readonly id?: unknown; readonly type?: unknown };
-  readonly messages: readonly unknown[];
-};
-
-function isSystemMessage(message: unknown): boolean {
-  return isRecord(message) && message.role === "system";
+// One raw branch entry's candidate message for the mapping walk. Mirrors
+// the host per-entry projection used by `prepareCompaction` on every known
+// host shape: 0.85.1 `getMessageFromEntryForCompaction` returns
+// `sessionEntryToContextMessages(entry)[0]` (compaction entries yield
+// nothing), and 1.6.0 projects the same entry to the same single message
+// when no context_edit applies. Message entries contribute their own
+// message object (reference-identical to the preparation); everything else
+// contributes nothing here. Custom-message and edited entries cannot match
+// by reference and fail the walk closed (see below).
+function branchMessageForMapping(entry: unknown): unknown {
+  if (!isRecord(entry) || typeof entry.type !== "string") {
+    return null;
+  }
+  if (entry.type !== "message") {
+    return null;
+  }
+  const message = (entry as { readonly message?: unknown }).message;
+  if (!isRecord(message) || typeof message.role !== "string" || message.role === "system") {
+    return null;
+  }
+  return message;
 }
 
-// Build the seq→source mapping for one compaction from the live session
-// projection. Mirrors the host `prepareCompaction` range exactly: entries
-// from after the newest landed checkpoint (the projection lists newest
-// first, so the first match is the newest) up to (not including) the entry
-// carrying `firstKeptEntryId`. The split-turn prefix needs no special case:
-// it sits inside that entry range by construction, and the expected list
-// concatenates messages and prefix in the same order the override
-// compiled. Returns null unless the walked messages match the preparation
-// message-for-message (same count, same references), so a stale or
-// diverged projection can never install a mapping the checkpoint text
-// disagrees with.
+// Build the seq→source mapping for one compaction from the raw branch
+// entries the host summarized (`event.branchEntries`). The walk is
+// deliberately projection-free: the pinned host builds the preparation
+// straight from raw entries, and newer hosts derive the same range through
+// a projection — aligning against the raw entries works for both, because
+// message entries contribute their own message object in both shapes. For
+// each entry in branch order up to (not including) the entry carrying
+// `firstKeptEntryId`, the entry's candidate message is compared by
+// reference against the next expected preparation message; matches consume
+// one expected slot and record the entry. The split-turn prefix needs no
+// special case: it sits inside that entry range by construction, and the
+// expected list concatenates messages and prefix in the same order the
+// override compiled. Identity contract with the host: both known
+// `prepareCompaction` shapes hand the entry's own message object into the
+// preparation, so reference equality is exact, not heuristic —
+// custom-message and context-edited entries cannot match and fail the walk
+// closed (documented limitation). A previous summary becomes the seq-1
+// marker pointing at the branch entry carrying that summary text (newest
+// match wins), so foreign first cuts map exactly like own ones. Returns
+// null unless every expected message matches, so a stale or diverged
+// branch can never install a mapping the checkpoint text disagrees with.
 export function buildPiCheckpointMapping(
-  projectedEntries: readonly PiProjectedEntry[],
+  branchEntries: readonly unknown[],
   preparation: {
     readonly firstKeptEntryId: string;
     readonly messagesToSummarize: readonly unknown[];
@@ -212,79 +312,83 @@ export function buildPiCheckpointMapping(
   summary: string,
   at: string,
 ): PiCheckpointMapping | null {
-  if (!Array.isArray(projectedEntries)) {
+  const list = Array.isArray(branchEntries) ? branchEntries : [];
+  const keptIdx = list.findIndex(
+    entry => isRecord(entry) && entry.id === preparation.firstKeptEntryId,
+  );
+  if (keptIdx < 0) {
     return null;
   }
-  const list: readonly PiProjectedEntry[] = projectedEntries;
-  // Newest-first projection order, so the first landed checkpoint is the
-  // newest: older compactions already sit inside the retained range, but
-  // their projected contribution is empty and they contribute no messages.
-  const prevIdx = list.findIndex(
-    entry =>
-      entry?.sourceEntry?.type === "compaction"
-      && Array.isArray(entry.messages)
-      && entry.messages.length > 0,
-  );
-  const boundaryStart = prevIdx >= 0 ? prevIdx + 1 : 0;
   const hasPrevious =
     typeof preparation.previousSummary === "string" && preparation.previousSummary.length > 0;
-  if (hasPrevious !== prevIdx >= 0) {
-    return null;
-  }
-  const keptIdx = list.findIndex(entry => entry?.sourceEntry?.id === preparation.firstKeptEntryId);
-  if (keptIdx < boundaryStart) {
-    return null;
-  }
-  const sourced: PiSourcedMessage[] = [];
-  const counts: number[] = [];
-  for (const entry of list.slice(boundaryStart, keptIdx)) {
-    const id = entry?.sourceEntry?.id;
-    if (typeof id !== "string" || id === "") {
-      return null;
+  let prevId: string | null = null;
+  if (hasPrevious) {
+    for (let index = keptIdx - 1; index >= 0; index -= 1) {
+      const entry = list[index];
+      if (
+        isRecord(entry)
+        && entry.type === "compaction"
+        && entry.summary === preparation.previousSummary
+        && typeof entry.id === "string"
+        && entry.id !== ""
+      ) {
+        prevId = entry.id;
+        break;
+      }
     }
-    const messages = Array.isArray(entry.messages)
-      ? entry.messages.filter(message => !isSystemMessage(message))
-      : [];
-    counts.push(messages.length);
-    for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
-      sourced.push({ entryId: id, messageIndex, message: messages[messageIndex] });
+    if (prevId === null) {
+      return null;
     }
   }
   const expected = [
     ...(Array.isArray(preparation.messagesToSummarize) ? preparation.messagesToSummarize : []),
     ...(Array.isArray(preparation.turnPrefixMessages) ? preparation.turnPrefixMessages : []),
   ];
-  if (sourced.length !== expected.length) {
-    return null;
-  }
-  for (let index = 0; index < sourced.length; index += 1) {
-    if (sourced[index]?.message !== expected[index]) {
+  const sourced: PiSourcedMessage[] = [];
+  // Per-entry candidate counts, keyed by entry id (not position): an
+  // entry whose candidate the compiler skips contributes no nodes, so a
+  // positional counter would hand the next entry's count to its neighbor
+  // and every later seq would report missing instead of resolving.
+  const countsByEntry = new Map<string, number>();
+  let matched = 0;
+  for (const entry of list.slice(0, keptIdx)) {
+    if (!isRecord(entry)) {
       return null;
     }
+    const candidate = branchMessageForMapping(entry);
+    if (candidate === null) {
+      continue;
+    }
+    // IDs are required only for mappable entries: unmappable entries
+    // never enter the mapping either way.
+    if (typeof entry.id !== "string" || entry.id === "") {
+      return null;
+    }
+    // A matchable entry past the end of the preparation (or out of order)
+    // means the branch is not the transcript the host summarized: fail
+    // closed instead of installing a shifted mapping.
+    if (matched >= expected.length || candidate !== expected[matched]) {
+      return null;
+    }
+    const messageIndex = countsByEntry.get(entry.id) ?? 0;
+    countsByEntry.set(entry.id, messageIndex + 1);
+    sourced.push({ entryId: entry.id, messageIndex, message: candidate });
+    matched += 1;
+  }
+  if (matched !== expected.length) {
+    return null;
   }
   const shift = hasPrevious ? 1 : 0;
-  // counts[] is per entry while nodes are per message: advance only when
-  // the node crosses into a new entry's messages.
-  let atEntry = -1;
-  let lastEntryId: string | null = null;
   const entries: PiCheckpointSeqEntry[] = toPiSourcedNodes(sourced).map(item => {
-    if (item.entryId !== lastEntryId) {
-      atEntry += 1;
-      lastEntryId = item.entryId;
-    }
     return {
       seq: item.seq + shift,
       entryId: item.entryId ?? "",
       messageIndex: item.messageIndex,
-      entryMessageCount: counts[atEntry] ?? 0,
+      entryMessageCount: item.entryId !== null ? (countsByEntry.get(item.entryId) ?? 0) : 0,
       prevCheckpoint: false,
     };
   });
-  if (hasPrevious) {
-    const prevId = list[prevIdx]?.sourceEntry?.id;
-    if (typeof prevId !== "string" || prevId === "") {
-      return null;
-    }
+  if (hasPrevious && prevId !== null) {
     entries.unshift({
       seq: 1,
       entryId: prevId,
@@ -303,17 +407,16 @@ export function buildPiCheckpointMapping(
 }
 
 // Build and persist the mapping for one fired verbatim override from the
-// live session projection. The projection must come from the current branch
-// (the same branch the host summarized): `event.branchEntries` are raw
-// entries without the host-applied projection (`sourceEntry.id`, edits),
-// which only the session manager's projector produces. Returns null when
-// the projection is unavailable or disagrees with the preparation; the
+// host's own `event.branchEntries` (the exact entries the host summarized,
+// on every known host shape). Needs no session-manager projection call,
+// which keeps the seam working on hosts that never exposed a projector.
+// Returns null when the branch disagrees with the preparation; the
 // override still fires, and recall degrades honestly (branch walk or the
 // unmapped-cut refusal).
 export async function rememberPiCheckpointMapping(
   sessionDir: string,
   sessionID: string,
-  sessionManager: unknown,
+  branchEntries: unknown,
   preparation: {
     readonly firstKeptEntryId?: unknown;
     readonly messagesToSummarize?: unknown;
@@ -325,25 +428,13 @@ export async function rememberPiCheckpointMapping(
   if (typeof preparation.firstKeptEntryId !== "string" || preparation.firstKeptEntryId === "") {
     return null;
   }
-  let projected: readonly PiProjectedEntry[] | null = null;
-  try {
-    const manager = sessionManager as {
-      buildSessionProjection?: () => { readonly entries?: unknown };
-    };
-    const projection = manager.buildSessionProjection?.();
-    if (projection !== undefined && projection !== null && Array.isArray(projection.entries)) {
-      projected = projection.entries as readonly PiProjectedEntry[];
-    }
-  } catch {
-    projected = null;
-  }
-  if (projected === null) {
+  if (!Array.isArray(branchEntries)) {
     return null;
   }
   // Ordinal 0 is a build-only placeholder: append assigns the authoritative
   // ordinal from its own store read, serialized per session at the call site.
   const mapping = buildPiCheckpointMapping(
-    projected,
+    branchEntries,
     {
       firstKeptEntryId: preparation.firstKeptEntryId,
       messagesToSummarize: Array.isArray(preparation.messagesToSummarize)
@@ -361,7 +452,9 @@ export async function rememberPiCheckpointMapping(
   if (mapping === null) {
     return null;
   }
-  const { ordinal: _placeholder, ...rest } = mapping;
+  // The authoritative ordinal is assigned inside append (serialized per
+  // session); this placeholder only satisfies the mapping shape.
+  const { ordinal: _ignoredOrdinal, ...rest } = mapping;
   return appendPiCheckpointMapping(sessionDir, sessionID, rest);
 }
 
@@ -412,28 +505,13 @@ export type PiPlacedMessage = {
   readonly checkpoint: boolean;
 };
 
-function isTaggedCheckpointText(cleaned: PiCleanedMessage): boolean {
-  // Mirrors the compiler's tag-pairing rule (user text carrying both
-  // checkpoint tags replays as a compact-checkpoint node); other roles
-  // never tag-pair, even when quoting the tags.
-  if (cleaned.role !== "user") {
-    return false;
-  }
-  for (const part of cleaned.content) {
-    if (part === null || part === undefined || part.type !== "text") {
-      continue;
-    }
-    const text = (part as { readonly text?: unknown }).text;
-    if (
-      typeof text === "string"
-      && text.includes(CHECKPOINT_OPEN_TAG)
-      && text.includes(CHECKPOINT_CLOSE_TAG)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
+// Seq keep/drop and checkpoint detection run every cleaned candidate
+// through the compiler: it is the single authority on which messages
+// consume seqs (empty text, system roles, and unknown shapes drop out)
+// and which replay as checkpoints (only user text carrying both tags;
+// other roles never tag-pair, even when quoting the tags). Drops stay
+// gaps (reported as missing), never shifted neighbors — there is no
+// second tag-matching implementation to drift.
 
 // Build the ordered resolution space for recall and search: mapped seqs
 // (exact originals via `getEntry`), then the live tail after the mapped
@@ -488,9 +566,11 @@ export function buildPiRecallSpace(
           continue;
         }
         const cleaned = cleanPiMessage({ role: "user", content: stripCheckpointTags(summary) });
-        if (cleaned === null) {
+        if (cleaned === null || toPiCompilerNode(cleaned, seqEntry.seq) === null) {
           continue;
         }
+        // Stripped text never tag-pairs, so markers stay plain seq events
+        // by construction, never checkpoint nodes.
         space.push({ seq: seqEntry.seq, cleaned, checkpoint: false });
         continue;
       }
@@ -502,10 +582,16 @@ export function buildPiRecallSpace(
         seqEntry.messageIndex >= 0 && seqEntry.messageIndex < candidates.length
           ? cleanPiMessage(candidates[seqEntry.messageIndex])
           : null;
-      if (cleaned === null) {
+      const node = cleaned === null ? null : toPiCompilerNode(cleaned, seqEntry.seq);
+      if (cleaned === null || node === null) {
         continue;
       }
-      space.push({ seq: seqEntry.seq, cleaned, checkpoint: false });
+      const checkpoint =
+        node.message?.source !== null
+        && node.message?.source !== undefined
+        && typeof node.message.source.kind === "string"
+        && node.message.source.kind === "compact-checkpoint";
+      space.push({ seq: seqEntry.seq, cleaned, checkpoint });
     }
     // Tail seqs continue after the mapping's highest seq, whatever the
     // resolve rate above: dropped entries leave honest gaps (reported as
@@ -522,10 +608,11 @@ export function buildPiRecallSpace(
     for (const entry of branch.slice(cutIdx)) {
       for (const raw of effectiveRawMessages(entry)) {
         const cleaned = cleanPiMessage(raw);
-        if (cleaned === null) {
+        const node = cleaned === null ? null : toPiCompilerNode(cleaned, nextSeq);
+        if (cleaned === null || node === null) {
           continue;
         }
-        space.push({ seq: nextSeq, cleaned, checkpoint: isTaggedCheckpointText(cleaned) });
+        space.push({ seq: nextSeq, cleaned, checkpoint: isCompactCheckpoint(node) });
         nextSeq += 1;
       }
     }
@@ -535,12 +622,23 @@ export function buildPiRecallSpace(
   for (const entry of branch) {
     for (const raw of effectiveRawMessages(entry)) {
       const cleaned = cleanPiMessage(raw);
-      if (cleaned === null) {
+      const node = cleaned === null ? null : toPiCompilerNode(cleaned, nextSeq);
+      if (cleaned === null || node === null) {
         continue;
       }
-      space.push({ seq: nextSeq, cleaned, checkpoint: isTaggedCheckpointText(cleaned) });
+      space.push({ seq: nextSeq, cleaned, checkpoint: isCompactCheckpoint(node) });
       nextSeq += 1;
     }
   }
   return space;
+}
+
+function isCompactCheckpoint(node: NonNullable<ReturnType<typeof toPiCompilerNode>>): boolean {
+  const source = node.message?.source;
+  return (
+    source !== null
+    && source !== undefined
+    && typeof source.kind === "string"
+    && source.kind === "compact-checkpoint"
+  );
 }

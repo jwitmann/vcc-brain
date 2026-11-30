@@ -205,6 +205,29 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
     expect(again.content).not.toContain("<vcc-brain-brain-update-reminder>");
   });
 
+  test("a sub-floor Brain change does not reset the reminder baseline", async () => {
+    await enableSettings({
+      "vcc-brain": { brainUpdates: { enabled: true, toolCallThreshold: 1 } },
+    });
+    setPiBrainAvailable(runtime, "refresh-session", true);
+    const pair = (id: string) => [toolCall(id), toolResult(id)];
+    // First observation seeds the baseline with one completed call.
+    const one = [...pair("a")];
+    const seeded = await maybeRefreshPiPreambleAndRemind(options({ messages: one }), runtime);
+    expect(seeded.content).not.toContain("<vcc-brain-brain-update-reminder>");
+    // The Brain moves, but context stays below the refresh floor: the
+    // refresh defers, and the reminder must keep accumulating against the
+    // previous era instead of re-baselining on every sub-floor event.
+    await moveBrain();
+    const two = [...one, ...pair("b")];
+    const reminded = await maybeRefreshPiPreambleAndRemind(
+      options({ messages: two, usageTokens: 100 }),
+      runtime,
+    );
+    expect(reminded.content).toContain("<vcc-brain-brain-update-reminder>");
+    expect(reminded.refreshed).toBe(false);
+  });
+
   test("a failed fresh render keeps the base content", async () => {
     await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
     setPiBrainAvailable(runtime, "refresh-session", true);

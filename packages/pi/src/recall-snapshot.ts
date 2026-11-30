@@ -249,15 +249,6 @@ export function toPlacedPiSnapshotEvents(space: readonly PiPlacedMessage[]): PiS
   });
 }
 
-export function makePiSnapshotSession(messages: readonly PiCleanedMessage[]): {
-  readonly snapshotEvents: () => readonly PiSnapshotEvent[];
-  readonly eventAt: (seq: number) => PiSnapshotEvent | undefined;
-  readonly events: readonly PiSnapshotEvent[];
-  readonly deriveEventMessage: (event: PiSnapshotEvent) => RecallMessage | null;
-} {
-  return makePiSnapshotSessionFromEvents(toPiSnapshotEvents(messages));
-}
-
 export function makePiSnapshotSessionFromEvents(events: readonly PiSnapshotEvent[]): {
   readonly snapshotEvents: () => readonly PiSnapshotEvent[];
   readonly eventAt: (seq: number) => PiSnapshotEvent | undefined;
@@ -284,14 +275,6 @@ export function makePiSnapshotSessionFromEvents(events: readonly PiSnapshotEvent
   };
 }
 
-export function resolvePiRecallSelections(
-  messages: readonly PiCleanedMessage[],
-  type: string,
-  id: string,
-): { readonly selections: readonly SeqSelection[]; readonly errors: readonly string[] } {
-  return resolveRecallReference(makePiSnapshotSession(messages), type, id);
-}
-
 export function resolvePiPlacedSelections(
   space: readonly PiPlacedMessage[],
   type: string,
@@ -302,18 +285,6 @@ export function resolvePiPlacedSelections(
     type,
     id,
   );
-}
-
-export function recallFromPiSnapshot(
-  messages: readonly PiCleanedMessage[],
-  selections: readonly SeqSelection[],
-  maxRecallTokens: number = DEFAULT_MAX_RECALL_TOKENS,
-): RecallResult {
-  const budget =
-    typeof maxRecallTokens === "number" && Number.isFinite(maxRecallTokens) && maxRecallTokens > 0
-      ? maxRecallTokens
-      : DEFAULT_MAX_RECALL_TOKENS;
-  return recallSession(makePiSnapshotSession(messages), selections, { maxRecallTokens: budget });
 }
 
 export function recallFromPlacedPiSnapshot(
@@ -332,14 +303,6 @@ export function recallFromPlacedPiSnapshot(
       maxRecallTokens: budget,
     },
   );
-}
-
-export function searchPiSnapshot(
-  messages: readonly PiCleanedMessage[],
-  patternSource: string,
-  config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } = {},
-): SearchResult {
-  return searchPiSnapshotEvents(toPiSnapshotEvents(messages), patternSource, config);
 }
 
 export function searchPlacedPiSnapshot(

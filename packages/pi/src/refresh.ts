@@ -175,10 +175,15 @@ export async function maybeRefreshPiPreambleAndRemind(
     state.fingerprint = fingerprint;
   }
   if (configs.brainUpdates.enabled) {
+    // The reminder measures against the last rendered era, not the fresh
+    // fingerprint: when refresh defers below the floor, the era has not
+    // advanced (state.fingerprint is untouched above), so work keeps
+    // accumulating instead of re-baselining every sub-floor event forever.
+    // On a real refresh or the seeding pass the two are identical.
     content = await maybeAppendPiBrainUpdateReminder(
       options,
       state,
-      fingerprint,
+      state.fingerprint ?? fingerprint,
       configs.brainUpdates.toolCallThreshold,
       content,
     );
@@ -219,13 +224,19 @@ async function maybeRefreshPiPreamble(
     setPiBrainAvailable(runtime, options.sessionID, false);
     return base;
   }
-  state.fingerprint = fingerprint;
   const receipt: RefreshReceipt = {
     kind: "refresh",
     reason: postCompaction ? "post-compaction" : "brain-changed",
     at: new Date().toISOString(),
   };
-  await appendReceipt(options.receiptRoot, options.sessionID, receipt);
+  // The era advances only with its audit: a failed receipt write must not
+  // orphan a refresh (no retry would ever fire, and the reminder baseline
+  // below would already have moved on).
+  const written = await appendReceipt(options.receiptRoot, options.sessionID, receipt);
+  if (!written.ok) {
+    return base;
+  }
+  state.fingerprint = fingerprint;
   return { content: fresh.text, refreshed: true };
 }
 

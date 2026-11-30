@@ -353,25 +353,18 @@ describe("verbatim override receipts", () => {
       timestamp: 2,
     };
     const keptMsg = { role: "user", content: "kept tail", timestamp: 3 };
-    const projection = {
-      entries: [
-        { sourceEntry: { id: "e1", type: "message" }, messages: [userMsg] },
-        { sourceEntry: { id: "e2", type: "message" }, messages: [toolMsg] },
-        { sourceEntry: { id: "entry-9", type: "message" }, messages: [keptMsg] },
-      ],
-    };
+    // Raw branch entries, exactly as the host summarized them: mapping
+    // needs no session-manager projection call on any host shape.
+    const branchEntries = [
+      { type: "message", id: "e1", timestamp: 1, message: userMsg },
+      { type: "message", id: "e2", timestamp: 2, message: toolMsg },
+      { type: "message", id: "entry-9", timestamp: 3, message: keptMsg },
+    ];
     const handlers = extension();
     const before = handlers.get("session_before_compact") as (
       event: unknown,
       context: unknown,
     ) => Promise<unknown>;
-    const projecting = {
-      ...shapeContext(),
-      sessionManager: {
-        ...shapeContext().sessionManager,
-        buildSessionProjection: () => projection,
-      },
-    };
     const result = (await before(
       {
         type: "session_before_compact",
@@ -383,15 +376,14 @@ describe("verbatim override receipts", () => {
           isSplitTurn: false,
           previousSummary: undefined,
         },
-        branchEntries: [],
+        branchEntries,
         reason: "threshold",
         willRetry: false,
         signal: new AbortController().signal,
       },
-      projecting,
+      shapeContext(),
     )) as { readonly compaction?: { readonly summary: string } };
     expect(result?.compaction?.summary).toContain("[vcc-compaction");
-    const { readFile } = await import("node:fs/promises");
     const stored = JSON.parse(
       await readFile(join(dir, "vcc-brain", "checkpoint-maps", "verbatim-session.json"), "utf8"),
     );

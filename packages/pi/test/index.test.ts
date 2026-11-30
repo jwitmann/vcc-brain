@@ -110,7 +110,7 @@ test("injects a canonical load diagnostic and shows one recovery notice", async 
   expect(context.abort).not.toHaveBeenCalled();
 });
 
-test("aborts every affected call after an unexpected render failure", async () => {
+test("aborts affected calls but retries the render on the next turn", async () => {
   core.loadMemorySnapshot.mockRejectedValue(new Error("read failed"));
   const extension = await createExtension();
   const context = createContext();
@@ -123,11 +123,43 @@ test("aborts every affected call after an unexpected render failure", async () =
     expect(result.messages).toBe(original);
   }
 
+  // Both calls abort (fail closed, no fallback preamble), but the second
+  // call re-renders instead of replaying the cached rejection: a transient
+  // failure must not poison every later turn until session restart. The
+  // user-visible notice stays once-per-session.
   expect(context.abort).toHaveBeenCalledTimes(2);
   expect(context.ui.notify).toHaveBeenCalledOnce();
   expect(context.ui.setStatus).toHaveBeenCalledWith("__operator", "[error] · VCC Brain Error");
   expect(provider).not.toHaveBeenCalled();
-  expect(core.loadMemorySnapshot).toHaveBeenCalledOnce();
+  expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
+});
+
+test("a new session never inherits the previous session's preamble", async () => {
+  core.loadMemorySnapshot.mockResolvedValue({});
+  core.renderPreamble
+    .mockReturnValueOnce({ loaded: true, initialized: true, content: "first-preamble" })
+    .mockReturnValueOnce({ loaded: true, initialized: true, content: "second-preamble" });
+  const extension = await createExtension();
+  const firstContext = {
+    ...createContext(),
+    sessionManager: { getSessionId: () => "session-a", getSessionDir: () => "/tmp/a" },
+  };
+  const secondContext = {
+    ...createContext(),
+    sessionManager: { getSessionId: () => "session-b", getSessionDir: () => "/tmp/b" },
+  };
+
+  const first = await extension.context({ messages: [] }, firstContext);
+  expect(first.messages[0]).toMatchObject({
+    content: [{ type: "text", text: "first-preamble" }],
+  });
+  // No shutdown in between: the session change alone evicts the cache and
+  // re-renders, so session B never runs on session A's preamble.
+  const second = await extension.context({ messages: [] }, secondContext);
+  expect(second.messages[0]).toMatchObject({
+    content: [{ type: "text", text: "second-preamble" }],
+  });
+  expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
 });
 
 test("clears cached state on session shutdown", async () => {

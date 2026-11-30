@@ -44,6 +44,11 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 //   can allocate the same ID twice.
 export type PiSessionRuntime = {
   epoch: number;
+  // Which session the cached preamble was rendered for. The preamble cache
+  // itself is factory-global (single active session); this tag lets a new
+  // session evict a warm cache instead of inheriting another session's
+  // preamble and Brain mark.
+  preambleSessionID: string | null;
   readonly brainAvailable: Map<string, boolean>;
   readonly refusals: Set<string>;
   readonly triggerState: Map<string, TriggerState>;
@@ -65,6 +70,7 @@ export type PiRefreshSessionState = {
 export function createPiSessionRuntime(): PiSessionRuntime {
   return {
     epoch: 0,
+    preambleSessionID: null,
     brainAvailable: new Map<string, boolean>(),
     refusals: new Set<string>(),
     triggerState: new Map<string, TriggerState>(),
@@ -87,12 +93,15 @@ export function resetPiSessionRuntime(
 ): void {
   runtime.epoch += 1;
   if (sessionID === undefined || sessionID === null) {
+    runtime.preambleSessionID = null;
     runtime.brainAvailable.clear();
     runtime.refusals.clear();
     runtime.triggerState.clear();
     runtime.refreshState.clear();
     runtime.verbatimSummaries.clear();
     runtime.writeQueue.clear();
+    runtime.hydrated.clear();
+    runtime.lastCompactionFailure.clear();
     return;
   }
   runtime.brainAvailable.delete(sessionID);
@@ -103,6 +112,9 @@ export function resetPiSessionRuntime(
   runtime.writeQueue.delete(sessionID);
   runtime.hydrated.delete(sessionID);
   runtime.lastCompactionFailure.delete(sessionID);
+  if (runtime.preambleSessionID === sessionID) {
+    runtime.preambleSessionID = null;
+  }
 }
 
 export function piSessionRefreshState(

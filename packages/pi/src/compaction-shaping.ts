@@ -174,24 +174,30 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
     // Best-effort: a missing mapping degrades recall to the branch walk,
     // never blocks the override. Serialized per session like any other
     // store write: concurrent compactions must never read-modify-write the
-    // map file and assign the same ordinal twice.
-    await runPiSessionSerialized(runtime, sessionID, () =>
-      rememberPiCheckpointMapping(
+    // map file and assign the same ordinal twice. The generation gate
+    // keeps a shutdown from leaking a write into the next session: a
+    // stale continuation skips the append instead of mixing generations.
+    const generation = runtime.epoch;
+    await runPiSessionSerialized(runtime, sessionID, async () => {
+      if (generation !== runtime.epoch) {
+        return;
+      }
+      await rememberPiCheckpointMapping(
         sessionDir,
         sessionID,
-        context.sessionManager,
+        (event as { readonly branchEntries?: unknown }).branchEntries,
         {
           firstKeptEntryId: preparation.firstKeptEntryId,
           messagesToSummarize: preparation.messagesToSummarize,
           // Mirror the override's compiled order exactly: the gated prefix
-          // rides with the summarized range (B1).
+          // rides with the summarized range.
           turnPrefixMessages:
             preparation.isSplitTurn === true ? preparation.turnPrefixMessages : [],
           previousSummary: preparation.previousSummary,
         },
         override.summary,
-      ),
-    );
+      );
+    });
     runtime.verbatimSummaries.set(sessionID, override.summary);
     return { compaction: override };
   });

@@ -244,6 +244,32 @@ describe("trigger hydration and failure backoff", () => {
     });
   });
 
+  test("suppression installs no marker, so expiry re-evaluates the old baseline", async () => {
+    await enable();
+    withHydratedBrain();
+    // Prime a real fired marker first: everything below must measure
+    // growth against it, never against a suppressed estimate.
+    const priming = sessionContext(85000);
+    expect(await maybeRequestCompaction("request", priming as never, runtime)).toEqual({
+      requested: true,
+    });
+    expect(priming.compact).toHaveBeenCalledOnce();
+    await recordPiCompactionFailure(runtime, piStateRoots(dir).base, "hydrated-session", 95000);
+    // Suppressed at the same estimate — without installing a new marker.
+    const suppressed = sessionContext(95000);
+    expect(await maybeRequestCompaction("request", suppressed as never, runtime)).toEqual({
+      requested: false,
+    });
+    expect(suppressed.compact).not.toHaveBeenCalled();
+    await clearPiCompactionFailure(runtime, piStateRoots(dir).base, "hydrated-session");
+    // Post-cooldown growth is measured from the last real request (85000),
+    // not the suppressed estimate, so this fires immediately.
+    const grown = sessionContext(95000);
+    expect(await maybeRequestCompaction("request", grown as never, runtime)).toEqual({
+      requested: true,
+    });
+  });
+
   test("a recorded failure suppresses re-requests until growth returns", async () => {
     await enable();
     withHydratedBrain();

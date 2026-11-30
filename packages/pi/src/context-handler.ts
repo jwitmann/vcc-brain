@@ -15,10 +15,10 @@ import {
 import { exceedsThresholds } from "@jwitmann/vcc-brain-core/context/triggers";
 
 import {
-  branchCheckpointSummaries,
   buildPiRecallSpace,
   hasUnmappedVccCheckpoint,
   readPiCheckpointStore,
+  recallCheckpointText,
   type PiCheckpointStore,
   type PiPlacedMessage,
   type PiRecallSessionManager,
@@ -171,32 +171,24 @@ async function recallSpaceForTool(ctx: {
   return { sessionID, sessionDir, branch, store, space };
 }
 
-function parseCheckpointOrdinal(id: string): number | null {
-  const token = id
-    .trim()
-    .replace(/^\((.*)\)$/u, "$1")
-    .trim();
-  const ordinal = token.replace(/^checkpoint\s+/iu, "");
-  const match = /^(\d+)$/u.exec(ordinal);
-  if (match === null) {
-    return null;
-  }
-  const index = Number(match[1]);
-  return Number.isSafeInteger(index) && index >= 1 ? index : null;
-}
-
-// Applies one trim pass over mutable Pi messages. Returns how many payloads
-// were newly omitted and roughly how many tokens left context. Messages the
-// store rejects keep their original content.
-export async function trimPiMessages(
-  messages: ToolResultMessage[],
+// Plans and stores one trim pass WITHOUT mutating the messages: the
+// caller applies the returned replacements only after the audit receipt
+// lands, so a failed receipt write leaves the request untouched instead
+// of omitting payloads with no audit trail. Messages the store rejects
+// keep their original content.
+export async function planAndStorePiTrim(
+  messages: readonly ToolResultMessage[],
   keepRecentTurns: number,
   omittedRoot: string,
   sessionID: string,
-): Promise<{ omissionCount: number; removedTokens: number }> {
+): Promise<{
+  readonly omissionCount: number;
+  readonly removedTokens: number;
+  readonly replacements: readonly { readonly messageIndex: number; readonly notice: string }[];
+}> {
   const { requests } = planPiTrim(messages as readonly PiTrimMessage[], keepRecentTurns);
   if (requests.length === 0) {
-    return { omissionCount: 0, removedTokens: 0 };
+    return { omissionCount: 0, removedTokens: 0, replacements: [] };
   }
   const stored = await storeOmissions(omittedRoot, sessionID, requests);
   const ids = stored.ok ? stored.value.ids : new Map<string, string>();
@@ -210,12 +202,6 @@ export async function trimPiMessages(
     );
   }
   const { replacements } = buildPiTrimNotices(requests, ids);
-  const byIndex = new Map(replacements.map(replacement => [replacement.messageIndex, replacement]));
-  for (const [index, replacement] of byIndex) {
-    const message = messages[index];
-    if (message === undefined) continue;
-    message.content = [{ type: "text", text: replacement.notice }];
-  }
   let omissionCount = 0;
   let removedTokens = 0;
   for (const request of requests) {
@@ -224,7 +210,7 @@ export async function trimPiMessages(
       removedTokens += request.tokens;
     }
   }
-  return { omissionCount, removedTokens };
+  return { omissionCount, removedTokens, replacements };
 }
 
 export function registerPiContextManagement(
@@ -326,7 +312,7 @@ export function registerPiContextManagement(
         };
       }
       if (input.type === "checkpoint") {
-        return recallCheckpointText(resolvedSpace, input.id);
+        return recallCheckpointText(resolvedSpace.branch, input.id);
       }
       if (hasUnmappedVccCheckpoint(resolvedSpace.branch, resolvedSpace.store)) {
         return {
@@ -428,48 +414,6 @@ export function registerPiContextManagement(
   });
 }
 
-// Checkpoint-ordinal recall resolves straight off the branch: every landed
-// summary stays addressable by ordinal (1 = oldest) whether or not a
-// mapping owns its cut. Seq pointers inside older checkpoints name dead
-// ranges; only the latest checkpoint's seqs resolve through the space.
-function recallCheckpointText(
-  resolvedSpace: PiToolRecallSpace,
-  id: string,
-): {
-  readonly content: { readonly type: "text"; readonly text: string }[];
-  readonly details: null;
-} {
-  const ordinal = parseCheckpointOrdinal(id);
-  const summaries = branchCheckpointSummaries(resolvedSpace.branch);
-  if (ordinal === null) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Invalid checkpoint reference "${id}" (expected an ordinal like "1" or "checkpoint 1").`,
-        },
-      ],
-      details: null,
-    };
-  }
-  const summary = summaries[ordinal - 1];
-  if (summary === undefined) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `checkpoint ${ordinal} not found (this session has ${summaries.length} checkpoint(s))`,
-        },
-      ],
-      details: null,
-    };
-  }
-  return {
-    content: [{ type: "text", text: `**vcc-brain-recall checkpoint ${id}**\n\n${summary}` }],
-    details: null,
-  };
-}
-
 // Runs one trim pass over the outgoing context messages when context
 // management is enabled in the Pi settings file. Called from the single
 // "context" handler in index.ts so preamble prepending and trim share one
@@ -526,14 +470,20 @@ export async function maybeTrimPiContext(
   // same content ID twice. Recall needs no snapshot anymore: it resolves
   // through the session record plus persisted checkpoint mappings.
   await runPiSessionSerialized(runtime, sessionID, async () => {
-    const { omissionCount, removedTokens } = await trimPiMessages(
+    const { omissionCount, removedTokens, replacements } = await planAndStorePiTrim(
       messages,
       config.keepRecentTurns,
       omittedRoot,
       sessionID,
     );
+    if (replacements.length === 0) {
+      return;
+    }
     if (omissionCount > 0) {
-      await appendReceipt(receiptRoot, sessionID, {
+      // The audit lands before any message is touched: a failed receipt
+      // write leaves the request byte-intact instead of omitting payloads
+      // with no trail for hydration to replay.
+      const receipted = await appendReceipt(receiptRoot, sessionID, {
         kind: "trim",
         trigger: estimatedTokens > config.hardCapTokens ? "hard-cap" : "ratio",
         at: new Date().toISOString(),
@@ -543,6 +493,20 @@ export async function maybeTrimPiContext(
         removed: removedTokens,
         omissions: omissionCount,
       });
+      if (!receipted.ok) {
+        return;
+      }
+    }
+    // Replacements cover fresh and already-stored ids alike, so every
+    // context event re-trims deterministically (Pi never persists the
+    // trimmed view). Skipped only when the audit above failed.
+    const byIndex = new Map(
+      replacements.map(replacement => [replacement.messageIndex, replacement]),
+    );
+    for (const [index, replacement] of byIndex) {
+      const message = messages[index];
+      if (message === undefined) continue;
+      message.content = [{ type: "text", text: replacement.notice }];
     }
   });
 }

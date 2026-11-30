@@ -107,7 +107,9 @@ export async function maybeRequestCompaction(
       Date.now(),
     )
   ) {
-    runtime.triggerState.set(sessionID, decision.state);
+    // Suppressed, not satisfied: keep the previous marker so the cooldown
+    // expiry re-evaluates against the last real request, not against an
+    // estimate that never dispatched.
     return { requested: false };
   }
   // In "vcc" mode the external engine owns shaping: the request itself is
