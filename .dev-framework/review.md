@@ -13,6 +13,7 @@
 - `.dev-framework/review.md` — this file, rewritten fresh (prior pass covered the vcc threshold-compaction change, not this one).
 - `docs/dev/decisions.md` — new `### Tool-call inputs are never trimmed (2026-11-30)` entry with the session-DB evidence; `[Superseded 2026-11-30]` notes on the falsified "Trim rewrites the request transiently" and "Hook mutations are transient" sections. Design-repo `spec.md` still states the old contract (that repo is outside this session's workspace; flagged separately).
 - `docs/harnesses/opencode-v2.md` — trim paragraph now says tool outputs, inputs never trimmed.
+- `README.md` (`f062a29`, pre-release check) — "Trim bulky tool I/O" → "Trim bulky tool output". Docs-only, `lint:md` clean.
 - `AGENTS.md` (fork-local, git-excluded, intentionally uncommitted per hard rule) — context-management section demoted: `operator-context-management` is historical reference only with known-stale `spec.md`; live contract is `docs/dev/decisions.md` + `.vcc-brain-shared/specs/`. Docs-only cadence: prose-only edit, no product surface; `lint:md` run below covers tracked docs, and the file's own style matches the surrounding document.
 
 ## Findings and resolutions
