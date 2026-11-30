@@ -4,8 +4,6 @@
 // `~/.vcc-brain/state/recall-index/index.sqlite` (dir 0700, file 0600,
 // re-enforced at every entry before any read or write).
 
-import { createHash } from "node:crypto";
-
 import type { SessionRecord } from "@jwitmann/vcc-brain-core/recall-cross/types";
 import { Effect, FileSystem } from "effect";
 
@@ -18,18 +16,28 @@ import {
   coerceNumber,
   coerceText,
   ensureRecallIndexPaths,
+  fingerprintBytes,
   insertTurns,
   openDatabase,
   RECALL_INDEX_SCHEMA,
   RECALL_RETENTION_MS,
   readForgottenIds,
   type SqliteDatabase,
+  storedFileHash,
 } from "./store.ts";
 
 // Re-exported so existing importers (`query.ts`, fixture tests) keep one
 // import site while the implementation lives in `store.ts`.
+export {
+  coerceNumber,
+  coerceText,
+  ensureRecallIndexPaths,
+  fingerprintBytes,
+  insertTurns,
+  openDatabase,
+  storedFileHash,
+};
 export type { SqliteDatabase };
-export { coerceNumber, coerceText, ensureRecallIndexPaths, insertTurns, openDatabase };
 export { RECALL_RETENTION_MS };
 
 export const RECALL_INDEX_DIR_NAME = "recall-index";
@@ -49,10 +57,6 @@ export function recallIndexPaths(home: string): RecallIndexPaths {
     sqlite: `${dir}/${RECALL_INDEX_FILE_NAME}`,
     forgetLog: `${dir}/${RECALL_FORGET_LOG_NAME}`,
   };
-}
-
-export function fingerprintBytes(raw: Uint8Array): string {
-  return createHash("sha256").update(raw).digest("hex");
 }
 
 export type RecallSyncSummary = {
@@ -116,15 +120,6 @@ export function readAllRecords(db: SqliteDatabase): SessionRecord[] {
   return records;
 }
 
-function storedHash(db: SqliteDatabase, path: string): string | null {
-  const row = db.prepare("SELECT hash FROM files WHERE path = ?").get(path);
-  if (!isRecord(row)) {
-    return null;
-  }
-  const hash = coerceText(row.hash);
-  return hash === "" ? null : hash;
-}
-
 // Full sync over a DSH sessions root. Fingerprint is sha256 of file bytes
 // (pure function of file state); unchanged files skip ingest without
 // re-reading content. Changed files delete-then-insert their rows.
@@ -156,7 +151,7 @@ export const syncDshIndex = Effect.fn("syncDshIndex")(function* (
       seen.add(entry.path);
       const raw = yield* fileSystem.readFile(entry.path);
       const hash = fingerprintBytes(raw);
-      if (storedHash(db, entry.path) === hash) {
+      if (storedFileHash(db, entry.path) === hash) {
         continue;
       }
       const slug = entry.relativePath.split("/")[0] ?? "";

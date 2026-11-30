@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
-
 import { RECALL_CROSS_EXCERPT_HEADER } from "@jwitmann/vcc-brain-core/recall-cross/ranking";
 import type { SessionRecord } from "@jwitmann/vcc-brain-core/recall-cross/types";
-import { Data, Effect, FileSystem } from "effect";
+import { Data, Effect, FileSystem, Option } from "effect";
+import { createHash } from "node:crypto";
 
 import { listFiles } from "../../filesystem.ts";
 import { isRecord } from "../../utils.ts";
@@ -10,11 +9,15 @@ import { normalizeProject, RECALL_TOOL_NAMES } from "./dsh.ts";
 import type { RecallIndexPaths } from "./index.ts";
 import {
   coerceNumber,
+  ensureFileStatColumns,
   ensureRecallIndexPaths,
+  fingerprintBytes,
   insertTurns,
   openDatabase,
   RECALL_RETENTION_MS,
   readForgottenIds,
+  readStoredFileStat,
+  recordFileFingerprint,
 } from "./store.ts";
 
 // Pi session ingest. Reads `*.jsonl` session files under a sessions root
@@ -40,19 +43,24 @@ export function defaultPiSessionsRoot(home: string): string {
   return `${home}/.pi/agent/sessions`;
 }
 
-// Source key for one Pi session inside one file. Stored in the shared
-// `files`/`turns.source_file` columns; the `pi:` prefix keeps the DSH
-// orphan sweep (path-based) from touching these rows. The middle segment
-// is the basename plus a short hash of the full path: two files in
-// different directories sharing a basename must never share a key.
-export function piSourceKey(filePath: string, sessionId: string): string {
+// Source key for one Pi session file, derived from the path alone so the
+// sync can query stored state before parsing the session header (P1). The
+// `pi:` prefix keeps the DSH orphan sweep (path-based) from touching these
+// rows. The middle segment is the basename plus a short hash of the full
+// path: two files in different directories sharing a basename never share
+// a key. The session id is deliberately NOT part of the key: one file
+// holds one session, and a changed header changes the content hash, which
+// already forces delete-then-insert. Rows indexed under the previous
+// `pi:<base>:<digest>:<sessionId>` shape are never marked seen, so the
+// orphan sweep below deletes them once and the file reindexes cleanly.
+export function piFileKey(filePath: string): string {
   const base =
     filePath
       .split("/")
       .filter(part => part !== "")
       .pop() ?? "session.jsonl";
   const digest = createHash("sha256").update(filePath).digest("hex").slice(0, 8);
-  return `pi:${base}:${digest}:${sessionId}`;
+  return `pi:${base}:${digest}`;
 }
 
 export class PiSessionError extends Data.TaggedError("PiSessionError")<{
@@ -121,12 +129,16 @@ function readTime(value: unknown): number {
   return coerceNumber(value);
 }
 
-// Ingest one Pi session file. Corrupt JSONL lines skip with a count; a
-// missing header or wrong format version fails the file while the walk
-// continues. Every indexed session is whole by construction.
-export const ingestPiFile = Effect.fn("ingestPiFile")(function* (file: string, slug: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const raw = yield* fileSystem.readFile(file);
+// Ingest one Pi session file from its raw bytes. Split from the file read
+// so the sync can hash the same buffer it parses: one read feeds both
+// change detection and ingestion (H5). Corrupt JSONL lines skip with a
+// count; a missing header or wrong format version fails the file while the
+// walk continues. Every indexed session is whole by construction.
+export const ingestPiBytes = Effect.fn("ingestPiBytes")(function* (
+  raw: Uint8Array,
+  file: string,
+  slug: string,
+) {
   let text: string;
   try {
     text = Buffer.from(raw).toString("utf8");
@@ -278,6 +290,14 @@ export const ingestPiFile = Effect.fn("ingestPiFile")(function* (file: string, s
   } satisfies PiFileIngest;
 });
 
+// File-reading front end for `ingestPiBytes`: one read, then parse the
+// same buffer. Kept for the walk path (`ingestPiSessions`) and tests.
+export const ingestPiFile = Effect.fn("ingestPiFile")(function* (file: string, slug: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const raw = yield* fileSystem.readFile(file);
+  return yield* ingestPiBytes(raw, file, slug);
+});
+
 // Walk a Pi sessions root for every session log, ingest each, and keep
 // going past per-file failures with the reason recorded.
 export const ingestPiSessions = Effect.fn("ingestPiSessions")(function* (root: string) {
@@ -312,10 +332,15 @@ export const ingestPiSessions = Effect.fn("ingestPiSessions")(function* (root: s
   } satisfies PiIngestSummary;
 });
 
-// Full sync over a Pi sessions root. Fingerprint is sha256 of file bytes;
-// unchanged files skip ingest. Changed files delete-then-insert their rows
-// under the `pi:`-prefixed source key. Orphaned sources lose their rows.
-// Expiry deletes turns older than the 30-day backstop relative to `now`.
+// Full sync over a Pi sessions root. Change detection is two-tiered: a
+// cheap stat gate (mtime + size, no content read) skips untouched files,
+// then the sha256 of the single read buffer revalidates mtime-only drift
+// without parsing. Changed files delete-then-insert their rows under the
+// path-derived `pi:` source key. Every discovered path is marked present
+// BEFORE ingestion, so a transient parse failure preserves existing rows
+// (R4) and the orphan sweep below only deletes sources confirmed absent
+// from disk. Expiry deletes turns older than the 30-day backstop relative
+// to `now`.
 export const syncPiIndex = Effect.fn("syncPiIndex")(function* (
   paths: RecallIndexPaths,
   sessionsRoot: string,
@@ -325,6 +350,7 @@ export const syncPiIndex = Effect.fn("syncPiIndex")(function* (
   yield* ensureRecallIndexPaths(paths);
   const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
   try {
+    ensureFileStatColumns(db);
     const entries = (yield* listFiles(sessionsRoot)).filter(entry =>
       entry.relativePath.endsWith(".jsonl"),
     );
@@ -334,27 +360,48 @@ export const syncPiIndex = Effect.fn("syncPiIndex")(function* (
     const filesSkipped: PiFileSkip[] = [];
     const forgotten = yield* readForgottenIds(paths.forgetLog);
     for (const entry of entries) {
+      const source = piFileKey(entry.path);
+      // Present on disk regardless of ingest outcome (R4): only paths
+      // missing from the walk lose their rows in the sweep below.
+      seen.add(source);
+      const info = yield* fileSystem
+        .stat(entry.path)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const mtimeMs =
+        info === null || Option.isNone(info.mtime) ? null : info.mtime.value.getTime();
+      const size = info === null ? null : Number(info.size);
+      const stored = readStoredFileStat(db, source);
+      if (
+        stored !== null
+        && stored.mtimeMs !== null
+        && stored.size !== null
+        && mtimeMs !== null
+        && size !== null
+        && stored.mtimeMs === mtimeMs
+        && stored.size === size
+      ) {
+        // Untouched since the last sync: no content read, no parse.
+        continue;
+      }
+      // One read feeds both the fingerprint and the parse (H5).
+      const raw = yield* fileSystem.readFile(entry.path);
+      const hash = fingerprintBytes(raw);
+      if (stored !== null && stored.hash === hash) {
+        // Same bytes under a new mtime (rewritten or pre-stat rows):
+        // refresh the stat without re-parsing.
+        recordFileFingerprint(db, source, hash, mtimeMs, size, now);
+        continue;
+      }
       const slug = entry.relativePath.split("/")[0] ?? "";
-      const result = yield* Effect.result(ingestPiFile(entry.path, slug));
+      const result = yield* Effect.result(ingestPiBytes(raw, entry.path, slug));
       if (result._tag === "Failure") {
         const failure = result.failure;
+        // The path stays marked seen above, so previously indexed rows
+        // survive a transient ingest failure (R4).
         filesSkipped.push({
           file: entry.path,
           reason: failure instanceof PiSessionError ? failure.reason : String(failure),
         });
-        continue;
-      }
-      const raw = yield* fileSystem.readFile(entry.path);
-      const hash = createHash("sha256").update(raw).digest("hex");
-      const source = piSourceKey(entry.path, result.success.sessionId);
-      seen.add(source);
-      const stored = db.prepare("SELECT hash FROM files WHERE path = ?").get(source);
-      if (isRecord(stored) && stored.hash === hash) {
-        // Unchanged file: skip ingest. A forgotten session stays forgotten
-        // here because `forget` already deleted its rows, and the
-        // kept-filter below drops its turns on any future change
-        // (delete-then-insert records the new fingerprint with zero rows) —
-        // the same skip semantics as the OpenCode sync.
         continue;
       }
       const kept = result.success.records.filter(record => !forgotten.has(record.sessionId));
@@ -363,11 +410,7 @@ export const syncPiIndex = Effect.fn("syncPiIndex")(function* (
       db.exec("BEGIN");
       try {
         insertTurns(db, kept, source);
-        db.prepare("INSERT OR REPLACE INTO files (path, hash, indexed_at) VALUES (?, ?, ?)").run(
-          source,
-          hash,
-          now,
-        );
+        recordFileFingerprint(db, source, hash, mtimeMs, size, now);
         db.exec("COMMIT");
       } catch (error) {
         try {

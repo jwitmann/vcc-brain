@@ -1,17 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { NodeFileSystem, NodePath } from "@effect/platform-node";
 import { Effect, type FileSystem, Layer, type Path } from "effect";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { forgetSession, recallIndexPaths } from "../src/commands/recall-cross/index.ts";
 import {
   ingestPiFile,
   ingestPiSessions,
   PiSessionError,
-  piSourceKey,
+  piFileKey,
   syncPiIndex,
 } from "../src/commands/recall-cross/pi.ts";
 import { recallSessionTurns } from "../src/commands/recall-cross/query.ts";
@@ -176,11 +176,11 @@ test("walks slug directories and falls back to the slug for project", async () =
   expect(summary.records[0]?.project).toBe("myslug");
 });
 
-test("piSourceKey namespaces by basename, path hash, and session", () => {
-  const a = piSourceKey("/x/sessions/s.jsonl", "id-1");
-  const b = piSourceKey("/y/sessions/s.jsonl", "id-1");
+test("piFileKey is path-derived: stable without the session id", () => {
+  const a = piFileKey("/x/sessions/s.jsonl");
+  const b = piFileKey("/y/sessions/s.jsonl");
   expect(a.startsWith("pi:s.jsonl:")).toBe(true);
-  expect(a.endsWith(":id-1")).toBe(true);
+  expect(a).toBe(piFileKey("/x/sessions/s.jsonl"));
   expect(a).not.toBe(b);
 });
 
@@ -277,3 +277,102 @@ test("coerceKind round-trips checkpoint and defaults corrupt kinds to user", asy
   expect(coerceKind("bogus")).toBe("user");
   expect(coerceKind(null)).toBe("user");
 });
+
+// Phase 4 (H5/P1): an unchanged second sync parses nothing. The stat gate
+// (mtime/size) skips the file before any content read; a stat change with
+// identical bytes revalidates by hash without re-parsing.
+test("unchanged second sync parses nothing and indexes nothing", async () => {
+  const file = join(directory, "s.jsonl");
+  writeFileSync(file, sessionFile([header("steady"), userMessage("stable knowledge")]));
+  const paths = recallIndexPaths(join(directory, "home"));
+  const parseSpy = vi.spyOn(JSON, "parse");
+  try {
+    const first = await run(syncPiIndex(paths, directory, 1000));
+    expect(first.turnsIndexed).toBe(1);
+    expect(parseSpy.mock.calls.length).toBeGreaterThan(0);
+    parseSpy.mockClear();
+    const second = await run(syncPiIndex(paths, directory, 2000));
+    expect(second.filesRead).toBe(0);
+    expect(second.turnsIndexed).toBe(0);
+    expect(parseSpy.mock.calls.length).toBe(0);
+  } finally {
+    parseSpy.mockRestore();
+  }
+}, 60000);
+
+test("same bytes under a new mtime revalidate by hash without re-parsing", async () => {
+  const file = join(directory, "s.jsonl");
+  const bytes = sessionFile([header("steady"), userMessage("stable knowledge")]);
+  writeFileSync(file, bytes);
+  const paths = recallIndexPaths(join(directory, "home"));
+  const first = await run(syncPiIndex(paths, directory, 1000));
+  expect(first.turnsIndexed).toBe(1);
+  // Rewrite identical bytes: mtime moves, size and hash do not.
+  writeFileSync(file, bytes);
+  const parseSpy = vi.spyOn(JSON, "parse");
+  try {
+    const second = await run(syncPiIndex(paths, directory, 2000));
+    expect(second.filesRead).toBe(0);
+    expect(parseSpy.mock.calls.length).toBe(0);
+  } finally {
+    parseSpy.mockRestore();
+  }
+}, 60000);
+
+test("matching stat trusts the stored rows even when content is forged", async () => {
+  const home = join(directory, "home");
+  const roots = join(home, ".pi", "agent", "sessions", "slug");
+  mkdirSync(roots, { recursive: true });
+  const file = join(roots, "s.jsonl");
+  writeFileSync(file, sessionFile([header("steady"), userMessage("stable knowledge")]));
+  // Pin the mtime to whole seconds: utimesSync restores ms precision, so
+  // the stored and restored stats must agree exactly for the gate to hit.
+  const pinned = new Date(1_700_000_000_000);
+  utimesSync(file, pinned, pinned);
+  const paths = recallIndexPaths(home);
+  const sessionsRoot = join(home, ".pi", "agent", "sessions");
+  await run(syncPiIndex(paths, sessionsRoot, 1000));
+  const mtimeMs = statSync(file).mtimeMs;
+  // Same-size garbage under the original mtime: the metadata gate (mtime +
+  // size, the documented make-style soundness tradeoff) skips the file, so
+  // the stored rows survive and nothing is parsed or skipped.
+  const forged = "x".repeat(
+    sessionFile([header("steady"), userMessage("stable knowledge")]).length,
+  );
+  writeFileSync(file, forged);
+  utimesSync(file, pinned, pinned);
+  expect(statSync(file).mtimeMs).toBe(mtimeMs);
+  const parseSpy = vi.spyOn(JSON, "parse");
+  try {
+    const second = await run(syncPiIndex(paths, sessionsRoot, 2000));
+    expect(second.filesSkipped).toEqual([]);
+    expect(second.filesRead).toBe(0);
+    expect(parseSpy.mock.calls.length).toBe(0);
+    const pulled = await run(
+      recallSessionTurns(paths, sessionsRoot, "pi:steady", null, 2000, home),
+    );
+    expect(pulled.output).toContain("stable knowledge");
+  } finally {
+    parseSpy.mockRestore();
+  }
+}, 60000);
+
+// Phase 4 (R4): a file that fails ingestion after a good sync keeps its rows.
+// Discovery marks the path present even when parsing fails, so the orphan
+// sweep only deletes sources confirmed absent from disk.
+test("failed ingestion preserves previously indexed rows", async () => {
+  const home = join(directory, "home");
+  const roots = join(home, ".pi", "agent", "sessions", "slug");
+  mkdirSync(roots, { recursive: true });
+  const file = join(roots, "s.jsonl");
+  writeFileSync(file, sessionFile([header("fragile"), userMessage("durable knowledge")]));
+  const paths = recallIndexPaths(home);
+  const sessionsRoot = join(home, ".pi", "agent", "sessions");
+  const first = await run(syncPiIndex(paths, sessionsRoot, 1000));
+  expect(first.turnsIndexed).toBe(1);
+  writeFileSync(file, sessionFile([userMessage("header lost")]));
+  const second = await run(syncPiIndex(paths, sessionsRoot, 2000));
+  expect(second.filesSkipped).toHaveLength(1);
+  const pulled = await run(recallSessionTurns(paths, sessionsRoot, "pi:fragile", null, 2000, home));
+  expect(pulled.output).toContain("durable knowledge");
+}, 60000);

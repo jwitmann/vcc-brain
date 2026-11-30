@@ -8,6 +8,7 @@
 
 import type { SessionRecord } from "@jwitmann/vcc-brain-core/recall-cross/types";
 import { Effect, FileSystem } from "effect";
+import { createHash } from "node:crypto";
 
 import { ensurePrivateDirectory } from "../../filesystem.ts";
 import { isRecord } from "../../utils.ts";
@@ -102,6 +103,78 @@ export function insertTurns(
       sourceFile,
     );
   }
+}
+
+// Content fingerprint shared by the harness syncs: sha256 of the exact
+// bytes that were (or will be) parsed, so ingestion and change detection
+// never read the file twice (H5).
+export function fingerprintBytes(raw: Uint8Array): string {
+  return createHash("sha256").update(raw).digest("hex");
+}
+
+// Stored content hash for one indexed source, or null when never indexed.
+export function storedFileHash(db: SqliteDatabase, path: string): string | null {
+  const row = db.prepare("SELECT hash FROM files WHERE path = ?").get(path);
+  if (!isRecord(row)) {
+    return null;
+  }
+  const hash = coerceText(row.hash);
+  return hash === "" ? null : hash;
+}
+
+export type StoredFileStat = {
+  readonly hash: string;
+  readonly mtimeMs: number | null;
+  readonly size: number | null;
+};
+
+// Stored fingerprint plus the last-seen filesystem stat for one indexed
+// source. Null when never indexed; stat fields are null for rows recorded
+// before the stat columns existed.
+export function readStoredFileStat(db: SqliteDatabase, source: string): StoredFileStat | null {
+  const row = db.prepare("SELECT hash, mtime_ms, size_bytes FROM files WHERE path = ?").get(source);
+  if (!isRecord(row)) {
+    return null;
+  }
+  const hash = coerceText(row.hash);
+  if (hash === "") {
+    return null;
+  }
+  return {
+    hash,
+    mtimeMs: typeof row.mtime_ms === "number" ? row.mtime_ms : null,
+    size: typeof row.size_bytes === "number" ? row.size_bytes : null,
+  };
+}
+
+// Cheap unchanged-file gate columns (P1). Nullable so pre-migration rows
+// stay valid; `INSERT OR REPLACE` with an explicit column list keeps the
+// DSH and OpenCode writers untouched. Duplicate-column errors mean an
+// already-migrated index and are the only expected failure here.
+export function ensureFileStatColumns(db: SqliteDatabase): void {
+  for (const sql of [
+    "ALTER TABLE files ADD COLUMN mtime_ms INTEGER",
+    "ALTER TABLE files ADD COLUMN size_bytes INTEGER",
+  ]) {
+    try {
+      db.exec(sql);
+    } catch {
+      // Already migrated; keep the original error out of the sync result.
+    }
+  }
+}
+
+export function recordFileFingerprint(
+  db: SqliteDatabase,
+  source: string,
+  hash: string,
+  mtimeMs: number | null,
+  size: number | null,
+  now: number,
+): void {
+  db.prepare(
+    "INSERT OR REPLACE INTO files (path, hash, mtime_ms, size_bytes, indexed_at) VALUES (?, ?, ?, ?, ?)",
+  ).run(source, hash, mtimeMs, size, now);
 }
 
 // Forget tombstones: `forget.log` is the audit trail AND the resurrection

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -9,10 +9,14 @@ import { Effect, type FileSystem, Layer, type Path } from "effect";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { recallIndexPaths, syncDshIndex } from "../src/commands/recall-cross/index.ts";
+import { defaultPiSessionsRoot, syncPiIndex } from "../src/commands/recall-cross/pi.ts";
 import {
   queryRecall,
+  querySyncScope,
   recallCrossQuery,
+  recallCrossRecall,
   recallSessionTurns,
+  recallSyncScope,
 } from "../src/commands/recall-cross/query.ts";
 
 const services = Layer.merge(NodeFileSystem.layer, NodePath.layer);
@@ -236,3 +240,130 @@ test("recall restores a session's turns and filters by seq", async () => {
   expect(missing.exitCode).toBe(0);
   expect(missing.output).toBe("not-found");
 }, 15_000);
+
+// Phase 4 (R7): the wrappers refuse on a fresh machine WITHOUT creating the
+// index. The cold-start branch must stay reachable: no database file may
+// exist after the call.
+test("query wrapper refuses a fresh machine without creating an index", async () => {
+  const home = join(directory, "fresh-home");
+  const paths = recallIndexPaths(home);
+  const context = { cwd: directory, home, xdgConfigHome: null, version: "test" };
+  const result = await run(
+    recallCrossQuery(context, ["anything"], {
+      project: "proj",
+      peers: [],
+      root: sessions,
+      now: NOW,
+    }),
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.output).toContain("recall-cross index");
+  expect(existsSync(paths.sqlite)).toBe(false);
+});
+
+test("recall wrapper refuses a fresh machine without creating an index", async () => {
+  const home = join(directory, "fresh-home");
+  const paths = recallIndexPaths(home);
+  const context = { cwd: directory, home, xdgConfigHome: null, version: "test" };
+  const result = await run(recallCrossRecall(context, "pi:nothing", null, sessions, NOW));
+  expect(result.exitCode).toBe(2);
+  expect(result.output).toContain("recall-cross index");
+  expect(existsSync(paths.sqlite)).toBe(false);
+});
+
+// Phase 4 (P1.4): harness selection controls synchronization. A Pi-only
+// query must succeed even when the DSH sessions root is unusable, proving
+// no DSH (or OpenCode) sync runs on that path.
+test("pi-only query never invokes the DSH sync", async () => {
+  const home = join(directory, "home");
+  const piRoot = defaultPiSessionsRoot(home);
+  mkdirSync(piRoot, { recursive: true });
+  writeFileSync(
+    join(piRoot, "s.jsonl"),
+    `${[
+      {
+        type: "session",
+        version: 3,
+        id: "solo",
+        timestamp: "2026-11-29T08:00:00.000Z",
+        cwd: "/proj",
+      },
+      {
+        type: "message",
+        id: "m1",
+        timestamp: "2026-11-29T08:00:01.000Z",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "zephyrquail deploy notes" }],
+          timestamp: 1,
+        },
+      },
+    ]
+      .map(line => JSON.stringify(line))
+      .join("\n")}\n`,
+  );
+  const paths = recallIndexPaths(home);
+  await run(syncPiIndex(paths, piRoot, 1000));
+  // A file, not a directory: any DSH sync attempt fails loudly.
+  const badDshRoot = join(directory, "not-a-directory");
+  writeFileSync(badDshRoot, "nope");
+  const result = await run(
+    queryRecall(
+      paths,
+      badDshRoot,
+      { keywords: ["zephyrquail"], project: "proj", peers: [], harness: "pi", now: 1000 },
+      home,
+    ),
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("zephyrquail");
+}, 60000);
+
+test("pi-prefixed recall never invokes the DSH sync", async () => {
+  const home = join(directory, "home");
+  const piRoot = defaultPiSessionsRoot(home);
+  mkdirSync(piRoot, { recursive: true });
+  writeFileSync(
+    join(piRoot, "s.jsonl"),
+    `${[
+      {
+        type: "session",
+        version: 3,
+        id: "solo",
+        timestamp: "2026-11-29T08:00:00.000Z",
+        cwd: "/proj",
+      },
+      {
+        type: "message",
+        id: "m1",
+        timestamp: "2026-11-29T08:00:01.000Z",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "recallable knowledge" }],
+          timestamp: 1,
+        },
+      },
+    ]
+      .map(line => JSON.stringify(line))
+      .join("\n")}\n`,
+  );
+  const paths = recallIndexPaths(home);
+  await run(syncPiIndex(paths, piRoot, 1000));
+  const badDshRoot = join(directory, "not-a-directory");
+  writeFileSync(badDshRoot, "nope");
+  const result = await run(recallSessionTurns(paths, badDshRoot, "pi:solo", null, 1000, home));
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("recallable knowledge");
+}, 60000);
+
+test("sync scopes follow the harness selection and the session prefix", () => {
+  expect(querySyncScope(undefined)).toEqual({ dsh: true, pi: true, opencode: true });
+  expect(querySyncScope("all")).toEqual({ dsh: true, pi: true, opencode: true });
+  expect(querySyncScope("dsh")).toEqual({ dsh: true, pi: false, opencode: false });
+  expect(querySyncScope("pi")).toEqual({ dsh: false, pi: true, opencode: false });
+  expect(querySyncScope("opencode")).toEqual({ dsh: false, pi: false, opencode: true });
+  expect(recallSyncScope("pi:abc")).toEqual({ dsh: false, pi: true, opencode: false });
+  expect(recallSyncScope("dsh:abc")).toEqual({ dsh: true, pi: false, opencode: false });
+  expect(recallSyncScope("opencode:ses_1")).toEqual({ dsh: false, pi: false, opencode: true });
+  expect(recallSyncScope("bare-id")).toEqual({ dsh: true, pi: true, opencode: true });
+});
