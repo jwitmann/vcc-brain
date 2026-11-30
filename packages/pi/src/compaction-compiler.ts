@@ -21,6 +21,8 @@
 //   the wiring round decides how they join the summarized set.
 
 import {
+  CHECKPOINT_CLOSE_TAG,
+  CHECKPOINT_OPEN_TAG,
   compileNoisePatterns,
   compileRegion,
   COMPILER_REV,
@@ -45,8 +47,6 @@ import {
   type CompileStats,
 } from "@jwitmann/vcc-brain-core/context/compiler";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
-
-import { stringifyPiInput } from "./recall-snapshot.ts";
 
 // Engine defaults: verbatim from the OpenCode port's DEFAULT_PLUGIN_CONFIG
 // (itself from dsh-compaction-vcc@0.7.4 `src/index.js`). No Pi noise XML is
@@ -97,6 +97,18 @@ export function resolvePiCompilerConfig(): CompilerConfig {
   };
 }
 
+// Stringify one tool-call's arguments for a one-liner: strings pass
+// through, everything else JSON-encodes. Shared with recall-snapshot's
+// cleaned projection (which stores the raw arguments object as `input`).
+export function stringifyPiInput(input: unknown): string {
+  if (typeof input === "string") return input;
+  try {
+    const text = JSON.stringify(input);
+    return typeof text === "string" ? text : String(input);
+  } catch {
+    return String(input);
+  }
+}
 // Recall guide for the framed checkpoint. Split for line length; the text
 // is identical to the OpenCode port's guide.
 const PI_RECALL_GUIDE =
@@ -106,6 +118,13 @@ const PI_RECALL_GUIDE =
 // Project one Pi content part to a compiler block, or null to drop it.
 // Empty text and unknown/missing part types drop the part rather than
 // emitting an empty or invented block type.
+//
+// Vocabulary-tolerant by design: the same function serves raw AgentMessage
+// parts (`thinking`, `toolCall` with `arguments`, `image`, raw tool-result
+// content) and cleaned snapshot parts (`reasoning`, `tool-call` with
+// `input`, `media`, the `{ type: "tool-result", result }` wrapper). Both
+// spellings project identically, so snapshot seqs and checkpoint `(seq N)`
+// pointers agree by construction — the OpenCode parity contract.
 function toPiBlock(part: unknown): CompileContentBlock | null {
   if (!isRecord(part) || typeof part.type !== "string") return null;
   switch (part.type) {
@@ -114,23 +133,34 @@ function toPiBlock(part: unknown): CompileContentBlock | null {
       if (typeof text !== "string" || text.length === 0) return null;
       return { type: "text", text };
     }
-    case "thinking": {
-      const thinking = part.thinking;
+    case "thinking":
+    case "reasoning": {
+      const thinking = part.thinking ?? part.text;
       if (typeof thinking !== "string" || thinking.length === 0) return null;
       return { type: "reasoning", text: thinking };
     }
-    case "toolCall": {
+    case "toolCall":
+    case "tool-call": {
       const id = part.id;
       const name = part.name;
       return {
         type: "tool-call",
         id: typeof id === "string" ? id : "",
         name: typeof name === "string" ? name : "unknown",
-        arguments: stringifyPiInput(part.arguments),
+        arguments: stringifyPiInput(part.arguments ?? part.input),
       };
     }
     case "image":
       return { type: "image" };
+    case "media": {
+      const mediaType = part.mediaType;
+      return { type: typeof mediaType === "string" && mediaType !== "" ? mediaType : "media" };
+    }
+    case "tool-result": {
+      const text = projectToolResultText(part.result);
+      if (text.length === 0) return null;
+      return { type: "text", text };
+    }
     default:
       return { type: part.type };
   }
@@ -157,6 +187,16 @@ export function toPiCompilerNode(message: unknown, seq: number): CompileNode | n
       if (block !== null) blocks.push(block);
     }
     if (blocks.length === 0) return null;
+    // A checkpoint compiled by a VCC-family engine re-enters as user text
+    // carrying the checkpoint tags (the host replays the compaction summary
+    // as plain text). Tag-pairing keeps prose that merely quotes one tag
+    // from counting as a checkpoint: both tags are required.
+    if (isTaggedCheckpointBlocks(blocks)) {
+      return {
+        seq,
+        message: { role: "user", content: blocks, source: { kind: "compact-checkpoint" } },
+      };
+    }
     return { seq, message: { role: "user", content: blocks } };
   }
   if (message.role === "assistant") {
@@ -181,7 +221,35 @@ export function toPiCompilerNode(message: unknown, seq: number): CompileNode | n
     }
     return { seq, message: { role: "tool", content: blocks } };
   }
+  if (message.role === "tool") {
+    // Cleaned snapshot shape: the tool result rides the `{ type:
+    // "tool-result", result }` wrapper part. Same text projection as the raw
+    // path above, so both spellings share the seq rule.
+    if (!Array.isArray(content)) return null;
+    const blocks: CompileContentBlock[] = [];
+    for (const part of content) {
+      const block = toPiBlock(part);
+      if (block !== null) blocks.push(block);
+    }
+    if (blocks.length === 0) return null;
+    const first = content.find(part => isRecord(part) && part.type === "tool-result");
+    const toolCallId = isRecord(first) ? first.id : undefined;
+    if (typeof toolCallId === "string" && toolCallId !== "") {
+      return { seq, message: { role: "tool", content: blocks, toolCallId } };
+    }
+    return { seq, message: { role: "tool", content: blocks } };
+  }
   return null;
+}
+
+// Whether compiled text blocks carry a landed checkpoint: both core
+// checkpoint tags must be present (see CHECKPOINT_OPEN_TAG).
+function isTaggedCheckpointBlocks(blocks: readonly CompileContentBlock[]): boolean {
+  let text = "";
+  for (const block of blocks) {
+    if (block?.type === "text" && typeof block.text === "string") text += block.text;
+  }
+  return text.includes(CHECKPOINT_OPEN_TAG) && text.includes(CHECKPOINT_CLOSE_TAG);
 }
 
 // Project the summarized messages into compiler nodes, assigning durable

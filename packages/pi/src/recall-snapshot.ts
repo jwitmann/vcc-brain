@@ -19,20 +19,25 @@ import {
 import { isSafePathSegment } from "@jwitmann/vcc-brain-core/context/store";
 import { failure, isRecord, type Result, success } from "@jwitmann/vcc-brain-core/utils";
 
+import { stringifyPiInput, toPiCompilerNode } from "./compaction-compiler.ts";
+export { stringifyPiInput } from "./compaction-compiler.ts";
+
 // Per-session snapshot for Pi recall/search: the lossless counterpart of
-// whatever a future compaction checkpoint elides. Same envelope shape as
+// whatever a compaction checkpoint elides. Same envelope shape as
 // packages/opencode-v2/src/compaction-snapshot.ts (`version`, `messages`,
 // `count`, `lastID?`, `writtenAt`) so the two adapters converge, but the
 // message cleaning is Pi-side: Pi `AgentMessage` roles (`user`,
-// `assistant`, `toolResult`) and content parts (`text`, `thinking`,
-// `toolCall`, image) do not match core's `RequestMessage` part model.
+// `assistant`, `toolResult`, plus the post-cut `compactionSummary`) and
+// content parts (`text`, `thinking`, `toolCall`, image) do not match core's
+// `RequestMessage` part model.
 //
-// Deliberate deviation (documented, not drift): seqs are positional
-// 1-based ordinals over cleaned messages. OpenCode routes seq assignment
-// through `toCompilerNode` so recall seqs match checkpoint `(seq N)`
-// pointers; Pi has no checkpoints yet (compaction shaping is a later
-// round), so there is nothing to align with. The shaping round must revisit
-// seq assignment when checkpoints land.
+// Seq contract (OpenCode parity): snapshot seqs are assigned by the same
+// `toPiCompilerNode` rule as checkpoint compilation — dense 1-based,
+// skipped messages consume no seq — so recall `(seq N)` pointers address
+// the same events the checkpoint text names. The host replays the landed
+// checkpoint as a `compactionSummary` message; it is kept as the leading
+// checkpoint event (tag-paired, like the OpenCode port) instead of being
+// dropped, so pre-cut content stays recoverable after the cut.
 export const PI_SNAPSHOT_VERSION = 1;
 
 export type PiCleanedPart = {
@@ -69,18 +74,9 @@ export type PiSnapshotEvent = {
   readonly type: string;
   readonly data: {
     readonly message?: PiCleanedMessage;
+    readonly source?: { readonly kind: string };
   };
 };
-
-export function stringifyPiInput(input: unknown): string {
-  if (typeof input === "string") return input;
-  try {
-    const text = JSON.stringify(input);
-    return typeof text === "string" ? text : String(input);
-  } catch {
-    return String(input);
-  }
-}
 
 function textPart(text: unknown): PiCleanedPart {
   return { type: "text", text: typeof text === "string" ? text : "" };
@@ -149,6 +145,16 @@ export function cleanPiMessage(message: unknown): PiCleanedMessage | null {
       role: "tool",
       content: [{ type: "tool-result", id, result: parts }],
     };
+  }
+  // Post-cut checkpoint replay: the host projects the landed compaction as
+  // a `compactionSummary` message carrying the full summary text. Kept as
+  // user text (tag-paired into a checkpoint node by `toPiCompilerNode`, or
+  // a plain text node for foreign summaries) so pre-cut content stays
+  // recoverable after the cut instead of shifting every later seq.
+  if (message.role === "compactionSummary") {
+    const summary = message.summary;
+    if (typeof summary !== "string" || summary.length === 0) return null;
+    return { role: "user", content: [textPart(summary)] };
   }
   return null;
 }
@@ -328,15 +334,29 @@ export function toPiSnapshotEvents(messages: readonly PiCleanedMessage[]): PiSna
   const list = Array.isArray(messages) ? messages : [];
   const events: PiSnapshotEvent[] = [];
   for (const cleaned of list) {
-    if (cleaned === null || cleaned === undefined || !Array.isArray(cleaned.content)) continue;
-    if (cleaned.content.length === 0) continue;
+    if (cleaned === null || cleaned === undefined) continue;
+    // Shared seq rule with checkpoint compilation: the same
+    // `toPiCompilerNode` filter assigns both, so snapshot `(seq N)` and
+    // checkpoint `(seq N)` name the same message by construction.
+    const node = toPiCompilerNode(cleaned, events.length + 1);
+    if (node === null || node.message === null) continue;
+    const role = node.message.role;
+    const source =
+      node.message.source !== null
+      && node.message.source !== undefined
+      && typeof node.message.source.kind === "string"
+        ? { kind: node.message.source.kind }
+        : undefined;
     const type =
-      cleaned.role === "user"
-        ? "user/message"
-        : cleaned.role === "tool"
-          ? "tool/result"
-          : "assistant/message";
-    events.push({ seq: events.length + 1, type, data: { message: cleaned } });
+      role === "user" ? "user/message" : role === "tool" ? "tool/result" : "assistant/message";
+    events.push({
+      seq: node.seq,
+      type,
+      data: {
+        message: cleaned,
+        ...(source === undefined ? {} : { source }),
+      },
+    });
   }
   return events;
 }

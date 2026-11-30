@@ -149,3 +149,50 @@ describe("recall and search", () => {
     expect(found.text).toContain("(seq ");
   });
 });
+
+describe("post-cut checkpoint alignment", () => {
+  const SUMMARY_WITH_TAGS = [
+    "summary of earlier work",
+    "<compacted-checkpoint>",
+    "framed content",
+    "</compacted-checkpoint>",
+  ].join("\n");
+
+  test("cleanPiMessage keeps the host compaction summary as user text", () => {
+    expect(
+      cleanPiMessage({ role: "compactionSummary", summary: SUMMARY_WITH_TAGS, tokensBefore: 5 }),
+    ).toEqual({
+      role: "user",
+      content: [{ type: "text", text: SUMMARY_WITH_TAGS }],
+    });
+    expect(cleanPiMessage({ role: "compactionSummary", summary: "" })).toBeNull();
+  });
+
+  test("snapshot seqs follow the compiler rule with the checkpoint first", async () => {
+    const { toPiSnapshotEvents } = await import("../src/recall-snapshot.ts");
+    const events = toPiSnapshotEvents([
+      { role: "user", content: [{ type: "text", text: SUMMARY_WITH_TAGS }] },
+      { role: "user", content: [{ type: "text", text: "after the cut" }] },
+    ]);
+    expect(events.map(event => event.seq)).toEqual([1, 2]);
+    expect(events[0]?.type).toBe("user/message");
+    expect(events[0]?.data.source).toEqual({ kind: "compact-checkpoint" });
+    expect(events[1]?.data.source).toBeUndefined();
+  });
+
+  test("skipped messages consume no seq, matching toCompactionNodes", async () => {
+    const { toPiSnapshotEvents } = await import("../src/recall-snapshot.ts");
+    const { toPiCompactionNodes } = await import("../src/compaction-compiler.ts");
+    const cleaned = [
+      { role: "user", content: [] },
+      { role: "user", content: [{ type: "text", text: "kept" }] },
+    ];
+    expect(toPiSnapshotEvents(cleaned).map(event => event.seq)).toEqual([1]);
+    expect(
+      toPiCompactionNodes([
+        { role: "user", content: [] },
+        { role: "user", content: "kept" },
+      ]).map(node => node.seq),
+    ).toEqual([1]);
+  });
+});

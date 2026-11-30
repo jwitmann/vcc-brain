@@ -78,6 +78,12 @@ describe("toPiCompilerNode", () => {
     });
   });
 
+  it("drops a cleaned tool message whose result wrapper is empty", () => {
+    expect(
+      toPiCompilerNode({ role: "tool", content: [{ type: "tool-result", id: "", result: [] }] }, 1),
+    ).toBeNull();
+  });
+
   it("shares stringify and result-projection semantics with recall and core", () => {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
