@@ -9,7 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import packageJson from "../package.json" with { type: "json" };
 import { registerCommands } from "./commands.ts";
-import { registerPiCompactionShaping } from "./compaction-shaping.ts";
+import { registerPiCompactionShaping, resetPiVerbatimSessions } from "./compaction-shaping.ts";
 import {
   maybeTrimPiContext,
   piStateRoots,
@@ -128,10 +128,12 @@ export default function operatorPi(pi: ExtensionAPI): void {
       resetPiSnapshotSeen(context.sessionManager.getSessionId());
       resetPiTriggerState(context.sessionManager.getSessionId());
       resetPiRefreshState(context.sessionManager.getSessionId());
+      resetPiVerbatimSessions(context.sessionManager.getSessionId());
     } catch {
       resetPiSnapshotSeen();
       resetPiTriggerState();
       resetPiRefreshState();
+      resetPiVerbatimSessions(undefined);
     }
   });
 }

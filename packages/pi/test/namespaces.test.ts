@@ -10,12 +10,15 @@ import { VCC_BRAIN_COMMAND_NAMES } from "../src/commands.ts";
 // `tuck-incident` commands, `session_before_compact` cancel/override, and
 // request-lifecycle events; it registers no `context` handler, and its
 // budget hooks account for host context-hook messages through its
-// `hostMessages` option. VCC Brain must never grow a competing compactor:
-// preamble injection plus outputs-only trim via `context`, three setup
-// commands, the `vcc-brain-read_omitted`/`recall`/`search` recovery tools,
+// `hostMessages` option. VCC Brain must never fight it for the seam: the
+// `session_before_compact` override fires only when pi-tuck is absent
+// (detected via its `pi-tuck.json`), never cancels, and defers silently
+// when pi-tuck is installed. Preamble injection plus outputs-only trim via
+// `context`, three setup commands, the
+// `vcc-brain-read_omitted`/`recall`/`search` recovery tools, verbatim or
 // observation-only `session_compact` receipts, and the `__operator` status
 // slot only. Sharing the `session_compact` event is coexistence, not
-// collision: pi-tuck decides compactions there, VCC Brain only logs them.
+// collision: whoever compacts, VCC Brain only logs it.
 //
 // Scope: registration-namespace non-collision only. Chaining order and
 // prepend idempotency across cuts need a live-Pi probe with a logged-in
@@ -57,7 +60,9 @@ test("registers only preamble, lifecycle, and setup surfaces", () => {
   expect(events.sort()).toEqual([
     "agent_end",
     "context",
+    "session_before_compact",
     "session_compact",
+    "session_compact_failed",
     "session_shutdown",
     "session_start",
     "turn_end",
@@ -78,9 +83,9 @@ test("claims no pi-tuck command or compaction-decision namespace", () => {
     expect(commands).not.toContain(name);
     expect(tools).not.toContain(name);
   }
-  // session_compact is shared observation-only (receipts); the decision
-  // seam session_before_compact stays untouched.
-  expect(events).not.toContain("session_before_compact");
+  // session_compact is shared observation (receipts); session_before_compact
+  // is shared override-only: VCC Brain never cancels there and defers to
+  // pi-tuck when it is installed (see compaction-shaping pi-tuck deferral).
   for (const name of PI_TUCK_EVENTS) {
     if (name === "session_compact") continue;
     expect(events).not.toContain(name);

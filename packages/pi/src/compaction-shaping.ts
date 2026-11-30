@@ -1,33 +1,131 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 
-import type { CompactionCause } from "@jwitmann/vcc-brain-core/context/compaction";
-import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { CompactionCause } from "@jwitmann/vcc-brain-core/context/compaction";
+import { estimateEntryTokens } from "@jwitmann/vcc-brain-core/context/compiler";
+import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
+import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
+import { compilePiCompaction, resolvePiCompilerConfig } from "./compaction-compiler.ts";
 import type { PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
 import { markPiRefreshPending } from "./refresh.ts";
 
-// Pi compaction observation: the `session_before_compact` seam on this Pi
-// version (0.85.1) returns only `{ cancel?, compaction? }` — there is no
-// shaping return (`customInstructions` lives on the tree-navigation
-// result, and `event.customInstructions` is the operator's own `/compact`
-// text input, which pi-tuck already handles). The shaped-model-compaction
-// path from packages/opencode-v2/src/compaction.ts therefore has no host
-// lever here, and the deterministic verbatim override needs the VCC region
-// compiler ported to Pi message shapes (a later round).
+// Pi verbatim compaction: the deterministic instant-compaction path of
+// packages/opencode-v2/src/compaction.ts, adapted to the Pi
+// `session_before_compact` seam. The host honors a `compaction` hook result
+// (`{ summary, firstKeptEntryId, tokensBefore }`, persisted verbatim with
+// `fromExtension: true`) on both the manual and automatic paths
+// (`agent-session.js`), so no model call runs when the override lands.
 //
-// So this module observes instead of shaping: on `session_compact` it
-// records a `CompactReceipt` with engine "unknown" (a host-chosen backend
-// the adapter cannot see — exactly the receipt variant for this case) so
-// Pi compactions stay auditable in the same log as trims. When context
-// management is disabled the adapter stays fully silent: no receipts, no
-// handlers firing. Compaction decisions (cancel/override) are left to the
-// host and pi-tuck; VCC Brain must never grow a competing compactor.
+// The override compiles `preparation.messagesToSummarize` plus the split-turn
+// prefix (`turnPrefixMessages`, newer than the summarized range and inside
+// the discarded scope; the host only populates it when `isSplitTurn`, so the
+// flag gates the append) on top of `preparation.previousSummary`. The host
+// precomputed the cut, so the override echoes `firstKeptEntryId` and
+// `tokensBefore` unchanged. When compilation abstains (nothing to compile,
+// zero entries, or the checkpoint is not smaller than the request), the
+// handler returns undefined and the host falls back to its default shaped
+// summary — never a broken summary.
 //
-// When the host exposes a shaping return (or the verbatim compiler lands),
-// re-attach core `buildCompactionPrompt` here — the Pi trim port already
-// satisfies its default omission-store recovery rule.
+// Shaped self-requested compactions (triggers.ts `ctx.compact({ ... })`)
+// flow through this same seam: when the compiler abstains, the rider
+// `customInstructions` still shape the host summary; when the override
+// lands, it wins and the instructions are unused.
+//
+// Receipts distinguish the engines: a session the override fired for is
+// tracked until `session_compact`, which records engine "vcc" with the
+// re-estimated summary tokens (the summary persisted verbatim, so the
+// estimate reproduces the compile-time count). Any other compact — host
+// default, abstain fallback, or another extension's override such as
+// pi-tuck — records "unknown". The vcc label additionally requires the
+// persisted summary to equal the override: under last-wins host merging a
+// later handler can clobber ours, and a clobbered override must not be
+// mislabeled. Stale tracking self-cleans: entries are consumed by the next
+// `session_compact` for the session (equality fails safe to "unknown"),
+// dropped by `session_compact_failed`, and cleared on shutdown. When
+// context management is disabled the adapter stays fully silent: no
+// overrides, no receipts (pending entries are dropped first), no handlers
+// firing. Compaction cancellation stays with the host and pi-tuck; VCC
+// Brain never cancels and never grows a competing compactor (see pi-tuck
+// deferral below).
+
+export type PiCompactionPreparation = {
+  readonly firstKeptEntryId?: unknown;
+  readonly tokensBefore?: unknown;
+  readonly messagesToSummarize?: unknown;
+  readonly turnPrefixMessages?: unknown;
+  readonly isSplitTurn?: unknown;
+  readonly previousSummary?: unknown;
+};
+
+export type PiCompactionOverride = {
+  readonly summary: string;
+  readonly firstKeptEntryId: string;
+  readonly tokensBefore: number;
+};
+
+export function buildPiCompactionOverride(
+  preparation: PiCompactionPreparation,
+): PiCompactionOverride | undefined {
+  if (!isRecord(preparation)) return undefined;
+  const firstKeptEntryId = preparation.firstKeptEntryId;
+  const tokensBefore = preparation.tokensBefore;
+  if (typeof firstKeptEntryId !== "string" || firstKeptEntryId.length === 0) return undefined;
+  if (typeof tokensBefore !== "number" || !Number.isFinite(tokensBefore) || tokensBefore < 0) {
+    return undefined;
+  }
+  const messages = Array.isArray(preparation.messagesToSummarize)
+    ? preparation.messagesToSummarize
+    : [];
+  const prefix =
+    preparation.isSplitTurn === true && Array.isArray(preparation.turnPrefixMessages)
+      ? preparation.turnPrefixMessages
+      : [];
+  const previous = preparation.previousSummary;
+  const compiled = compilePiCompaction(
+    [...messages, ...prefix],
+    typeof previous === "string" ? previous : undefined,
+    resolvePiCompilerConfig(),
+    tokensBefore,
+  );
+  if (compiled === undefined) return undefined;
+  return { summary: compiled.summary, firstKeptEntryId, tokensBefore };
+}
+
+// Pending verbatim overrides by session: presence means this session fired
+// an override whose `session_compact` has not landed yet. Single-map shape
+// matches the per-session state convention (triggers, refresh, snapshot).
+const piVerbatimSummaries = new Map<string, string>();
+
+export function resetPiVerbatimSessions(sessionID: string | undefined): void {
+  if (sessionID === undefined) {
+    piVerbatimSummaries.clear();
+    return;
+  }
+  piVerbatimSummaries.delete(sessionID);
+}
+
+// pi-tuck deferral: the host merges `session_before_compact` results with
+// last-wins (a later handler's override silently clobbers an earlier one),
+// and pi-tuck owns deterministic compaction on this seam
+// (`tuck`/`tuck-incident` plus cancel/override). Returning our override
+// alongside pi-tuck would race it, and a clobbered checkpoint would break
+// pi-tuck's entryId-based recall. So when pi-tuck is installed (its
+// `pi-tuck.json` lives next to the agent settings file) the override stays
+// holstered: the handler abstains and Pi compactions keep flowing through
+// pi-tuck, observed only as "unknown"-engine receipts. Standalone, the
+// override fires and Tier-1 verbatim applies.
+export function isPiTuckPresent(homeDir: string | undefined): boolean {
+  try {
+    return existsSync(join(homeDir ?? homedir(), ".pi", "agent", "pi-tuck.json"));
+  } catch {
+    return false;
+  }
+}
+
 export function piCompactionCause(reason: "manual" | "threshold" | "overflow"): CompactionCause {
   if (reason === "threshold") return "ratio";
   if (reason === "overflow") return "hard-cap";
@@ -35,7 +133,7 @@ export function piCompactionCause(reason: "manual" | "threshold" | "overflow"): 
 }
 
 export function registerPiCompactionShaping(pi: ExtensionAPI): void {
-  pi.on("session_compact", async (event, context) => {
+  pi.on("session_before_compact", async (event, context) => {
     let config: PiContextManagementConfig;
     try {
       config = await loadPiContextConfig(homedir());
@@ -43,6 +141,32 @@ export function registerPiCompactionShaping(pi: ExtensionAPI): void {
       return;
     }
     if (!config.enabled) {
+      return;
+    }
+    if (isPiTuckPresent(undefined)) {
+      return;
+    }
+    let sessionID: string;
+    try {
+      sessionID = context.sessionManager.getSessionId();
+    } catch {
+      return;
+    }
+    const override = buildPiCompactionOverride(
+      (event as { readonly preparation?: PiCompactionPreparation }).preparation ?? {},
+    );
+    if (override === undefined) {
+      return;
+    }
+    piVerbatimSummaries.set(sessionID, override.summary);
+    return { compaction: override };
+  });
+
+  pi.on("session_compact", async (event, context) => {
+    let config: PiContextManagementConfig;
+    try {
+      config = await loadPiContextConfig(homedir());
+    } catch {
       return;
     }
     let sessionID: string;
@@ -53,16 +177,38 @@ export function registerPiCompactionShaping(pi: ExtensionAPI): void {
     } catch {
       return;
     }
+    const expected = piVerbatimSummaries.get(sessionID);
+    piVerbatimSummaries.delete(sessionID);
+    if (!config.enabled) {
+      return;
+    }
+    const entry = (
+      event as {
+        readonly compactionEntry?: { readonly summary?: unknown; readonly tokensBefore?: unknown };
+      }
+    ).compactionEntry;
+    const summary = entry?.summary;
+    const verbatim = expected !== undefined && expected === summary;
     await appendReceipt(piStateRoots(sessionDir).receiptRoot, sessionID, {
       kind: "compact",
       trigger: piCompactionCause(event.reason),
       at: new Date().toISOString(),
-      summarized: Math.max(0, event.compactionEntry.tokensBefore),
-      engine: "unknown",
-      summaryTokens: null,
+      summarized: Math.max(0, typeof entry?.tokensBefore === "number" ? entry.tokensBefore : 0),
+      engine: verbatim ? "vcc" : "unknown",
+      summaryTokens: verbatim && typeof summary === "string" ? estimateEntryTokens(summary) : null,
     });
     // The cache flushed by construction: arm the one-shot refresh bypass
     // so the next preamble evaluation re-renders past the estimate floor.
     markPiRefreshPending(sessionID);
+  });
+
+  pi.on("session_compact_failed", async (_event, context) => {
+    let sessionID: string;
+    try {
+      sessionID = context.sessionManager.getSessionId();
+    } catch {
+      return;
+    }
+    piVerbatimSummaries.delete(sessionID);
   });
 }
