@@ -7,12 +7,15 @@ import { VCC_BRAIN_COMMAND_NAMES } from "../src/commands.ts";
 // pi-tuck surface verified against pi-tuck 1.11.1
 // (~/.pi/agent/npm/node_modules/pi-tuck: index.ts plus src/compaction.ts).
 // pi-tuck owns deterministic compaction through the `tuck` and
-// `tuck-incident` commands and request-lifecycle events; it registers no
-// `context` handler, and its budget hooks account for host context-hook
-// messages through its `hostMessages` option. VCC Brain must never grow a
-// competing compactor: preamble injection plus outputs-only trim via
-// `context`, three setup commands, the `vcc-brain-read_omitted` recovery
-// tool, and the `__operator` status slot only.
+// `tuck-incident` commands, `session_before_compact` cancel/override, and
+// request-lifecycle events; it registers no `context` handler, and its
+// budget hooks account for host context-hook messages through its
+// `hostMessages` option. VCC Brain must never grow a competing compactor:
+// preamble injection plus outputs-only trim via `context`, three setup
+// commands, the `vcc-brain-read_omitted`/`recall`/`search` recovery tools,
+// observation-only `session_compact` receipts, and the `__operator` status
+// slot only. Sharing the `session_compact` event is coexistence, not
+// collision: pi-tuck decides compactions there, VCC Brain only logs them.
 //
 // Scope: registration-namespace non-collision only. Chaining order and
 // prepend idempotency across cuts need a live-Pi probe with a logged-in
@@ -51,16 +54,27 @@ function captureRegistrations(): {
 
 test("registers only preamble, lifecycle, and setup surfaces", () => {
   const { events, commands, tools } = captureRegistrations();
-  expect(events.sort()).toEqual(["context", "session_shutdown", "session_start"]);
+  expect(events.sort()).toEqual([
+    "context",
+    "session_compact",
+    "session_shutdown",
+    "session_start",
+  ]);
   expect(commands.sort()).toEqual([...VCC_BRAIN_COMMAND_NAMES].sort());
   expect(tools).toEqual(["vcc-brain-read_omitted", "vcc-brain-recall", "vcc-brain-search"]);
 });
 
-test("claims no pi-tuck command or compaction event namespace", () => {
+test("claims no pi-tuck command or compaction-decision namespace", () => {
   const { events, commands, tools } = captureRegistrations();
   for (const name of PI_TUCK_COMMANDS) {
     expect(commands).not.toContain(name);
     expect(tools).not.toContain(name);
   }
-  for (const name of PI_TUCK_EVENTS) expect(events).not.toContain(name);
+  // session_compact is shared observation-only (receipts); the decision
+  // seam session_before_compact stays untouched.
+  expect(events).not.toContain("session_before_compact");
+  for (const name of PI_TUCK_EVENTS) {
+    if (name === "session_compact") continue;
+    expect(events).not.toContain(name);
+  }
 });

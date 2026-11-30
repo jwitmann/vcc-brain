@@ -1,29 +1,24 @@
-# Review — Pi Tier-1 round 3 (snapshot + recall/search tools)
+# Review — Pi Tier-1 round 4 (compaction observation + receipts)
 
 ## Scope (this session)
 
-- `packages/pi/src/recall-snapshot.ts` (new) — Pi-side snapshot/cleaning/recall module on core `recall`/`search` contracts:
-  - `cleanPiMessage` projects Pi `user`/`assistant`/`toolResult` messages (text, thinking→reasoning, toolCall, image→media label) to the shared cleaned-message envelope shape (`version`, `messages`, `count`, `lastID?`, `writtenAt`, version 1).
-  - `rememberPiSnapshot`/`writePiSnapshot`/`readPiSnapshot`/`piSnapshotNeedsWrite` — same growth-guarded best-effort semantics as opencode-v2; per-session file under `<sessionDir>/vcc-brain/context-snapshot/<sessionID>.json`.
-  - `toPiSnapshotEvents` assigns positional 1-based seqs (documented deviation: no `toCompilerNode` checkpoint alignment — Pi has no checkpoints yet; the shaping round must revisit this).
-  - `resolvePiRecallSelections`/`recallFromPiSnapshot`/`searchPiSnapshot` + Pi reply formatters; `result` references require `tool/result` event type (same as core).
-- `packages/pi/src/context-handler.ts` — snapshot maintenance in `maybeTrimPiContext` (untrimmed messages, before trim; per-session `PiSnapshotSeen` guard), plus `vcc-brain-recall` (`type`/`id`) and `vcc-brain-search` (`pattern`) tools with `details: null` and invalid-pattern handling.
-- `packages/pi/src/index.ts` — `session_shutdown` resets the snapshot guard (`resetPiSnapshotSeen`, scoped then global fallback).
-- `packages/pi/test/recall-snapshot.test.ts` (new) — 9 tests: role projection, empty/non-message drops, thinking/media mapping, write/read round-trip, growth-guard skip, missing→null, seq recall verbatim, result accept/reject, search hits with seq pointers.
-- `packages/pi/test/namespaces.test.ts` — tools now exactly `["vcc-brain-read_omitted", "vcc-brain-recall", "vcc-brain-search"]`; pi-tuck non-collision intact.
-- Not in scope: `session_before_compact` shaping, turn triggers, brain updates/refresh, cross-session recall — next rounds.
+- `packages/pi/src/compaction-shaping.ts` (new) — `session_compact` observation with `CompactReceipt` (engine `"unknown"`, mapped trigger, `summarized` from `compactionEntry.tokensBefore`) when enabled; fully silent when disabled. No `session_before_compact` registration.
+- Key seam finding (verified against installed Pi 0.85.1 types + pi-tuck 1.11.1 source): `SessionBeforeCompactResult` is only `{ cancel?, compaction? }` — there is **no shaping return** on this host version (`customInstructions` belongs to the tree-navigation result; `event.customInstructions` is the operator's own `/compact` text). The opencode shaped-summary path has no host lever here; the verbatim `compaction` lever needs the VCC region compiler ported to Pi shapes (later round). An earlier mid-round draft returning `customInstructions` failed typecheck (TS2769), which surfaced the finding — the draft was replaced, not patched.
+- `packages/pi/src/index.ts` — registers `registerPiCompactionShaping`.
+- `packages/pi/test/compaction-shaping.test.ts` (new) — 3 tests: cause mapping, disabled silence, enabled unknown-engine receipt with trigger + summarized.
+- `packages/pi/test/namespaces.test.ts` — events now include observation-only `session_compact`; coexistence test reframed (pi-tuck owns the `session_before_compact` decision seam, which stays untouched; sharing `session_compact` is observation, not collision).
+- Not in scope: deterministic verbatim override (needs compiler port + seq alignment), triggers, brain updates/refresh, cross-session recall — next rounds.
 
 ## Findings and resolutions
 
-- Read the opencode-v2 `compaction-snapshot.ts` + `tool.ts` recall/search sections first and mirrored them; Pi-local cleaning only where message shapes diverge.
-- `readOmission`-style null handling reused for snapshot classify (`failed`/`empty`/`ready` never diverge per tool).
-- Core `resolveRecallReference` drives `result` validation structurally — Pi event type string is exactly `"tool/result"`.
+- Read opencode-v2 `compaction.ts` + core `compaction.ts`/`triggers.ts` first; `DEFAULT_BRAIN_PATHS` order noted for the future shaping round (core `buildCompactionPrompt` defaults already cover the omission-store recovery rule Pi needs).
+- Receipt honesty: `summarized` uses the host-reported `tokensBefore`, not a local estimate; `summaryTokens: null` (host summarizes, adapter never sees it).
 
 ## Review battery
 
 | Reviewer | Session | Status | Outcome |
 |----------|---------|--------|---------|
-| typecheck+tests | this round | green | `check.sh packages/pi`: 0 `error TS`, 5 files / 28 tests pass |
-| fail-before | this round | proven | seq-base mutation (`+1` → `+0`): 3 failed (recall/search); restored → 28 passed |
+| typecheck+tests | this round | green | `check.sh packages/pi`: 0 `error TS`, 6 files / 31 tests pass |
+| fail-before | this round | proven | engine mutation (`unknown` → `shaped`): 1 failed / 30 passed; restored → 31 passed |
 
 - Root `bun run check` re-runs before release.

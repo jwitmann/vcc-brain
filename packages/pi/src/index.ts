@@ -9,6 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import packageJson from "../package.json" with { type: "json" };
 import { registerCommands } from "./commands.ts";
+import { registerPiCompactionShaping } from "./compaction-shaping.ts";
 import {
   maybeTrimPiContext,
   registerPiContextManagement,
@@ -24,6 +25,7 @@ export default function operatorPi(pi: ExtensionAPI): void {
 
   registerCommands(pi);
   registerPiContextManagement(pi);
+  registerPiCompactionShaping(pi);
 
   pi.on("context", async (event, context) => {
     try {
