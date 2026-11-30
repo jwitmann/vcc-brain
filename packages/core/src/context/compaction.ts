@@ -39,7 +39,7 @@ export type CompactionPromptInput = {
 // Omission-store recovery (OpenCode and any adapter with a trim port).
 // Kept as the default so existing callers render byte-identical output.
 const DEFAULT_RECOVERY_RULE =
-  "Tool input/output omission notices (content IDs) are the only recoverable\n"
+  "Tool output omission notices (content IDs) are the only recoverable\n"
   + "  handles for trimmed content. Keep every omission notice verbatim in the\n"
   + "  summary; the agent recovers payloads through the vcc-brain-read_omitted\n"
   + "  tool.";

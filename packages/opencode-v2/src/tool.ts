@@ -69,7 +69,7 @@ export async function registerReadOmittedTool(
       // the execute sandbox (tools.*), never as a native function call.
       options: { codemode: false },
       description:
-        "Read original tool input or output content omitted by VCC Brain trimming or compaction. "
+        "Read original tool output content omitted by VCC Brain trimming or compaction. "
         + "This reads the snapshot of previously executed tool I/O; contents should be expected "
         + "to be stale. Only use it when stale content is strictly required and similar "
         + "information cannot be obtained via new tool calls.",
@@ -124,7 +124,7 @@ export async function registerPruneTool(context: Context, deps: ReadOmittedDeps)
       // Directly callable (see above).
       options: { codemode: false },
       description:
-        "Prune the current session's omitted tool input and output store "
+        "Prune the current session's omitted tool output store "
         + "by age, count, and size. Recover pruned payloads first if they are "
         + "still needed: pruning deletes the files vcc-brain-read_omitted serves.",
       input: {

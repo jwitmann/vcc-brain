@@ -6,9 +6,11 @@ import { failure, hasNodeErrorCode, type Result, success } from "../utils.ts";
 // Omission store: one plain-text file per payload under
 // <root>/<sessionID>/<contentID>, append-only. A per-session index file
 // (<root>/<sessionID>/index.jsonl) maps the stable trim key
-// (`<callID>:input` / `<callID>:output`) to its content ID. Re-storing an
-// existing key returns the existing ID without rewriting anything, which is
-// what makes re-trimming byte-identical across requests. The caller supplies
+// (`<callID>:output`; `<callID>:input` keys are legacy leftovers from before
+// input omission was removed — still readable, never newly written) to its
+// content ID. Re-storing an existing key returns the existing ID without
+// rewriting anything, which is what makes re-trimming byte-identical across
+// requests. The caller supplies
 // the root (the adapter passes `~/.vcc-brain/state/omitted` (legacy `~/.operator/state/` also checked)); core stays
 // harness-agnostic.
 

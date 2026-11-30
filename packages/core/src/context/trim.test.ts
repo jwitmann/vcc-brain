@@ -116,63 +116,42 @@ test("read output is always omitted while its path argument survives", () => {
   expect(plan.replacements[0]?.messageIndex).toBe(2);
 });
 
-test("bash commands over 1024 characters truncate to a head excerpt", () => {
-  const command = `head -c 100 /dev/zero | tr '\\0' 'a'\n${"filler ".repeat(200)}`;
-  expect(command.length).toBeGreaterThan(1024);
-  const messages: RequestMessage[] = [
-    textMessage("user", "run"),
-    ...callMessage("bash", "toolu_b", { command }, "exit code 0"),
-  ];
-  const requests: OmissionRequest[] = [];
-
-  const plan = planTrim(messages, { keepRecentTurns: 0 }, mapResolver(requests));
-
-  expect(requests).toEqual([
-    { key: "toolu_b:input", content: command, tokens: countTextTokens(command) },
-  ]);
-
-  const inputPart = plan.replacements.find(replacement => replacement.messageIndex === 1)?.part as {
-    input: { command: string };
-  };
-  expect(inputPart.input.command.endsWith("\n[REST OF COMMAND TRUNCATED]")).toBe(true);
-  expect(inputPart.input.command.length).toBeLessThan(600);
-
-  // The input notice is prepended to the kept output.
-  const resultPart = plan.replacements.find(replacement => replacement.messageIndex === 2)
-    ?.part as { result: { value: string } };
-  expect(resultPart.result.value).toContain("<tool-input-omission-notice>");
-  expect(resultPart.result.value).toContain("exit code 0");
-});
-
-test("omits large write, edit, and apply_patch inputs with [Omitted] markers", () => {
+test("leaves tool-call inputs intact while omitting outputs", () => {
   const content = bigOutput(2000);
+  const command = `run ${"x".repeat(2000)}`;
   const messages: RequestMessage[] = [
     textMessage("user", "edits"),
-    ...callMessage("write", "toolu_w", { filePath: "/f", content }, "written"),
-    ...callMessage("apply_patch", "toolu_p", { patchText: content }, "patched"),
+    ...callMessage("write", "toolu_w", { filePath: "/f", content }, content),
+    ...callMessage("apply_patch", "toolu_p", { patchText: content }, content),
     ...callMessage(
       "edit",
       "toolu_e",
       { filePath: "/f", oldString: content, newString: content },
-      "edited",
+      content,
     ),
+    ...callMessage("bash", "toolu_b", { command }, content),
   ];
   const requests: OmissionRequest[] = [];
 
   const plan = planTrim(messages, { keepRecentTurns: 0 }, mapResolver(requests));
 
+  // The omission store only ever holds outputs, and every replacement
+  // targets a tool-result part (even message indexes): no tool-call part is
+  // rewritten, so a placeholder can never enter session history as an
+  // executable input.
   expect(requests.map(request => request.key)).toEqual([
-    "toolu_w:input",
-    "toolu_p:input",
-    "toolu_e:input",
+    "toolu_w:output",
+    "toolu_p:output",
+    "toolu_e:output",
+    "toolu_b:output",
   ]);
-  const inputs = plan.replacements
-    .filter(replacement => replacement.messageIndex % 2 === 1)
-    .map(replacement => (replacement.part as { input: Record<string, string> }).input);
-  expect(inputs[0]?.content).toBe("[Omitted]");
-  expect(inputs[1]?.patchText).toBe("[Omitted]");
-  expect(inputs[2]?.oldString).toBe("[Omitted]");
-  expect(inputs[2]?.newString).toBe("[Omitted]");
+  expect(plan.replacements).toHaveLength(4);
+  for (const replacement of plan.replacements) {
+    expect(replacement.messageIndex % 2).toBe(0);
+  }
+  const serialized = JSON.stringify(plan.replacements);
+  expect(serialized).not.toContain("[Omitted]");
+  expect(serialized).not.toContain("<tool-input-omission-notice>");
 });
 
 test("omits default outputs only past 128 words or 1024 characters", () => {
@@ -349,7 +328,7 @@ test("batched requests carry single-encoded token counts", () => {
   expect(batch.requests[0]?.tokens).toBe(countTextTokens(output));
 });
 
-test("batched build applies input and output omissions independently", () => {
+test("batched build omits the output without touching the input", () => {
   const command = `run ${"x".repeat(2000)}`;
   const messages: RequestMessage[] = [
     textMessage("user", "run"),
@@ -357,15 +336,13 @@ test("batched build applies input and output omissions independently", () => {
   ];
 
   const batch = planTrimBatched(messages, { keepRecentTurns: 0 });
-  expect(batch.requests.map(request => request.key)).toEqual(["toolu_1:input", "toolu_1:output"]);
+  expect(batch.requests.map(request => request.key)).toEqual(["toolu_1:output"]);
 
-  // Only the input persisted: the input is replaced and its notice is
-  // prepended to the otherwise intact original output.
-  const inputID = batch.requests[0]?.key ?? "";
-  const plan = batch.build(new Map([[inputID, "omitted-001"]]));
-  expect(plan.replacements).toHaveLength(2);
-  const resultPart = plan.replacements.find(replacement => replacement.messageIndex === 2)
-    ?.part as { result: { value: string } };
-  expect(resultPart.result.value).toContain("<tool-input-omission-notice>");
+  const plan = batch.build(new Map([["toolu_1:output", "omitted-001"]]));
+  expect(plan.replacements).toHaveLength(1);
+  expect(plan.replacements[0]?.messageIndex).toBe(2);
+  const resultPart = plan.replacements[0]?.part as { result: { value: string } };
+  expect(resultPart.result.value).toContain("<tool-output-omission-notice>");
   expect(resultPart.result.value).toContain("omitted-001");
+  expect(resultPart.result.value).not.toContain("<tool-input-omission-notice>");
 });

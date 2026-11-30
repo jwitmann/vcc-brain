@@ -1,4 +1,4 @@
-import { inputOmissionNotice, outputOmissionNotice } from "./notices.ts";
+import { outputOmissionNotice } from "./notices.ts";
 import {
   countTextTokens,
   isToolCallPart,
@@ -6,15 +6,16 @@ import {
   stringifyToolContent,
   type RequestMessage,
 } from "./tokens.ts";
-import { isRecord, readString } from "../utils.ts";
 
-// Pure trim planner. Rule bodies ported from Magic Compact prune.ts
+// Pure trim planner. Output rules ported from Magic Compact prune.ts
 // (679a2437), adapted from server-side part mutation to request-view part
 // replacement: a tool call rides on an assistant message as a `tool-call`
 // part, its result arrives as a separate `tool`-role message holding a
 // `tool-result` part linked by call ID. Only completed calls (a tool-result
 // exists with a non-error result) are candidates; pending, running, and
 // errored calls, user messages, and system/preamble parts are never touched.
+// Input rules were deliberately not ported: only tool-result parts are ever
+// replaced, tool-call inputs pass through byte-intact.
 //
 // The planner performs no I/O: the caller injects `resolveContentID`, which
 // allocates (or reuses) the omission-store ID for a payload. Re-trimming is
@@ -51,8 +52,6 @@ const DEFAULT_OUTPUT_DESCRIPTION = "Output omitted due to a compaction operation
 
 const DEFAULT_LIMIT = { words: 128, chars: 1024 } as const;
 const TASK_OUTPUT_LIMIT = { words: 512, chars: 4096 } as const;
-const BASH_COMMAND_CHAR_LIMIT = 1024;
-const BASH_HEAD_CHAR_LIMIT = 512;
 
 export function planTrim(
   messages: readonly RequestMessage[],
@@ -109,23 +108,15 @@ export function planTrimBatched(
       // Pending, running, or errored calls are never touched.
       continue;
     }
-    const input = planInputOmission(call);
     const output = planOutputOmission(call);
-    if (input !== null || output !== null) {
-      omissions.push({ call, input, output });
+    if (output !== null) {
+      omissions.push({ call, output });
     }
   }
 
   const requests: OmissionRequest[] = [];
   for (const omission of omissions) {
-    if (omission.input !== null) {
-      requests.push({
-        key: omission.input.key,
-        content: omission.input.content,
-        tokens: omission.input.tokens,
-      });
-    }
-    if (omission.output !== null && omission.output.kind === "stored") {
+    if (omission.output.kind === "stored") {
       requests.push({
         key: omission.output.key,
         content: omission.output.content,
@@ -137,18 +128,9 @@ export function planTrimBatched(
   return { requests, build: ids => buildTrimPlan(messages, omissions, ids) };
 }
 
-type PendingInput = {
-  readonly key: string;
-  readonly content: string;
-  readonly tokens: number;
-  readonly part: (contentID: string) => unknown;
-  readonly outputNotice: (contentID: string) => string;
-};
-
 type CallOmissions = {
   readonly call: CallIndex;
-  readonly input: PendingInput | null;
-  readonly output: PendingOutput | null;
+  readonly output: PendingOutput;
 };
 
 // --- Turn grouping (ported from Magic Compact plan.ts) ---
@@ -268,9 +250,11 @@ function contentAt(
 // --- Rule evaluation (ported from Magic Compact prune.ts) ---
 
 // Second phase: map resolved content IDs to part replacements. A null or
-// missing ID leaves that part intact instead of emitting a dead reference,
-// matching the previous two-pass behavior exactly (input and output are
-// omitted independently).
+// missing ID leaves that part intact instead of emitting a dead reference.
+// Only tool-result parts are ever replaced: tool-call inputs are left
+// byte-intact because the host persists hook-mutated requests into session
+// history, and a placeholder in an executable field can be copied into a
+// later call and executed.
 function buildTrimPlan(
   messages: readonly RequestMessage[],
   omissions: readonly CallOmissions[],
@@ -278,20 +262,7 @@ function buildTrimPlan(
 ): TrimPlan {
   const replacements: PartReplacement[] = [];
 
-  for (const { call, input, output } of omissions) {
-    let inputNotice: string | null = null;
-    if (input !== null) {
-      const contentID = ids.get(input.key) ?? null;
-      if (contentID !== null) {
-        replacements.push({
-          messageIndex: call.messageIndex,
-          partIndex: call.partIndex,
-          part: input.part(contentID),
-        });
-        inputNotice = input.outputNotice(contentID);
-      }
-    }
-
+  for (const { call, output } of omissions) {
     if (call.resultMessageIndex === null || call.resultPartIndex === null) {
       continue;
     }
@@ -300,22 +271,15 @@ function buildTrimPlan(
     let nextOutput = originalOutput;
     let replaced = false;
 
-    if (output !== null) {
-      if (output.kind === "direct") {
-        nextOutput = output.text;
-        replaced = true;
-      } else {
-        const contentID = ids.get(output.key) ?? null;
-        if (contentID !== null) {
-          nextOutput = output.text(contentID);
-          replaced = true;
-        }
-      }
-    }
-
-    if (inputNotice !== null) {
-      nextOutput = `${inputNotice}\n\n${nextOutput}`;
+    if (output.kind === "direct") {
+      nextOutput = output.text;
       replaced = true;
+    } else {
+      const contentID = ids.get(output.key) ?? null;
+      if (contentID !== null) {
+        nextOutput = output.text(contentID);
+        replaced = true;
+      }
     }
 
     if (replaced) {
@@ -334,97 +298,6 @@ function buildTrimPlan(
   }
 
   return { replacements };
-}
-
-function planInputOmission(call: CallIndex): PendingInput | null {
-  if (!isRecord(call.input)) {
-    return null;
-  }
-
-  const input = call.input;
-  const originalPart = { type: "tool-call", id: call.callID, name: call.toolName, input };
-
-  if (call.toolName === "write") {
-    const content = readString(input, "content");
-    if (content !== null && exceeds(content, DEFAULT_LIMIT)) {
-      return {
-        key: `${call.callID}:input`,
-        content,
-        tokens: countTextTokens(content),
-        part: () => ({ ...originalPart, input: { ...input, content: "[Omitted]" } }),
-        outputNotice: contentID =>
-          inputOmissionNotice(
-            "File write contents omitted due to a compaction operation. If necessary, reread file to see current contents.",
-            content.length,
-            contentID,
-          ),
-      };
-    }
-  }
-
-  if (call.toolName === "apply_patch") {
-    const content = readString(input, "patchText");
-    if (content !== null && exceeds(content, DEFAULT_LIMIT)) {
-      return {
-        key: `${call.callID}:input`,
-        content,
-        tokens: countTextTokens(content),
-        part: () => ({ ...originalPart, input: { ...input, patchText: "[Omitted]" } }),
-        outputNotice: contentID =>
-          inputOmissionNotice(
-            "Patch text omitted due to compaction operation. If necessary, reread files to see current contents.",
-            content.length,
-            contentID,
-          ),
-      };
-    }
-  }
-
-  if (call.toolName === "bash") {
-    const content = readString(input, "command");
-    if (content !== null && content.length > BASH_COMMAND_CHAR_LIMIT) {
-      const truncated = `${content.slice(0, BASH_HEAD_CHAR_LIMIT)}\n[REST OF COMMAND TRUNCATED]`;
-      return {
-        key: `${call.callID}:input`,
-        content,
-        tokens: countTextTokens(content),
-        part: () => ({ ...originalPart, input: { ...input, command: truncated } }),
-        outputNotice: contentID =>
-          inputOmissionNotice(
-            "Bash command truncated due to compaction operation.",
-            content.length,
-            contentID,
-          ),
-      };
-    }
-  }
-
-  if (call.toolName === "edit") {
-    const oldString = readString(input, "oldString");
-    const newString = readString(input, "newString");
-    if (oldString !== null && newString !== null) {
-      const combined = `${oldString}\n${newString}`;
-      if (exceeds(combined, DEFAULT_LIMIT)) {
-        return {
-          key: `${call.callID}:input`,
-          content: combined,
-          tokens: countTextTokens(combined),
-          part: () => ({
-            ...originalPart,
-            input: { ...input, oldString: "[Omitted]", newString: "[Omitted]" },
-          }),
-          outputNotice: contentID =>
-            inputOmissionNotice(
-              "File edit oldString and newString omitted due to compaction operation. If necessary, reread file to see current contents.",
-              combined.length,
-              contentID,
-            ),
-        };
-      }
-    }
-  }
-
-  return null;
 }
 
 type PendingOutput =

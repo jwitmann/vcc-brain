@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { inputOmissionNotice, outputOmissionNotice } from "./notices.ts";
+import { outputOmissionNotice } from "./notices.ts";
 
 // Expected strings replicate Magic Compact's templates verbatim
 // (magic-compact 679a2437, packages/opencode-plugin/src/compact/constants.ts).
@@ -13,19 +13,6 @@ Result of read on /tmp/report.txt
 Output Length: 4821 characters
 Content ID: omitted-003
 </tool-output-omission-notice>`,
-  );
-});
-
-test("builds the input omission notice with the exact template", () => {
-  expect(
-    inputOmissionNotice("Command passed to bash (truncated to head excerpt)", 2048, "omitted-007"),
-  ).toBe(
-    `<tool-input-omission-notice>
-Command passed to bash (truncated to head excerpt)
-
-Omitted Length: 2048 characters
-Content ID: omitted-007
-</tool-input-omission-notice>`,
   );
 });
 
