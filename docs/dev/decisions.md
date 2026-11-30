@@ -121,6 +121,8 @@ satisfy, and each is now verified against vcc-brain commit `e394f1c`:
 
 ### Trim rewrites the request transiently; idempotency lives in the omission store
 
+[Superseded 2026-11-30 by "Tool-call inputs are never trimmed" below: hook-mutated requests ARE persisted into session history as the record, so the "durable history is never touched" premise is false. Trim still rewrites the outbound request every time, but only tool-result parts are ever replaced — tool-call inputs pass through byte-intact.]
+
 The V2 hook event is the outbound model request itself: `system`, `messages`,
 and `options` are mutable, hook callbacks return void, and mutation is the
 intended mechanism (verified in `@opencode/plugin` 2.0.14 type definitions,
@@ -139,6 +141,8 @@ omitted payloads must be plain-text files a human can open, not opaque KV
 entries.
 
 ### Hook mutations are transient — confirmed at runtime
+
+[Superseded 2026-11-30 by "Tool-call inputs are never trimmed" below: the v2.0.22 probe held for message/part metadata markers, but content replacements in tool-call inputs ARE persisted into session history (observed: a `"[Omitted]"` write input stored with `truncated:false`, later copied into a live `write`). There IS a channel through which a trim persists — executable fields — so inputs are no longer redacted at all.]
 
 The earlier decision to trim by transient request rewriting rested on the
 `@opencode/plugin` 2.0.14 type definitions. Runtime probing on OpenCode
@@ -328,3 +332,7 @@ Adaptive fetching (widen-while-unstable loop) DECIDED not-now: it answers a late
 ### Tier-2 adapters are contribution-maintained (2026-11-25)
 
 Kiro and Antigravity cut: no package ever shipped for either (Kiro was five Helper-owned files, Antigravity guides-only), npm shows no evidence of real users on any secondary adapter (all packages sit in the same ~430–495/month band with single-day bulk spikes — mirrors/crawlers, not humans), so the cut breaks crawlers, not people. Pi, Codex, and Claude Code stay published but re-badged Tier 2 (memory + setup commands — no deterministic compaction or cross-session recall; status UI varies, with only Pi keeping a footer); only OpenCode V2 and DeepSeek are Tier 1. Maintainer position: the lead does not run Pi/Codex/Claude and will not personally support them — Tier-2 survival depends on someone willing to own them. If no owner appears, the next step is archival, not silent bit-rot.
+
+### Tool-call inputs are never trimmed (2026-11-30)
+
+Trim redacted large `write`, `edit`, and `apply_patch` inputs and truncated long `bash` commands to placeholders on the assumption that hook mutations are transient — verified on OpenCode v2.0.22, where markers set in the hook never reappeared across nine invocations of one session. That verification did not survive contact with session persistence: on current host behavior the mutated request is written into session history as the record. Session `ses_dd99b76fdffekZI9778V4T9ux1` (2026-11-30) stores a `write` part whose input is literally `{"content":"[Omitted]"}` with `truncated:false` and a success result; the next turn, the agent copied the placeholder into a live `write` call, producing a 9-byte file with a success receipt. A placeholder in an executable field is a corruption payload the moment the host persists it, and no advisory text in a result part guards the path — the corruption happens when the agent reuses the input part without reading the result. The only safe fix is removal: trim replaces tool-result parts only (`packages/core/src/context/trim.ts`, commit `d5f61e0`), tool-call inputs pass through byte-intact, and the `<tool-input-omission-notice>` template is retired. Cost accepted: large file-writing inputs now resend in full; output omission (the real context saver) is untouched. Old `:input` payloads already in omission stores stay recoverable through `read_omitted` since the store is key-agnostic; they are simply never written again. Supersedes the transience premise in "Trim rewrites the request transiently" and "Hook mutations are transient" above; the design-repo `operator-context-management/docs/spec.md` still states the old contract and needs the same amendment.

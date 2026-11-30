@@ -48,7 +48,7 @@ Why shaped compaction matters: a plain summarizer rewrites what it touches, incl
 
 In both modes these rules issue compaction *calls* — requests to the host. In full mode the summary is our deterministic override; in `"vcc"` mode it is the standalone engine's work. Triggers decide *when*; the engine decides *how*.
 
-Trimming replaces completed tool inputs and outputs with short notices and stores the originals on disk; compaction summarizes history through the host's normal compaction, shaped to reference your Brain instead of inlining it. The host's own native compaction keeps working unchanged — this feature acts earlier and audits everything it does.
+Trimming replaces completed tool outputs with short notices and stores the originals on disk; tool-call inputs are never trimmed. compaction summarizes history through the host's normal compaction, shaped to reference your Brain instead of inlining it. The host's own native compaction keeps working unchanged — this feature acts earlier and audits everything it does.
 
 #### Prerequisites
 
