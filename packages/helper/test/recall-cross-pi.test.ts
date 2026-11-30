@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { NodeFileSystem, NodePath } from "@effect/platform-node";
-import { Effect, type FileSystem, Layer, type Path } from "effect";
+import { Effect, FileSystem, Layer, type Path } from "effect";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { forgetSession, recallIndexPaths } from "../src/commands/recall-cross/index.ts";
@@ -395,3 +395,34 @@ test("defaultPiSessionsRoot honors PI_CODING_AGENT_DIR", async () => {
     }
   }
 });
+
+test("a changed file is read exactly once for both hashing and parsing (H5)", async () => {
+  const file = join(directory, "s.jsonl");
+  writeFileSync(file, sessionFile([header("single-buffer"), userMessage("first turn")]));
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncPiIndex(paths, directory, 1000));
+  writeFileSync(
+    file,
+    sessionFile([header("single-buffer"), userMessage("first turn"), userMessage("appended turn")]),
+  );
+  let reads = 0;
+  const second = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const counting = {
+        ...fileSystem,
+        readFile: (path: string) => {
+          if (path === file) {
+            reads += 1;
+          }
+          return fileSystem.readFile(path);
+        },
+      };
+      return yield* syncPiIndex(paths, directory, 2000).pipe(
+        Effect.provideService(FileSystem.FileSystem, counting),
+      );
+    }).pipe(Effect.provide(services)),
+  );
+  expect(second.turnsIndexed).toBe(2);
+  expect(reads).toBe(1);
+}, 60000);

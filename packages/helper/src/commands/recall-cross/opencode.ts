@@ -31,9 +31,11 @@ import {
   coerceText,
   insertTurns,
   openDatabase,
+  purgeForgottenTurns,
   RECALL_RETENTION_MS,
   readForgottenIds,
   type SqliteDatabase,
+  storedFileHash,
 } from "./store.ts";
 
 export const OPENCODE_DB_NAMES = ["opencode.db", "opencode-local.db"] as const;
@@ -351,15 +353,6 @@ function readToolParts(source: OpencodeSourceDb, sessionId: string): OpencodeToo
   return tools;
 }
 
-function storedFingerprint(db: SqliteDatabase, source: string): string | null {
-  const row = db.prepare("SELECT hash FROM files WHERE path = ?").get(source);
-  if (!isRecord(row)) {
-    return null;
-  }
-  const hash = coerceText(row.hash);
-  return hash === "" ? null : hash;
-}
-
 // Delta sync over one OpenCode db file. Change gate first (`PRAGMA
 // data_version` — one cheap call, false positives from unrelated-table
 // writes just fall through to per-session fingerprints that match), then
@@ -385,7 +378,7 @@ function syncOneOpencodeDb(
       const key = opencodeSourceKey(source.path, session.id);
       liveSessions.add(session.id);
       const fingerprint = sessionFingerprint(source, session.id);
-      if (storedFingerprint(db, key) === fingerprint) {
+      if (storedFileHash(db, key) === fingerprint) {
         continue;
       }
       // Forget tombstone: the fingerprint is recorded (so the session is
@@ -515,6 +508,7 @@ export const syncOpencodeIndex = Effect.fn("syncOpencodeIndex")(function* (
     let turnsIndexed = 0;
     const fileSystem = yield* FileSystem.FileSystem;
     const forgotten = yield* readForgottenIds(paths.forgetLog);
+    purgeForgottenTurns(db, forgotten);
     for (const dbPath of dbPaths) {
       const exists = yield* fileSystem.stat(dbPath).pipe(
         Effect.map(() => true),

@@ -399,7 +399,7 @@ test("long sessions pull bounded pages with range and continuation metadata (Q3/
       paths,
       sessions,
       "dsh:big",
-      { kind: "range", fromSeq: 201 },
+      { kind: "range", fromSeq: 201, toSeq: null },
       NOW,
       join(directory, "home"),
     ),
@@ -432,10 +432,85 @@ test("long sessions pull bounded pages with range and continuation metadata (Q3/
       paths,
       sessions,
       "dsh:big",
-      { kind: "range", fromSeq: 251 },
+      { kind: "range", fromSeq: 251, toSeq: null },
       NOW,
       join(directory, "home"),
     ),
   );
   expect(past.output).toBe("not-found");
+}, 60000);
+
+test("a duplicate-seq group never splits across page boundaries", async () => {
+  const lines = [header("dupseq", "/proj")];
+  for (let seq = 1; seq <= 250; seq += 1) {
+    lines.push(userMessage(seq, NOW - DAY + seq, `turn ${seq} quarry notes`));
+  }
+  // Two tool rows sharing the boundary seq: rows 200 and 201 both seq 200.
+  lines[200] = userMessage(200, NOW - DAY + 200, "boundary parent message");
+  lines.splice(201, 0, userMessage(200, NOW - DAY + 201, "boundary sibling tool turn"));
+  writeSession("s", "55555555-2222-3333-4444-555555555555", lines);
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncDshIndex(paths, sessions, NOW));
+  const first = await run(
+    recallSessionTurns(paths, sessions, "dsh:dupseq", null, NOW, join(directory, "home")),
+  );
+  expect(first.exitCode).toBe(0);
+  // The whole boundary group moves to the continuation: neither half shows
+  // here, and the next pointer is inclusive of the group.
+  expect(first.output).not.toContain("boundary parent message");
+  expect(first.output).not.toContain("boundary sibling tool turn");
+  expect(first.output).toContain("next fromSeq=200");
+  const rest = await run(
+    recallSessionTurns(
+      paths,
+      sessions,
+      "dsh:dupseq",
+      { kind: "range", fromSeq: 200, toSeq: null },
+      NOW,
+      join(directory, "home"),
+    ),
+  );
+  expect(rest.output).toContain("boundary parent message");
+  expect(rest.output).toContain("boundary sibling tool turn");
+  expect(rest.output).toContain("turn 250 quarry notes");
+}, 60000);
+
+test("an oversized single-seq group returns whole with no phantom continuation", async () => {
+  // 201 rows all sharing seq 1: the group is larger than one page.
+  const terminal = [header("giant", "/proj")];
+  for (let at = 1; at <= 201; at += 1) {
+    terminal.push(userMessage(1, NOW - DAY + at, `giant group row ${at}`));
+  }
+  writeSession("s", "77777777-2222-3333-4444-555555555555", terminal);
+  // Same oversized group, but with a later seq outside an explicit range.
+  const bounded = [header("giant-bounded", "/proj")];
+  for (let at = 1; at <= 201; at += 1) {
+    bounded.push(userMessage(1, NOW - DAY + at, `bounded group row ${at}`));
+  }
+  bounded.push(userMessage(2, NOW - DAY + 300, "later turn outside the range"));
+  writeSession("s", "88888888-2222-3333-4444-555555555555", bounded);
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncDshIndex(paths, sessions, NOW));
+  const whole = await run(
+    recallSessionTurns(paths, sessions, "dsh:giant", null, NOW, join(directory, "home")),
+  );
+  expect(whole.exitCode).toBe(0);
+  expect(whole.output).toContain("giant group row 1");
+  expect(whole.output).toContain("giant group row 201");
+  // No rows remain after the group: no continuation pointer.
+  expect(whole.output).not.toContain("next fromSeq");
+  const capped = await run(
+    recallSessionTurns(
+      paths,
+      sessions,
+      "dsh:giant-bounded",
+      { kind: "range", fromSeq: 1, toSeq: 1 },
+      NOW,
+      join(directory, "home"),
+    ),
+  );
+  expect(capped.output).toContain("bounded group row 201");
+  expect(capped.output).not.toContain("later turn outside the range");
+  // The group ends exactly at toSeq: no continuation outside the range.
+  expect(capped.output).not.toContain("next fromSeq");
 }, 60000);

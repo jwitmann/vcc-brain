@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
+
 import { RECALL_CROSS_EXCERPT_HEADER } from "@jwitmann/vcc-brain-core/recall-cross/ranking";
 import type { SessionRecord } from "@jwitmann/vcc-brain-core/recall-cross/types";
 import { Data, Effect, FileSystem, Option } from "effect";
-import { createHash } from "node:crypto";
 
 import { listFiles } from "../../filesystem.ts";
 import { isRecord } from "../../utils.ts";
@@ -14,6 +15,7 @@ import {
   fingerprintBytes,
   insertTurns,
   openDatabase,
+  purgeForgottenTurns,
   RECALL_RETENTION_MS,
   readForgottenIds,
   readStoredFileStat,
@@ -37,8 +39,6 @@ import {
 // 1-based ordinal over kept message entries and the pointer names the file
 // plus that ordinal.
 
-// Tool-call input is unbounded provider JSON; the index keeps the tool name
-// only (no arguments at all) so one giant tool call cannot bloat the index.
 // Sessions root inside the effective agent directory. `--agent-dir` /
 // PI_CODING_AGENT_DIR moves it; the helper inherits the variable from
 // the environment (the host sets it before extensions and child
@@ -99,6 +99,8 @@ export type PiIngestSummary = {
   readonly corruptLines: number;
 };
 
+// Tool-call input is unbounded provider JSON; the index keeps the tool name
+// only (no arguments at all) so one giant tool call cannot bloat the index.
 type CandidateTurn = {
   readonly seq: number;
   readonly time: number;
@@ -369,6 +371,7 @@ export const syncPiIndex = Effect.fn("syncPiIndex")(function* (
     let turnsIndexed = 0;
     const filesSkipped: PiFileSkip[] = [];
     const forgotten = yield* readForgottenIds(paths.forgetLog);
+    purgeForgottenTurns(db, forgotten);
     for (const entry of entries) {
       const source = piFileKey(entry.path);
       // Present on disk regardless of ingest outcome (R4): only paths

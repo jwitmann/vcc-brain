@@ -19,6 +19,7 @@ import {
   fingerprintBytes,
   insertTurns,
   openDatabase,
+  purgeForgottenTurns,
   RECALL_INDEX_SCHEMA,
   RECALL_RETENTION_MS,
   readForgottenIds,
@@ -147,6 +148,7 @@ export const syncDshIndex = Effect.fn("syncDshIndex")(function* (
     // in `store.ts`). The fingerprint is still recorded so the file is not
     // re-ingested on every sync.
     const forgotten = yield* readForgottenIds(paths.forgetLog);
+    purgeForgottenTurns(db, forgotten);
     for (const entry of entries) {
       seen.add(entry.path);
       const raw = yield* fileSystem.readFile(entry.path);

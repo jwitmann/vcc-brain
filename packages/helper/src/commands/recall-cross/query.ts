@@ -339,13 +339,12 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
 // their exact legacy output.
 export type RecallSelection =
   | { readonly kind: "single"; readonly seq: number }
-  | { readonly kind: "range"; readonly fromSeq: number; readonly toSeq?: number }
-  | { readonly kind: "full" };
+  | { readonly kind: "range"; readonly fromSeq: number; readonly toSeq: number | null };
 
 // Default page: the first 200 turns, oldest first.
 export const RECALL_DEFAULT_PAGE_SIZE = 200;
 
-// Full-text pull of one indexed session, newest-last. A single selection
+// Full-text pull of one indexed session, oldest-first (seq-major). A single selection
 // restores one turn; a range or an unspecified pull renders bounded pages
 // with range/total/continuation metadata. Unknown ids are a clean
 // `not-found`, never a stack trace.
@@ -411,11 +410,10 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
       return { exitCode: 0 as const, output: blocks.join("\n\n") };
     }
     const fromSeq = selection !== null && selection.kind === "range" ? selection.fromSeq : null;
-    const toSeq =
-      selection !== null && selection.kind === "range" ? (selection.toSeq ?? null) : null;
-    // Unspecified and full pulls carry no lower bound: harness seqs are
-    // not all 1-based (OpenCode starts at 0), and the legacy unbounded
-    // pull returned every row. Only explicit ranges filter.
+    const toSeq = selection !== null && selection.kind === "range" ? selection.toSeq : null;
+    // Unspecified pulls carry no lower bound: harness seqs are not all
+    // 1-based (OpenCode starts at 0), and the legacy unbounded pull
+    // returned every row. Only explicit ranges filter.
     const rangeParams: unknown[] = [sessionId];
     let rangeSql = `SELECT ${SELECT_COLUMNS} FROM turns WHERE session_id = ?`;
     if (fromSeq !== null) {
@@ -426,9 +424,11 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
       rangeSql += " AND CAST(seq AS INTEGER) <= ?";
       rangeParams.push(toSeq);
     }
-    // One extra row detects truncation without a second query; ordering
-    // is numeric so seq 10 follows seq 9, not seq 1.
-    rangeSql += ` ORDER BY timestamp ASC, CAST(seq AS INTEGER) ASC LIMIT ${RECALL_DEFAULT_PAGE_SIZE + 1}`;
+    // Seq-major ordering makes continuation sound: seqs are monotonic
+    // across pages, with timestamps only breaking ties inside one seq
+    // group (OpenCode gives a parent message and its tool turns the same
+    // seq). One extra row detects truncation without a count query.
+    rangeSql += ` ORDER BY CAST(seq AS INTEGER) ASC, timestamp ASC LIMIT ${RECALL_DEFAULT_PAGE_SIZE + 1}`;
     const rows = db.prepare(rangeSql).all(...rangeParams);
     const records = collectRecords(rows);
     if (records.length === 0) {
@@ -439,7 +439,41 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
       .get(sessionId);
     const total = isRecord(totalRow) ? coerceNumber(totalRow.n) : 0;
     const truncated = records.length > RECALL_DEFAULT_PAGE_SIZE;
-    const shown = truncated ? records.slice(0, RECALL_DEFAULT_PAGE_SIZE) : records;
+    let shown = truncated ? records.slice(0, RECALL_DEFAULT_PAGE_SIZE) : records;
+    let nextFromSeq: number | null = null;
+    if (truncated) {
+      // Continuation is the first unshown row's seq, inclusive. Never
+      // split a duplicate-seq group across pages: drop the boundary group
+      // from this page so the continuation re-reads it whole.
+      const boundary = (records[RECALL_DEFAULT_PAGE_SIZE] as SessionRecord).seq;
+      nextFromSeq = boundary;
+      const complete = shown.filter(record => record.seq < boundary);
+      if (complete.length > 0) {
+        shown = complete;
+      } else {
+        // Degenerate group larger than one page (a giant tool fanout):
+        // return the entire group in one page instead of looping or
+        // dropping rows. Group size is bounded by the message's fanout,
+        // not the session length.
+        const groupRows = db
+          .prepare(
+            `SELECT ${SELECT_COLUMNS} FROM turns WHERE session_id = ? AND CAST(seq AS INTEGER) = ? ORDER BY timestamp ASC`,
+          )
+          .all(sessionId, boundary);
+        shown = collectRecords(groupRows);
+        // Only advertise a continuation when a later row exists inside the
+        // requested range: a terminal group (or one ending at toSeq) must
+        // not send the caller to an empty page.
+        const laterParams: unknown[] = [sessionId, boundary];
+        let laterSql = "SELECT 1 AS x FROM turns WHERE session_id = ? AND CAST(seq AS INTEGER) > ?";
+        if (toSeq !== null) {
+          laterSql += " AND CAST(seq AS INTEGER) <= ?";
+          laterParams.push(toSeq);
+        }
+        laterSql += " LIMIT 1";
+        nextFromSeq = db.prepare(laterSql).get(...laterParams) === undefined ? null : boundary + 1;
+      }
+    }
     const seqs = shown.map(record => record.seq);
     const min = Math.min(...seqs);
     const max = Math.max(...seqs);
@@ -449,7 +483,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
     );
     const footer =
       Number.isFinite(min) && Number.isFinite(max)
-        ? `[${sessionId} range ${min}-${max} of ${total}${truncated ? `, next fromSeq=${max + 1}` : ""}]`
+        ? `[${sessionId} range ${min}-${max} of ${total}${nextFromSeq !== null ? `, next fromSeq=${nextFromSeq}` : ""}]`
         : `[${sessionId} range ? of ${total}]`;
     return { exitCode: 0 as const, output: `${blocks.join("\n\n")}\n\n${footer}` };
   } finally {

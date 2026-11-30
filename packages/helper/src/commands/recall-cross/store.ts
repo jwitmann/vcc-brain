@@ -3,12 +3,14 @@
 // turn insertion, the index-database opener, schema setup, the retention
 // backstop, and the forget tombstones — so the harness syncs cannot drift
 // apart. Imports only core types, `effect`, and helper `utils.ts` plus the
-// filesystem helper: never `index.ts`, `dsh.ts`, `opencode.ts`, or `pi.ts`,
-// keeping the dependency direction one-way.
+// filesystem helper plus `node:crypto` (content fingerprints): never
+// `index.ts`, `dsh.ts`, `opencode.ts`, or `pi.ts`, keeping the dependency
+// direction one-way.
+
+import { createHash } from "node:crypto";
 
 import type { SessionRecord } from "@jwitmann/vcc-brain-core/recall-cross/types";
 import { Effect, FileSystem } from "effect";
-import { createHash } from "node:crypto";
 
 import { ensurePrivateDirectory } from "../../filesystem.ts";
 import { isRecord } from "../../utils.ts";
@@ -161,6 +163,17 @@ export function ensureFileStatColumns(db: SqliteDatabase): void {
     } catch {
       // Already migrated; keep the original error out of the sync result.
     }
+  }
+}
+
+// Repair path for tombstoned sessions (R6): every sync purges rows whose
+// session id is in the forget log BEFORE the unchanged-file fast paths, so
+// a forget whose row deletion failed (or crashed) self-heals on the next
+// sync instead of leaking sensitive history forever through the hash skip.
+// No-op when nothing is forgotten.
+export function purgeForgottenTurns(db: SqliteDatabase, forgotten: ReadonlySet<string>): void {
+  for (const sessionId of forgotten) {
+    db.prepare("DELETE FROM turns WHERE session_id = ?").run(sessionId);
   }
 }
 

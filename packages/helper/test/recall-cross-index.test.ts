@@ -210,3 +210,50 @@ test("concurrent forgets both land tombstones without losing rows or lines (R6)"
     db.close();
   }
 }, 15_000);
+
+test("an unchanged sync purges tombstoned rows that survived a failed delete (R6)", async () => {
+  writeSession("proj", "66666666-2222-3333-4444-555555555555", [
+    header("sticky"),
+    userMessage(1, NOW - DAY, "sensitive history"),
+  ]);
+  const home = join(directory, "home");
+  const paths = recallIndexPaths(home);
+  await run(syncDshIndex(paths, sessions, NOW));
+  const deleted = await run(forgetSession(paths, "dsh:sticky", { now: NOW }));
+  expect(deleted.exitCode).toBe(0);
+  // Simulate the delete-failure aftermath: the tombstone exists but the
+  // rows survived, with the source fingerprint unchanged so the file takes
+  // the unchanged fast path on the next sync.
+  const sqlite = await import("node:sqlite");
+  const db = new sqlite.DatabaseSync(paths.sqlite);
+  const file = join(
+    sessions,
+    "proj",
+    "66666666-2222-3333-4444-555555555555",
+    "session.v4.jsonl.zstd",
+  );
+  db.prepare(
+    "INSERT INTO turns (harness, session_id, project, timestamp, seq, kind, text, pointer, how_to_pull, source_file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).run("dsh", "dsh:sticky", "proj", NOW - DAY, 1, "user", "sensitive history", "p", "pull", file);
+  // The source fingerprint survived too (the delete failed before the
+  // files-row cleanup), so the next sync takes the unchanged fast path.
+  const { createHash } = await import("node:crypto");
+  const { readFileSync } = await import("node:fs");
+  const hash = createHash("sha256").update(readFileSync(file)).digest("hex");
+  db.prepare("INSERT OR REPLACE INTO files (path, hash, indexed_at) VALUES (?, ?, ?)").run(
+    file,
+    hash,
+    NOW,
+  );
+  db.close();
+  expect(readFileSync(paths.forgetLog, "utf8")).toContain('"sessionId":"dsh:sticky"');
+  const second = await run(syncDshIndex(paths, sessions, NOW));
+  expect(second.filesRead).toBe(0);
+  const after = new sqlite.DatabaseSync(paths.sqlite);
+  try {
+    const rows = after.prepare("SELECT * FROM turns WHERE session_id = 'dsh:sticky'").all();
+    expect(rows).toEqual([]);
+  } finally {
+    after.close();
+  }
+}, 15_000);

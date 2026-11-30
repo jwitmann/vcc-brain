@@ -268,11 +268,11 @@ export function runCli(
           flag >= 0 ? (arguments_[flag + 1] as string | undefined) : undefined;
         if (
           (seqFlag >= 0
-            && (flagValue(seqFlag) === undefined || flagValue(seqFlag)!.startsWith("--")))
+            && (flagValue(seqFlag) === undefined || flagValue(seqFlag)?.startsWith("--")))
           || (fromFlag >= 0
-            && (flagValue(fromFlag) === undefined || flagValue(fromFlag)!.startsWith("--")))
+            && (flagValue(fromFlag) === undefined || flagValue(fromFlag)?.startsWith("--")))
           || (toFlag >= 0
-            && (flagValue(toFlag) === undefined || flagValue(toFlag)!.startsWith("--")))
+            && (flagValue(toFlag) === undefined || flagValue(toFlag)?.startsWith("--")))
         ) {
           return { exitCode: 2, output: usage };
         }
@@ -303,8 +303,7 @@ export function runCli(
         if (seq !== null) {
           selection = { kind: "single", seq };
         } else if (fromSeq !== null) {
-          selection =
-            toSeq === null ? { kind: "range", fromSeq } : { kind: "range", fromSeq, toSeq };
+          selection = { kind: "range", fromSeq, toSeq };
         }
         const rootFlag = arguments_.indexOf("--root");
         if (
