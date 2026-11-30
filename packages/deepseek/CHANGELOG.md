@@ -5,6 +5,12 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v0.8.1] - 2026-11-30
+
+### Other
+
+- Includes shared core updates (packages/core).
+
 ## [v0.8.0] - 2026-11-29
 
 ### Features

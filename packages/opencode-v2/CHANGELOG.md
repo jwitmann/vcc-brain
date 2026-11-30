@@ -5,6 +5,13 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v2.9.1] - 2026-11-30
+
+### Fixes
+
+- request threshold compaction in vcc mode ([`9497f6a`](https://github.com/jwitmann/vcc-brain/commit/9497f6a93e5d634f4143510c077ee978338186cc))
+- trim outputs only, never redact tool-call inputs ([`d5f61e0`](https://github.com/jwitmann/vcc-brain/commit/d5f61e076fd57dd0031b3cf25a9f73462c827b58))
+
 ## [v2.9.0] - 2026-11-29
 
 ### Features
