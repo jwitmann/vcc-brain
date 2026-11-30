@@ -1,6 +1,3 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-
 import {
   DEFAULT_MAX_RECALL_TOKENS,
   recallSession,
@@ -16,29 +13,27 @@ import {
   searchSession,
   type SearchResult,
 } from "@jwitmann/vcc-brain-core/context/search";
-import { isSafePathSegment } from "@jwitmann/vcc-brain-core/context/store";
-import { failure, isRecord, type Result, success } from "@jwitmann/vcc-brain-core/utils";
+import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
 import { stringifyPiInput, toPiCompilerNode } from "./compaction-compiler.ts";
 export { stringifyPiInput } from "./compaction-compiler.ts";
 
-// Per-session snapshot for Pi recall/search: the lossless counterpart of
-// whatever a compaction checkpoint elides. Same envelope shape as
-// packages/opencode-v2/src/compaction-snapshot.ts (`version`, `messages`,
-// `count`, `lastID?`, `writtenAt`) so the two adapters converge, but the
-// message cleaning is Pi-side: Pi `AgentMessage` roles (`user`,
-// `assistant`, `toolResult`, plus the post-cut `compactionSummary`) and
-// content parts (`text`, `thinking`, `toolCall`, image) do not match core's
-// `RequestMessage` part model.
+// Pi message cleaning and recall/search rendering for same-session
+// recall. The resolution space no longer comes from a rewritten snapshot
+// file (which renumbered history on every cut): `buildPiRecallSpace`
+// (checkpoint-map.ts) assembles cleaned messages from the session record
+// plus persisted checkpoint mappings, and the functions below resolve,
+// recall, and search that space. Message cleaning is Pi-side: Pi
+// `AgentMessage` roles (`user`, `assistant`, `toolResult`, plus the
+// post-cut `compactionSummary`) and content parts (`text`, `thinking`,
+// `toolCall`, image) do not match core's `RequestMessage` part model.
 //
-// Seq contract (OpenCode parity): snapshot seqs are assigned by the same
-// `toPiCompilerNode` rule as checkpoint compilation — dense 1-based,
-// skipped messages consume no seq — so recall `(seq N)` pointers address
-// the same events the checkpoint text names. The host replays the landed
-// checkpoint as a `compactionSummary` message; it is kept as the leading
-// checkpoint event (tag-paired, like the OpenCode port) instead of being
-// dropped, so pre-cut content stays recoverable after the cut.
-export const PI_SNAPSHOT_VERSION = 1;
+// Seq contract: space seqs are assigned by the same `toPiCompilerNode`
+// rule as checkpoint compilation — dense 1-based, skipped messages consume
+// no seq — so recall `(seq N)` selections address the same events the
+// checkpoint text names. A landed checkpoint replays as a
+// `compactionSummary` message kept as a checkpoint event (tag-paired),
+// so checkpoint-ordinal recall keeps working after the cut.
 
 export type PiCleanedPart = {
   readonly type: string;
@@ -54,19 +49,6 @@ export type PiCleanedMessage = {
   readonly id?: string;
   readonly role: string;
   readonly content: readonly (PiCleanedPart | null)[];
-};
-
-export type PiSnapshotEnvelope = {
-  readonly version: number;
-  readonly messages: PiCleanedMessage[];
-  readonly count: number;
-  readonly lastID?: string;
-  readonly writtenAt: string;
-};
-
-export type PiSnapshotError = {
-  readonly path: string;
-  readonly cause: unknown;
 };
 
 export type PiSnapshotEvent = {
@@ -159,131 +141,6 @@ export function cleanPiMessage(message: unknown): PiCleanedMessage | null {
   return null;
 }
 
-export function buildPiSnapshot(
-  messages: readonly unknown[],
-): Omit<PiSnapshotEnvelope, "writtenAt"> {
-  const list = Array.isArray(messages) ? messages : [];
-  const cleaned: PiCleanedMessage[] = [];
-  for (const message of list) {
-    const kept = cleanPiMessage(message);
-    if (kept !== null) cleaned.push(kept);
-  }
-  let lastID: string | undefined;
-  for (let index = cleaned.length - 1; index >= 0; index -= 1) {
-    const id = cleaned[index]?.id;
-    if (typeof id === "string" && id !== "") {
-      lastID = id;
-      break;
-    }
-  }
-  return {
-    version: PI_SNAPSHOT_VERSION,
-    messages: cleaned,
-    count: cleaned.length,
-    ...(lastID === undefined ? {} : { lastID }),
-  };
-}
-
-export function piSnapshotNeedsWrite(
-  previous:
-    | { readonly version?: number; readonly count?: number; readonly lastID?: string }
-    | null
-    | undefined,
-  next: { readonly version: number; readonly count: number; readonly lastID?: string },
-): boolean {
-  if (previous === null || previous === undefined) return true;
-  if ((previous.version ?? PI_SNAPSHOT_VERSION) !== next.version) return true;
-  if (next.count !== previous.count) return true;
-  return next.lastID !== previous.lastID;
-}
-
-export type PiSnapshotSeen = {
-  readonly version: number;
-  readonly count: number;
-  readonly lastID?: string;
-};
-
-function piSnapshotPath(root: string, sessionID: string): string {
-  return join(root, `${sessionID}.json`);
-}
-
-export async function writePiSnapshot(
-  root: string,
-  sessionID: string,
-  messages: readonly unknown[],
-  at: string,
-): Promise<Result<void, PiSnapshotError>> {
-  const path = piSnapshotPath(root, sessionID);
-  if (!isSafePathSegment(sessionID)) {
-    return failure({ path, cause: new Error("Unsafe path segment") });
-  }
-  const envelope: PiSnapshotEnvelope = { ...buildPiSnapshot(messages), writtenAt: at };
-  try {
-    await mkdir(root, { recursive: true });
-    const tmp = `${path}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(envelope)}\n`, "utf8");
-    await rename(tmp, path);
-  } catch (cause) {
-    return failure({ path, cause });
-  }
-  return success(undefined);
-}
-
-export async function readPiSnapshot(
-  root: string,
-  sessionID: string,
-): Promise<Result<PiSnapshotEnvelope | null, PiSnapshotError>> {
-  const path = piSnapshotPath(root, sessionID);
-  if (!isSafePathSegment(sessionID)) {
-    return failure({ path, cause: new Error("Unsafe path segment") });
-  }
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch (cause) {
-    if (isRecord(cause) && cause.code === "ENOENT") return success(null);
-    return failure({ path, cause });
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed) || !Array.isArray(parsed.messages)) return success(null);
-    return success(parsed as PiSnapshotEnvelope);
-  } catch (cause) {
-    return failure({ path, cause });
-  }
-}
-
-// Per-turn snapshot maintenance: growth-guarded, best-effort, never throws.
-export async function rememberPiSnapshot(
-  root: string,
-  sessionID: string,
-  messages: readonly unknown[],
-  at: string,
-  prev: PiSnapshotSeen | null | undefined,
-): Promise<{ readonly wrote: boolean; readonly seen: PiSnapshotSeen | null }> {
-  const kept = prev ?? null;
-  try {
-    const snap = buildPiSnapshot(messages);
-    if (!piSnapshotNeedsWrite(kept, snap)) {
-      return { wrote: false, seen: kept };
-    }
-    const written = await writePiSnapshot(root, sessionID, messages, at);
-    if (!written.ok) {
-      return { wrote: false, seen: kept };
-    }
-    return {
-      wrote: true,
-      seen: {
-        version: snap.version,
-        count: snap.count,
-        ...(snap.lastID === undefined ? {} : { lastID: snap.lastID }),
-      },
-    };
-  } catch {
-    return { wrote: false, seen: kept };
-  }
-}
-
 function piRecallBlock(part: PiCleanedPart): RecallBlock {
   switch (part.type) {
     case "text":
@@ -361,13 +218,52 @@ export function toPiSnapshotEvents(messages: readonly PiCleanedMessage[]): PiSna
   return events;
 }
 
+export type PiPlacedMessage = {
+  // Explicit seq: mapping seqs for summarized ranges (gaps stay gaps so
+  // unresolvable pointers report missing instead of shifting), continuing
+  // dense positions for the live tail and pure-walk spaces.
+  readonly seq: number;
+  readonly cleaned: PiCleanedMessage;
+  // Checkpoint-node marker for fallback-walk compaction texts, detected
+  // through the compiler's own tag rule (never set for mapping markers,
+  // which render stripped by the invariant in checkpoint-map.ts).
+  readonly checkpoint: boolean;
+};
+
+// Events with caller-assigned seqs for resolution spaces with honest gaps.
+// Dense spaces (pure branch walks) assign the same seqs `toPiSnapshotEvents`
+// would; mapped spaces keep their mapping seqs so later drops shift nothing.
+export function toPlacedPiSnapshotEvents(space: readonly PiPlacedMessage[]): PiSnapshotEvent[] {
+  const list = Array.isArray(space) ? space : [];
+  return list.map(item => {
+    const role = item.cleaned.role;
+    return {
+      seq: item.seq,
+      type:
+        role === "user" ? "user/message" : role === "tool" ? "tool/result" : "assistant/message",
+      data: {
+        message: item.cleaned,
+        ...(item.checkpoint ? { source: { kind: "compact-checkpoint" } } : {}),
+      },
+    };
+  });
+}
+
 export function makePiSnapshotSession(messages: readonly PiCleanedMessage[]): {
   readonly snapshotEvents: () => readonly PiSnapshotEvent[];
   readonly eventAt: (seq: number) => PiSnapshotEvent | undefined;
   readonly events: readonly PiSnapshotEvent[];
   readonly deriveEventMessage: (event: PiSnapshotEvent) => RecallMessage | null;
 } {
-  const events = toPiSnapshotEvents(messages);
+  return makePiSnapshotSessionFromEvents(toPiSnapshotEvents(messages));
+}
+
+export function makePiSnapshotSessionFromEvents(events: readonly PiSnapshotEvent[]): {
+  readonly snapshotEvents: () => readonly PiSnapshotEvent[];
+  readonly eventAt: (seq: number) => PiSnapshotEvent | undefined;
+  readonly events: readonly PiSnapshotEvent[];
+  readonly deriveEventMessage: (event: PiSnapshotEvent) => RecallMessage | null;
+} {
   const frozen = Object.freeze(events.slice());
   const bySeq = new Map(frozen.map(event => [event.seq, event]));
   return {
@@ -396,6 +292,18 @@ export function resolvePiRecallSelections(
   return resolveRecallReference(makePiSnapshotSession(messages), type, id);
 }
 
+export function resolvePiPlacedSelections(
+  space: readonly PiPlacedMessage[],
+  type: string,
+  id: string,
+): { readonly selections: readonly SeqSelection[]; readonly errors: readonly string[] } {
+  return resolveRecallReference(
+    makePiSnapshotSessionFromEvents(toPlacedPiSnapshotEvents(space)),
+    type,
+    id,
+  );
+}
+
 export function recallFromPiSnapshot(
   messages: readonly PiCleanedMessage[],
   selections: readonly SeqSelection[],
@@ -408,8 +316,42 @@ export function recallFromPiSnapshot(
   return recallSession(makePiSnapshotSession(messages), selections, { maxRecallTokens: budget });
 }
 
+export function recallFromPlacedPiSnapshot(
+  space: readonly PiPlacedMessage[],
+  selections: readonly SeqSelection[],
+  maxRecallTokens: number = DEFAULT_MAX_RECALL_TOKENS,
+): RecallResult {
+  const budget =
+    typeof maxRecallTokens === "number" && Number.isFinite(maxRecallTokens) && maxRecallTokens > 0
+      ? maxRecallTokens
+      : DEFAULT_MAX_RECALL_TOKENS;
+  return recallSession(
+    makePiSnapshotSessionFromEvents(toPlacedPiSnapshotEvents(space)),
+    selections,
+    {
+      maxRecallTokens: budget,
+    },
+  );
+}
+
 export function searchPiSnapshot(
   messages: readonly PiCleanedMessage[],
+  patternSource: string,
+  config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } = {},
+): SearchResult {
+  return searchPiSnapshotEvents(toPiSnapshotEvents(messages), patternSource, config);
+}
+
+export function searchPlacedPiSnapshot(
+  space: readonly PiPlacedMessage[],
+  patternSource: string,
+  config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } = {},
+): SearchResult {
+  return searchPiSnapshotEvents(toPlacedPiSnapshotEvents(space), patternSource, config);
+}
+
+function searchPiSnapshotEvents(
+  events: readonly PiSnapshotEvent[],
   patternSource: string,
   config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } = {},
 ): SearchResult {
@@ -426,7 +368,7 @@ export function searchPiSnapshot(
     && input.maxRecallTokens > 0
       ? input.maxRecallTokens
       : DEFAULT_MAX_RECALL_TOKENS;
-  const inner = makePiSnapshotSession(messages);
+  const inner = makePiSnapshotSessionFromEvents(events);
   const live = inner.snapshotEvents();
   const padded: readonly PiSnapshotEvent[] = [
     { seq: 0, type: "session.created", data: {} },
@@ -476,20 +418,6 @@ export function formatPiRecallReply(type: string, id: string, recalled: RecallRe
 
 export function formatPiSearchReply(pattern: string, found: SearchResult): string {
   return `**vcc-brain-search ${pattern}** (${found.totalMatches} matching event(s))\n\n${found.text}`;
-}
-
-export function classifyPiSnapshotStore(
-  read: Result<PiSnapshotEnvelope | null, PiSnapshotError>,
-):
-  | { readonly status: "failed" }
-  | { readonly status: "empty" }
-  | { readonly status: "ready"; readonly messages: readonly PiCleanedMessage[] } {
-  if (!read.ok) return { status: "failed" };
-  const messages = read.value?.messages;
-  if (read.value === null || !Array.isArray(messages) || messages.length === 0) {
-    return { status: "empty" };
-  }
-  return { status: "ready", messages };
 }
 
 export { InvalidSearchPatternError };

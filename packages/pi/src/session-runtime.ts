@@ -6,11 +6,9 @@ import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import type { TriggerState } from "@jwitmann/vcc-brain-core/context/triggers";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import type { PiSnapshotSeen } from "./recall-snapshot.ts";
-
 // Single generation-aware owner for all per-session Pi adapter state.
-// Every feature handler (trim, triggers, compaction shaping, refresh,
-// reminders, snapshot maintenance) reads and writes through one runtime
+// Every feature handler (trim, triggers, compaction shaping, refresh, and
+// reminders) reads and writes through one runtime
 // instance created per extension factory, instead of through independent
 // module-local maps that can disagree about lifecycle.
 //
@@ -30,17 +28,15 @@ import type { PiSnapshotSeen } from "./recall-snapshot.ts";
 // - `refusals` records which sessions already received their one
 //   `brain-unavailable` refusal receipt, so a Brain-less session stays
 //   quiet after a single auditable line instead of receipt-spamming.
-// - `writeQueue` serializes omission-store and snapshot writes per
-//   session: concurrent `context` events share one `<session>.json.tmp`
-//   path and one content-ID allocator, so unserialized writers can clobber
-//   each other's temp files or allocate the same ID twice.
+// - `writeQueue` serializes omission-store writes per session: concurrent
+//   `context` events share one content-ID allocator, so unserialized writers
+//   can allocate the same ID twice.
 export type PiSessionRuntime = {
   epoch: number;
   readonly brainAvailable: Map<string, boolean>;
   readonly refusals: Set<string>;
   readonly triggerState: Map<string, TriggerState>;
   readonly refreshState: Map<string, PiRefreshSessionState>;
-  readonly snapshotSeen: Map<string, PiSnapshotSeen>;
   readonly verbatimSummaries: Map<string, string>;
   readonly writeQueue: Map<string, Promise<void>>;
 };
@@ -58,7 +54,6 @@ export function createPiSessionRuntime(): PiSessionRuntime {
     refusals: new Set<string>(),
     triggerState: new Map<string, TriggerState>(),
     refreshState: new Map<string, PiRefreshSessionState>(),
-    snapshotSeen: new Map<string, PiSnapshotSeen>(),
     verbatimSummaries: new Map<string, string>(),
     writeQueue: new Map<string, Promise<void>>(),
   };
@@ -79,7 +74,6 @@ export function resetPiSessionRuntime(
     runtime.refusals.clear();
     runtime.triggerState.clear();
     runtime.refreshState.clear();
-    runtime.snapshotSeen.clear();
     runtime.verbatimSummaries.clear();
     runtime.writeQueue.clear();
     return;
@@ -88,7 +82,6 @@ export function resetPiSessionRuntime(
   runtime.refusals.delete(sessionID);
   runtime.triggerState.delete(sessionID);
   runtime.refreshState.delete(sessionID);
-  runtime.snapshotSeen.delete(sessionID);
   runtime.verbatimSummaries.delete(sessionID);
   runtime.writeQueue.delete(sessionID);
 }

@@ -8,6 +8,7 @@ import { estimateEntryTokens } from "@jwitmann/vcc-brain-core/context/compiler";
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
+import { rememberPiCheckpointMapping } from "./checkpoint-map.ts";
 import { compilePiCompaction, resolvePiCompilerConfig } from "./compaction-compiler.ts";
 import type { PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
@@ -17,6 +18,7 @@ import {
   isPiBrainAvailable,
   piSessionDir,
   piSessionID,
+  runPiSessionSerialized,
   type PiSessionRuntime,
 } from "./session-runtime.ts";
 
@@ -152,12 +154,35 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
       await ensurePiBrainRefusal(runtime, piStateRoots(sessionDir).receiptRoot, sessionID);
       return;
     }
-    const override = buildPiCompactionOverride(
-      (event as { readonly preparation?: PiCompactionPreparation }).preparation ?? {},
-    );
+    const preparation =
+      (event as { readonly preparation?: PiCompactionPreparation }).preparation ?? {};
+    const override = buildPiCompactionOverride(preparation);
     if (override === undefined) {
       return;
     }
+    // Persist the seq→source mapping alongside the verbatim checkpoint so
+    // post-cut recall resolves `(seq N)` to the exact original entries.
+    // Best-effort: a missing mapping degrades recall to the branch walk,
+    // never blocks the override. Serialized per session like any other
+    // store write: concurrent compactions must never read-modify-write the
+    // map file and assign the same ordinal twice.
+    await runPiSessionSerialized(runtime, sessionID, () =>
+      rememberPiCheckpointMapping(
+        sessionDir,
+        sessionID,
+        context.sessionManager,
+        {
+          firstKeptEntryId: preparation.firstKeptEntryId,
+          messagesToSummarize: preparation.messagesToSummarize,
+          // Mirror the override's compiled order exactly: the gated prefix
+          // rides with the summarized range (B1).
+          turnPrefixMessages:
+            preparation.isSplitTurn === true ? preparation.turnPrefixMessages : [],
+          previousSummary: preparation.previousSummary,
+        },
+        override.summary,
+      ),
+    );
     runtime.verbatimSummaries.set(sessionID, override.summary);
     return { compaction: override };
   });

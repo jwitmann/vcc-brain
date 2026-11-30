@@ -252,16 +252,47 @@ function isTaggedCheckpointBlocks(blocks: readonly CompileContentBlock[]): boole
   return text.includes(CHECKPOINT_OPEN_TAG) && text.includes(CHECKPOINT_CLOSE_TAG);
 }
 
+// A message with its provenance for seq-stable recall mapping. The seq
+// rule lives here once: checkpoint compilation and checkpoint-pointer
+// mapping both walk through toPiSourcedNodes, so checkpoint `(seq N)`
+// pointers and recall `(seq N)` selections name the same message.
+export type PiSourcedMessage = {
+  readonly entryId: string | null;
+  readonly messageIndex: number;
+  readonly message: unknown;
+};
+
+export type PiSourcedNode = {
+  readonly seq: number;
+  readonly node: CompileNode;
+  readonly entryId: string | null;
+  readonly messageIndex: number;
+};
+
+export function toPiSourcedNodes(sourced: readonly PiSourcedMessage[]): PiSourcedNode[] {
+  const list = Array.isArray(sourced) ? sourced : [];
+  const nodes: PiSourcedNode[] = [];
+  for (const item of list) {
+    const node = toPiCompilerNode(item.message, nodes.length + 1);
+    if (node !== null) {
+      nodes.push({
+        seq: node.seq,
+        node,
+        entryId: item.entryId,
+        messageIndex: item.messageIndex,
+      });
+    }
+  }
+  return nodes;
+}
+
 // Project the summarized messages into compiler nodes, assigning durable
 // seqs (first summarized message = seq 1). Skipped messages consume no seq.
 export function toPiCompactionNodes(messages: readonly unknown[]): CompileNode[] {
   const list = Array.isArray(messages) ? messages : [];
-  const nodes: CompileNode[] = [];
-  for (const message of list) {
-    const node = toPiCompilerNode(message, nodes.length + 1);
-    if (node !== null) nodes.push(node);
-  }
-  return nodes;
+  return toPiSourcedNodes(
+    list.map((message, messageIndex) => ({ entryId: null, messageIndex, message })),
+  ).map(item => item.node);
 }
 
 export type CompiledPiCompaction = {

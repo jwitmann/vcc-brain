@@ -13,17 +13,23 @@ import {
   storeOmissions,
 } from "@jwitmann/vcc-brain-core/context/store";
 
+import {
+  branchCheckpointSummaries,
+  buildPiRecallSpace,
+  hasUnmappedVccCheckpoint,
+  readPiCheckpointStore,
+  type PiCheckpointStore,
+  type PiPlacedMessage,
+  type PiRecallSessionManager,
+} from "./checkpoint-map.ts";
 import { parsePiContextManagementBlock, type PiContextManagementConfig } from "./context-config.ts";
 import {
-  classifyPiSnapshotStore,
   formatPiRecallReply,
   formatPiSearchReply,
   InvalidSearchPatternError,
-  readPiSnapshot,
-  recallFromPiSnapshot,
-  rememberPiSnapshot,
-  resolvePiRecallSelections,
-  searchPiSnapshot,
+  recallFromPlacedPiSnapshot,
+  resolvePiPlacedSelections,
+  searchPlacedPiSnapshot,
 } from "./recall-snapshot.ts";
 import { buildPiTrimNotices, planPiTrim, type PiTrimMessage } from "./context-trim.ts";
 import {
@@ -99,14 +105,76 @@ export async function loadPiContextConfig(
 export function piStateRoots(sessionDir: string): {
   readonly omittedRoot: string;
   readonly receiptRoot: string;
-  readonly snapshotRoot: string;
 } {
   const base = join(sessionDir, "vcc-brain");
   return {
     omittedRoot: join(base, "omitted"),
     receiptRoot: join(base, "receipts"),
-    snapshotRoot: join(base, "context-snapshot"),
   };
+}
+
+export type PiToolSessionManager = PiRecallSessionManager & {
+  getSessionId(): string;
+  getSessionDir(): string;
+};
+
+export type PiToolRecallSpace = {
+  readonly sessionID: string;
+  readonly sessionDir: string;
+  readonly branch: readonly unknown[];
+  readonly store: PiCheckpointStore | null;
+  readonly space: readonly PiPlacedMessage[];
+};
+
+// Resolution space for the same-session recall/search tools: exact original
+// content via the session record plus persisted checkpoint mappings, in
+// checkpoint-seq order. Null when there is no live session to read from;
+// an empty space means the session has no recallable history yet. The
+// branch and store ride along so checkpoint ordinals resolve straight off
+// the session record and the unmapped-cut guard can inspect both.
+async function recallSpaceForTool(ctx: {
+  readonly sessionManager: PiToolSessionManager;
+}): Promise<PiToolRecallSpace | null> {
+  let sessionID: string;
+  let sessionDir: string;
+  try {
+    sessionID = ctx.sessionManager.getSessionId();
+    sessionDir = ctx.sessionManager.getSessionDir();
+  } catch {
+    return null;
+  }
+  let branch: unknown[];
+  try {
+    branch = ctx.sessionManager.getBranch();
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(branch)) {
+    return null;
+  }
+  const store = await readPiCheckpointStore(sessionDir, sessionID);
+  const space = buildPiRecallSpace(
+    {
+      getBranch: () => branch,
+      getEntry: (id: string) => ctx.sessionManager.getEntry(id),
+    },
+    store,
+  );
+  return { sessionID, sessionDir, branch, store, space };
+}
+
+function parseCheckpointOrdinal(id: string): number | null {
+  const token = id
+    .trim()
+    .replace(/^\((.*)\)$/u, "$1")
+    .trim();
+  const ordinal = token.replace(/^checkpoint\s+/iu, "");
+  const match = /^(\d+)$/u.exec(ordinal);
+  if (match === null) {
+    return null;
+  }
+  const index = Number(match[1]);
+  return Number.isSafeInteger(index) && index >= 1 ? index : null;
 }
 
 // Applies one trim pass over mutable Pi messages. Returns how many payloads
@@ -204,10 +272,10 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
     name: "vcc-brain-recall",
     label: "VCC Brain Recall",
     description:
-      "Restore the exact original content of this session's history from the per-session snapshot. "
+      "Restore the exact original content of this session's history. "
       + 'Takes a reference type and id: type "seq" with a seq selection like "3-7"; '
       + 'type "result" with a tool-result seq like "3"; type "checkpoint" with an '
-      + 'ordinal like "1" (1 = oldest). Only works after the first snapshot write in this session.',
+      + 'ordinal like "1" (1 = oldest). Checkpoint `(seq N)` pointers stay stable across compactions.',
     parameters: Type.Object({ type: Type.String(), id: Type.String() }),
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const input = params as { readonly type?: unknown; readonly id?: unknown };
@@ -225,36 +293,37 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
       if (typeof input.id !== "string" || input.id.trim() === "") {
         return { content: [{ type: "text", text: "Missing required input: id." }], details: null };
       }
-      let snapshotRoot: string;
-      let sessionID: string;
-      try {
-        sessionID = ctx.sessionManager.getSessionId();
-        snapshotRoot = piStateRoots(ctx.sessionManager.getSessionDir()).snapshotRoot;
-      } catch {
+      const resolvedSpace = await recallSpaceForTool(
+        ctx as Parameters<typeof recallSpaceForTool>[0],
+      );
+      if (resolvedSpace === null) {
         return {
           content: [{ type: "text", text: "Could not determine the current Pi session." }],
           details: null,
         };
       }
-      const classified = classifyPiSnapshotStore(await readPiSnapshot(snapshotRoot, sessionID));
-      if (classified.status === "failed") {
-        return {
-          content: [{ type: "text", text: "Could not read snapshot for this session." }],
-          details: null,
-        };
+      if (input.type === "checkpoint") {
+        return recallCheckpointText(resolvedSpace, input.id);
       }
-      if (classified.status === "empty") {
+      if (hasUnmappedVccCheckpoint(resolvedSpace.branch, resolvedSpace.store)) {
         return {
           content: [
             {
               type: "text",
-              text: "No snapshot yet for this session. Recall is available after the first context event.",
+              text: "Cannot resolve seq pointers for this session: a checkpoint was persisted without its seq mapping (missing checkpoint-maps entry). Trigger a fresh compaction to install a mapping, then recall again. Checkpoint texts remain available through type checkpoint.",
             },
           ],
           details: null,
         };
       }
-      const resolved = resolvePiRecallSelections(classified.messages, input.type, input.id);
+      const space = resolvedSpace.space;
+      if (space.length === 0) {
+        return {
+          content: [{ type: "text", text: "No recallable history yet for this session." }],
+          details: null,
+        };
+      }
+      const resolved = resolvePiPlacedSelections(space, input.type, input.id);
       if (resolved.errors.length > 0 || resolved.selections.length === 0) {
         return {
           content: [
@@ -266,7 +335,7 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
           details: null,
         };
       }
-      const recalled = recallFromPiSnapshot(classified.messages, resolved.selections);
+      const recalled = recallFromPlacedPiSnapshot(space, resolved.selections);
       return {
         content: [{ type: "text", text: formatPiRecallReply(input.type, input.id, recalled) }],
         details: null,
@@ -280,7 +349,7 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
     description:
       "Search this session's history by keyword or regex. "
       + "Returns matching events with (seq N) pointers; use vcc-brain-recall to "
-      + "restore any hit's full original content. Only works after the first snapshot write in this session.",
+      + "restore any hit's full original content. Works across compactions.",
     parameters: Type.Object({ pattern: Type.String() }),
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const input = params as { readonly pattern?: unknown };
@@ -290,37 +359,35 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
           details: null,
         };
       }
-      let snapshotRoot: string;
-      let sessionID: string;
-      try {
-        sessionID = ctx.sessionManager.getSessionId();
-        snapshotRoot = piStateRoots(ctx.sessionManager.getSessionDir()).snapshotRoot;
-      } catch {
+      const resolvedSpace = await recallSpaceForTool(
+        ctx as Parameters<typeof recallSpaceForTool>[0],
+      );
+      if (resolvedSpace === null) {
         return {
           content: [{ type: "text", text: "Could not determine the current Pi session." }],
           details: null,
         };
       }
-      const classified = classifyPiSnapshotStore(await readPiSnapshot(snapshotRoot, sessionID));
-      if (classified.status === "failed") {
-        return {
-          content: [{ type: "text", text: "Could not read snapshot for this session." }],
-          details: null,
-        };
-      }
-      if (classified.status === "empty") {
+      if (hasUnmappedVccCheckpoint(resolvedSpace.branch, resolvedSpace.store)) {
         return {
           content: [
             {
               type: "text",
-              text: "No snapshot yet for this session. Search is available after the first context event.",
+              text: "Cannot search this session: a checkpoint was persisted without its seq mapping (missing checkpoint-maps entry), so hit pointers would not resolve. Trigger a fresh compaction to install a mapping, then search again.",
             },
           ],
           details: null,
         };
       }
+      const space = resolvedSpace.space;
+      if (space.length === 0) {
+        return {
+          content: [{ type: "text", text: "No searchable history yet for this session." }],
+          details: null,
+        };
+      }
       try {
-        const found = searchPiSnapshot(classified.messages, input.pattern);
+        const found = searchPlacedPiSnapshot(space, input.pattern);
         return {
           content: [{ type: "text", text: formatPiSearchReply(input.pattern, found) }],
           details: null,
@@ -336,6 +403,48 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
       }
     },
   });
+}
+
+// Checkpoint-ordinal recall resolves straight off the branch: every landed
+// summary stays addressable by ordinal (1 = oldest) whether or not a
+// mapping owns its cut. Seq pointers inside older checkpoints name dead
+// ranges; only the latest checkpoint's seqs resolve through the space.
+function recallCheckpointText(
+  resolvedSpace: PiToolRecallSpace,
+  id: string,
+): {
+  readonly content: { readonly type: "text"; readonly text: string }[];
+  readonly details: null;
+} {
+  const ordinal = parseCheckpointOrdinal(id);
+  const summaries = branchCheckpointSummaries(resolvedSpace.branch);
+  if (ordinal === null) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Invalid checkpoint reference "${id}" (expected an ordinal like "1" or "checkpoint 1").`,
+        },
+      ],
+      details: null,
+    };
+  }
+  const summary = summaries[ordinal - 1];
+  if (summary === undefined) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `checkpoint ${ordinal} not found (this session has ${summaries.length} checkpoint(s))`,
+        },
+      ],
+      details: null,
+    };
+  }
+  return {
+    content: [{ type: "text", text: `**vcc-brain-recall checkpoint ${id}**\n\n${summary}` }],
+    details: null,
+  };
 }
 
 // Runs one trim pass over the outgoing context messages when context
@@ -366,28 +475,16 @@ export async function maybeTrimPiContext(
   if (sessionDir === null) {
     return;
   }
-  const { omittedRoot, receiptRoot, snapshotRoot } = piStateRoots(sessionDir);
+  const { omittedRoot, receiptRoot } = piStateRoots(sessionDir);
   if (!isPiBrainAvailable(runtime, sessionID)) {
     await ensurePiBrainRefusal(runtime, receiptRoot, sessionID);
     return;
   }
-  // Snapshot and trim writes serialize per session: concurrent `context`
-  // events share one snapshot temp path and one omission ID allocator, so
-  // unserialized writers can clobber each other's files or allocate the
-  // same content ID twice.
+  // Trim writes serialize per session: concurrent `context` events share
+  // one omission ID allocator, so unserialized writers can allocate the
+  // same content ID twice. Recall needs no snapshot anymore: it resolves
+  // through the session record plus persisted checkpoint mappings.
   await runPiSessionSerialized(runtime, sessionID, async () => {
-    // Snapshot first, on the untrimmed messages: recall restores full
-    // original content, so the snapshot must predate omission notices.
-    // Growth-guarded and best-effort; a failed write leaves the previous
-    // snapshot in place and the next turn retries.
-    const remembered = await rememberPiSnapshot(
-      snapshotRoot,
-      sessionID,
-      messages as readonly unknown[],
-      new Date().toISOString(),
-      runtime.snapshotSeen.get(sessionID) ?? null,
-    );
-    if (remembered.seen !== null) runtime.snapshotSeen.set(sessionID, remembered.seen);
     const { omissionCount, removedTokens } = await trimPiMessages(
       messages,
       config.keepRecentTurns,

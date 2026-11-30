@@ -337,6 +337,68 @@ describe("verbatim override receipts", () => {
     expect(receipt).toContain('"engine":"unknown"');
   });
 
+  test("firing override persists the seq-to-entry mapping", async () => {
+    await enable();
+    withBrain();
+    const userMsg = { role: "user", content: "do the thing", timestamp: 1 };
+    const toolMsg = {
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "read",
+      content: [{ type: "text", text: "done" }],
+      isError: false,
+      timestamp: 2,
+    };
+    const keptMsg = { role: "user", content: "kept tail", timestamp: 3 };
+    const projection = {
+      entries: [
+        { sourceEntry: { id: "e1", type: "message" }, messages: [userMsg] },
+        { sourceEntry: { id: "e2", type: "message" }, messages: [toolMsg] },
+        { sourceEntry: { id: "entry-9", type: "message" }, messages: [keptMsg] },
+      ],
+    };
+    const handlers = extension();
+    const before = handlers.get("session_before_compact") as (
+      event: unknown,
+      context: unknown,
+    ) => Promise<unknown>;
+    const projecting = {
+      ...shapeContext(),
+      sessionManager: {
+        ...shapeContext().sessionManager,
+        buildSessionProjection: () => projection,
+      },
+    };
+    const result = (await before(
+      {
+        type: "session_before_compact",
+        preparation: {
+          firstKeptEntryId: "entry-9",
+          tokensBefore: 10_000,
+          messagesToSummarize: [userMsg, toolMsg],
+          turnPrefixMessages: [],
+          isSplitTurn: false,
+          previousSummary: undefined,
+        },
+        branchEntries: [],
+        reason: "threshold",
+        willRetry: false,
+        signal: new AbortController().signal,
+      },
+      projecting,
+    )) as { readonly compaction?: { readonly summary: string } };
+    expect(result?.compaction?.summary).toContain("[vcc-compaction");
+    const { readFile } = await import("node:fs/promises");
+    const stored = JSON.parse(
+      await readFile(join(dir, "vcc-brain", "checkpoint-maps", "verbatim-session.json"), "utf8"),
+    );
+    expect(stored.mappings).toHaveLength(1);
+    expect(stored.mappings[0].entries).toEqual([
+      { seq: 1, entryId: "e1", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
+      { seq: 2, entryId: "e2", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
+    ]);
+  });
+
   test("failed compaction drops the pending override", async () => {
     await enable();
     withBrain();

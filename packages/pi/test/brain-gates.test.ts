@@ -103,17 +103,36 @@ describe("context-management Brain gates", () => {
   test("concurrent gated passes serialize without corrupting the store", async () => {
     await enable();
     setPiBrainAvailable(runtime, "gate-session", true);
-    const first = bigToolResult();
-    const second = bigToolResult();
+    // Five tool results defeat the default keep window, so both passes trim.
+    const first = [
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+    ].flat();
+    const second = [
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+    ].flat();
     await Promise.all([
       maybeTrimPiContext(first as never, gateContext() as never, runtime),
       maybeTrimPiContext(second as never, gateContext() as never, runtime),
     ]);
-    // Both passes resolve; the shared snapshot and omission index stay whole.
-    const snapshot = await readFile(
-      join(sessionDir, "vcc-brain", "context-snapshot", "gate-session.json"),
-      "utf8",
-    );
-    expect(JSON.parse(snapshot).count).toBeGreaterThan(0);
+    // Both passes resolve and both insert omission notices; the shared
+    // omission index stays readable through the recovery tool path.
+    expect(JSON.stringify(first)).toContain("omitted-");
+    expect(JSON.stringify(second)).toContain("omitted-");
+    const { readOmission } = await import("@jwitmann/vcc-brain-core/context/store");
+    const omittedRoot = join(sessionDir, "vcc-brain", "omitted");
+    const ids = [...JSON.stringify(first).matchAll(/omitted-\d+/g)].map(match => match[0]);
+    expect(ids.length).toBeGreaterThan(0);
+    for (const id of [...new Set(ids)].slice(0, 2)) {
+      const payload = await readOmission(omittedRoot, "gate-session", id);
+      expect(payload.ok && payload.value).toContain("output ");
+    }
   });
 });
