@@ -10,7 +10,7 @@ import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
 import { rememberPiCheckpointMapping } from "./checkpoint-map.ts";
 import { compilePiCompaction, resolvePiCompilerConfig } from "./compaction-compiler.ts";
-import { type PiContextManagementConfig } from "./context-config.ts";
+import type { PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piAgentDir, piStateRoots } from "./context-handler.ts";
 import { markPiRefreshPending } from "./refresh.ts";
 import {

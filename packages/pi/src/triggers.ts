@@ -9,7 +9,7 @@ import {
 import { DEFAULT_BRAIN_PATHS } from "@jwitmann/vcc-brain-core/memory/roots";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { type PiContextManagementConfig } from "./context-config.ts";
+import type { PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
 import {
   ensurePiBrainRefusal,

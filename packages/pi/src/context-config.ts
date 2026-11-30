@@ -1,8 +1,7 @@
+// `mode` is accepted for backward compatibility but behaviorally ignored
+// (harmless): pi-tuck detection alone governs override ownership, so "vcc"
+// changes nothing. Unknown values still fail loud.
 export type PiContextManagementMode = "full" | "vcc";
-
-// Accepted for backward compatibility but behaviorally ignored (harmless):
-// pi-tuck detection alone governs override ownership, so "vcc" changes
-// nothing. Unknown values still fail loud.
 
 export type PiContextManagementConfig = {
   readonly enabled: boolean;
