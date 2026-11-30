@@ -376,3 +376,22 @@ test("failed ingestion preserves previously indexed rows", async () => {
   const pulled = await run(recallSessionTurns(paths, sessionsRoot, "pi:fragile", null, 2000, home));
   expect(pulled.output).toContain("durable knowledge");
 }, 60000);
+
+test("defaultPiSessionsRoot honors PI_CODING_AGENT_DIR", async () => {
+  const { defaultPiSessionsRoot } = await import("../src/commands/recall-cross/pi.ts");
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  try {
+    delete process.env.PI_CODING_AGENT_DIR;
+    expect(defaultPiSessionsRoot("/home/u")).toBe("/home/u/.pi/agent/sessions");
+    process.env.PI_CODING_AGENT_DIR = "/custom/agent";
+    expect(defaultPiSessionsRoot("/home/u")).toBe("/custom/agent/sessions");
+    process.env.PI_CODING_AGENT_DIR = "~/roaming";
+    expect(defaultPiSessionsRoot("/home/u")).toBe("/home/u/roaming/sessions");
+  } finally {
+    if (previous === undefined) {
+      delete process.env.PI_CODING_AGENT_DIR;
+    } else {
+      process.env.PI_CODING_AGENT_DIR = previous;
+    }
+  }
+});

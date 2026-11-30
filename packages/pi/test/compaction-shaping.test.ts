@@ -17,6 +17,11 @@ import {
   type PiSessionRuntime,
 } from "../src/session-runtime.ts";
 
+// Override inputs must beat the framing overhead (header + recall guide):
+// the tool result carries a realistic bulky log that excerpts down, which
+// is exactly when verbatim compilation shrinks.
+const bulkyLog = `${" INFO build src/module/file.ts:123 ok\n".repeat(120)}`;
+
 describe("piCompactionCause", () => {
   test("maps Pi reasons onto receipt causes", () => {
     expect(piCompactionCause("manual")).toBe("manual");
@@ -132,12 +137,12 @@ describe("buildPiCompactionOverride", () => {
       firstKeptEntryId: "entry-9",
       tokensBefore: 10_000,
       messagesToSummarize: [
-        { role: "user", content: "do the thing", timestamp: 1 },
+        { role: "user", content: "summarize the build output", timestamp: 1 },
         {
           role: "toolResult",
           toolCallId: "call-1",
           toolName: "read",
-          content: [{ type: "text", text: "done" }],
+          content: [{ type: "text", text: bulkyLog }],
           isError: false,
           timestamp: 2,
         },
@@ -166,8 +171,26 @@ describe("buildPiCompactionOverride", () => {
     expect(override.summary).toContain("3 messages");
   });
 
-  test("abstains when the checkpoint is not smaller than the request", () => {
-    expect(buildPiCompactionOverride({ ...preparation(), tokensBefore: 1 })).toBeUndefined();
+  test("abstains on a tiny range even when the kept tail is large (H6)", () => {
+    // tokensBefore counts the whole context including the kept tail; the
+    // shrink budget is the discarded range only, so a large tail cannot
+    // smuggle a growing checkpoint through.
+    const tiny = {
+      ...preparation(),
+      tokensBefore: 10_000,
+      messagesToSummarize: [
+        { role: "user", content: "do the thing", timestamp: 1 },
+        {
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName: "read",
+          content: [{ type: "text", text: "done" }],
+          isError: false,
+          timestamp: 2,
+        },
+      ],
+    };
+    expect(buildPiCompactionOverride(tiny)).toBeUndefined();
   });
 
   test("rejects negative and non-finite token counts", () => {
@@ -249,12 +272,12 @@ describe("verbatim override receipts", () => {
         firstKeptEntryId: "entry-9",
         tokensBefore: 10_000,
         messagesToSummarize: [
-          { role: "user", content: "do the thing", timestamp: 1 },
+          { role: "user", content: "summarize the build output", timestamp: 1 },
           {
             role: "toolResult",
             toolCallId: "call-1",
             toolName: "read",
-            content: [{ type: "text", text: "done" }],
+            content: [{ type: "text", text: bulkyLog }],
             isError: false,
             timestamp: 2,
           },
@@ -316,7 +339,23 @@ describe("verbatim override receipts", () => {
     ) => Promise<unknown>;
     const tiny = {
       ...beforeEvent(),
-      preparation: { ...beforeEvent().preparation, tokensBefore: 1 },
+      preparation: {
+        ...beforeEvent().preparation,
+        tokensBefore: 1,
+        // A range the framing overhead cannot beat: the guard abstains no
+        // matter what tokensBefore claims.
+        messagesToSummarize: [
+          { role: "user", content: "do the thing", timestamp: 1 },
+          {
+            role: "toolResult",
+            toolCallId: "call-1",
+            toolName: "read",
+            content: [{ type: "text", text: "done" }],
+            isError: false,
+            timestamp: 2,
+          },
+        ],
+      },
     };
     expect(await before(tiny, shapeContext())).toBe(undefined);
     const after = handlers.get("session_compact") as (
@@ -343,12 +382,12 @@ describe("verbatim override receipts", () => {
   test("firing override persists the seq-to-entry mapping", async () => {
     await enable();
     withBrain();
-    const userMsg = { role: "user", content: "do the thing", timestamp: 1 };
+    const userMsg = { role: "user", content: "summarize the build output", timestamp: 1 };
     const toolMsg = {
       role: "toolResult",
       toolCallId: "call-1",
       toolName: "read",
-      content: [{ type: "text", text: "done" }],
+      content: [{ type: "text", text: bulkyLog }],
       isError: false,
       timestamp: 2,
     };
@@ -532,7 +571,17 @@ describe("pi-tuck deferral", () => {
       preparation: {
         firstKeptEntryId: "entry-9",
         tokensBefore: 10_000,
-        messagesToSummarize: [{ role: "user", content: "do the thing", timestamp: 1 }],
+        messagesToSummarize: [
+          { role: "user", content: "summarize the build output", timestamp: 1 },
+          {
+            role: "toolResult",
+            toolCallId: "call-1",
+            toolName: "read",
+            content: [{ type: "text", text: bulkyLog }],
+            isError: false,
+            timestamp: 2,
+          },
+        ],
         turnPrefixMessages: [],
         isSplitTurn: false,
         previousSummary: undefined,

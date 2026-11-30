@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stat } from "node:fs/promises";
 
 import { loadMemorySnapshot } from "@jwitmann/vcc-brain-core/memory/load";
 import { resolveBrainRoots } from "@jwitmann/vcc-brain-core/memory/roots";
@@ -13,6 +14,7 @@ import { registerPiCompactionShaping } from "./compaction-shaping.ts";
 import {
   loadPiContextConfig,
   maybeTrimPiContext,
+  memoPiSettingsBlock,
   piStateRoots,
   registerPiContextManagement,
 } from "./context-handler.ts";
@@ -20,6 +22,7 @@ import { maybeRefreshPiPreambleAndRemind } from "./refresh.ts";
 import { registerPiCrossSessionRecall } from "./search-sessions.ts";
 import {
   createPiSessionRuntime,
+  isPiBrainAvailable,
   piSessionDir,
   piSessionID,
   resetPiSessionRuntime,
@@ -70,6 +73,18 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
         message = null;
         pending = null;
       }
+      if (sessionID !== null && message !== null && isPiBrainAvailable(runtime, sessionID)) {
+        // Availability revalidation (Phase 5 residual): a Brain deleted
+        // mid-session must fail closed even when refresh is disabled and
+        // the preamble cache is warm. Only roots present at render time
+        // count — a root that never existed cannot go missing. On a miss
+        // the cache drops, so this same event re-renders fresh and the
+        // Brain gates fail closed with the usual refusal receipt.
+        if (await piCachedRootsMissing(message.existingRoots)) {
+          message = null;
+          pending = null;
+        }
+      }
       pending ??= renderMessage(context.cwd);
       let rendered: Awaited<ReturnType<typeof renderMessage>>;
       try {
@@ -112,11 +127,15 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
           "error",
         );
       }
+      // One settings read per event (P3): trim and refresh/reminders
+      // share this memoized block instead of parsing the file twice.
+      const loadSettingsBlock = memoPiSettingsBlock(homedir());
       try {
         await maybeTrimPiContext(
           event.messages as Parameters<typeof maybeTrimPiContext>[0],
           context,
           runtime,
+          loadSettingsBlock,
         );
       } catch {
         // Trim is best-effort: a failed pass leaves the messages intact and
@@ -157,31 +176,38 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
               },
             },
             runtime,
+            loadSettingsBlock,
           );
           if (!isCurrent()) {
             return { messages: event.messages };
           }
           if (composed.refreshed) {
             const initialized = freshInitialized === true;
+            // Cache the reminder-free base only: a reminder that fires on
+            // the same event rides out on this request's prepend and never
+            // becomes part of the stable cached preamble (H7).
             message = {
               loaded: true,
               initialized,
-              text: composed.content,
+              text: composed.cacheable,
+              existingRoots: message.existingRoots,
               value: {
                 role: "user" as const,
-                content: [{ type: "text" as const, text: composed.content }],
+                content: [{ type: "text" as const, text: composed.cacheable }],
                 timestamp: Date.now(),
               },
             };
             setPiBrainAvailable(runtime, sessionID, initialized);
             pending = Promise.resolve(message);
-            prepend = message.value;
-          } else if (composed.content !== message.text) {
+          }
+          if (composed.content !== message.text) {
             prepend = {
               role: "user" as const,
               content: [{ type: "text" as const, text: composed.content }],
               timestamp: Date.now(),
             };
+          } else {
+            prepend = message.value;
           }
         }
       } catch {
@@ -245,14 +271,41 @@ async function renderMessage(projectDirectory: string) {
       user: roots.userLegacyAlsoExists,
     },
   });
+  // Roots present at render time: the revalidation below only watches
+  // these, so a root that never existed cannot force a re-render.
+  const candidates = [roots.privateRoot, roots.sharedRoot, roots.userRoot];
+  const presence = await Promise.all(
+    candidates.map(async candidate => {
+      try {
+        await stat(candidate);
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+  );
   return {
     loaded: preamble.loaded,
     initialized: preamble.initialized === true,
     text: preamble.content,
+    existingRoots: candidates.filter((_, index) => presence[index] === true),
     value: {
       role: "user" as const,
       content: [{ type: "text" as const, text: preamble.content }],
       timestamp: Date.now(),
     },
   };
+}
+
+// True when any root present at render time is now gone: the Brain was
+// deleted mid-session and the warm cache must not be trusted.
+export async function piCachedRootsMissing(roots: readonly string[]): Promise<boolean> {
+  for (const root of roots) {
+    try {
+      await stat(root);
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }

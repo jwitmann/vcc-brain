@@ -11,7 +11,7 @@ import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 import { rememberPiCheckpointMapping } from "./checkpoint-map.ts";
 import { compilePiCompaction, resolvePiCompilerConfig } from "./compaction-compiler.ts";
 import { isFullPiContextMode, type PiContextManagementConfig } from "./context-config.ts";
-import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
+import { loadPiContextConfig, piAgentDir, piStateRoots } from "./context-handler.ts";
 import { markPiRefreshPending } from "./refresh.ts";
 import {
   clearPiCompactionFailure,
@@ -100,7 +100,6 @@ export function buildPiCompactionOverride(
     [...messages, ...prefix],
     typeof previous === "string" ? previous : undefined,
     resolvePiCompilerConfig(),
-    tokensBefore,
   );
   if (compiled === undefined) return undefined;
   return { summary: compiled.summary, firstKeptEntryId, tokensBefore };
@@ -118,7 +117,7 @@ export function buildPiCompactionOverride(
 // override fires and Tier-1 verbatim applies.
 export function isPiTuckPresent(homeDir: string | undefined): boolean {
   try {
-    return existsSync(join(homeDir ?? homedir(), ".pi", "agent", "pi-tuck.json"));
+    return existsSync(join(piAgentDir(homeDir ?? homedir()), "pi-tuck.json"));
   } catch {
     return false;
   }

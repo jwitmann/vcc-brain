@@ -104,11 +104,14 @@ export function parsePiPreambleRefreshBlock(
 // Reads both blocks via the shared settings-file reader. Absent file or
 // absent `vcc-brain` object means the defaults; a present block with
 // wrong-typed values throws fail-loud, matching loadPiContextConfig.
-export async function loadPiBrainConfigs(home: string = homedir()): Promise<{
+export async function loadPiBrainConfigs(
+  home: string = homedir(),
+  loadBlock: () => Promise<unknown> = () => readPiVccBrainBlock(home),
+): Promise<{
   readonly brainUpdates: PiBrainUpdatesConfig;
   readonly preambleRefresh: PiPreambleRefreshConfig;
 }> {
-  const brain = await readPiVccBrainBlock(home);
+  const brain = await loadBlock();
   if (brain === undefined) {
     return {
       brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,

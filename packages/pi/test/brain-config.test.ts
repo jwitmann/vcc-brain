@@ -99,3 +99,121 @@ describe("loadPiBrainConfigs", () => {
     await expect(loadPiBrainConfigs(home)).rejects.toThrow("brainUpdates.enabled");
   });
 });
+
+describe("settings-file errors and agent directory (R5/H8)", () => {
+  test("unreadable settings file throws fail-loud instead of defaulting", async () => {
+    const { mkdir } = await import("node:fs/promises");
+    // A directory at the settings path: readFile fails with EISDIR, a
+    // real I/O error that must not silently disable features.
+    await mkdir(join(home, ".pi", "agent", "settings.json"), { recursive: true });
+    await expect(loadPiBrainConfigs(home)).rejects.toThrow("cannot read Pi settings file");
+  });
+
+  test("PI_CODING_AGENT_DIR override moves the settings file", async () => {
+    const { writeFile, mkdir } = await import("node:fs/promises");
+    const custom = join(home, "custom-agent");
+    await mkdir(custom, { recursive: true });
+    await writeFile(
+      join(custom, "settings.json"),
+      JSON.stringify({ "vcc-brain": { brainUpdates: { enabled: true, toolCallThreshold: 3 } } }),
+    );
+    const previous = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = custom;
+    try {
+      const configs = await loadPiBrainConfigs(home);
+      expect(configs.brainUpdates).toEqual({ enabled: true, toolCallThreshold: 3 });
+    } finally {
+      if (previous === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR;
+      } else {
+        process.env.PI_CODING_AGENT_DIR = previous;
+      }
+    }
+  });
+
+  test("missing settings file under the override still means defaults", async () => {
+    const previous = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = join(home, "empty-agent");
+    try {
+      const configs = await loadPiBrainConfigs(home);
+      expect(configs).toEqual({
+        brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
+        preambleRefresh: DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,
+      });
+    } finally {
+      if (previous === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR;
+      } else {
+        process.env.PI_CODING_AGENT_DIR = previous;
+      }
+    }
+  });
+});
+
+describe("piAgentDir", () => {
+  test("defaults to ~/.pi/agent and expands a tilde override", async () => {
+    const { piAgentDir, piSettingsFile } = await import("../src/context-handler.ts");
+    const previous = process.env.PI_CODING_AGENT_DIR;
+    try {
+      delete process.env.PI_CODING_AGENT_DIR;
+      expect(piAgentDir(home)).toBe(join(home, ".pi", "agent"));
+      expect(piSettingsFile(home)).toBe(join(home, ".pi", "agent", "settings.json"));
+      process.env.PI_CODING_AGENT_DIR = "~/roaming-agent";
+      expect(piAgentDir(home)).toBe(join(home, "roaming-agent"));
+      process.env.PI_CODING_AGENT_DIR = "/abs/agent";
+      expect(piAgentDir(home)).toBe("/abs/agent");
+    } finally {
+      if (previous === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR;
+      } else {
+        process.env.PI_CODING_AGENT_DIR = previous;
+      }
+    }
+  });
+});
+
+describe("memoPiSettingsBlock (P3)", () => {
+  test("one event shares a single underlying read", async () => {
+    const { memoPiSettingsBlock } = await import("../src/context-handler.ts");
+    const { loadPiBrainConfigs } = await import("../src/brain-config.ts");
+    const { loadPiContextConfig } = await import("../src/context-handler.ts");
+    let reads = 0;
+    const block = {
+      contextManagement: { enabled: false },
+      brainUpdates: { enabled: false },
+      preambleRefresh: { enabled: false },
+    };
+    const load = memoPiSettingsBlock(home, async () => {
+      reads += 1;
+      return block;
+    });
+    await loadPiContextConfig(home, load);
+    await loadPiBrainConfigs(home, load);
+    await load();
+    expect(reads).toBe(1);
+  });
+
+  test("a read failure is shared, not retried, within the event", async () => {
+    const { memoPiSettingsBlock } = await import("../src/context-handler.ts");
+    let reads = 0;
+    const load = memoPiSettingsBlock(home, async () => {
+      reads += 1;
+      throw new Error("EACCES");
+    });
+    await expect(load()).rejects.toThrow("EACCES");
+    await expect(load()).rejects.toThrow("EACCES");
+    expect(reads).toBe(1);
+  });
+
+  test("each event gets a fresh memo", async () => {
+    const { memoPiSettingsBlock } = await import("../src/context-handler.ts");
+    let reads = 0;
+    const reader = async () => {
+      reads += 1;
+      return undefined;
+    };
+    await memoPiSettingsBlock(home, reader)();
+    await memoPiSettingsBlock(home, reader)();
+    expect(reads).toBe(2);
+  });
+});

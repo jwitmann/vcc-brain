@@ -115,7 +115,11 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   test("both disabled keeps the base content without rendering", async () => {
     const renderFresh = vi.fn(async () => ({ loaded: true, initialized: true, text: "fresh" }));
     const result = await maybeRefreshPiPreambleAndRemind(options({ renderFresh }), runtime);
-    expect(result).toEqual({ content: "base preamble", refreshed: false });
+    expect(result).toEqual({
+      content: "base preamble",
+      refreshed: false,
+      cacheable: "base preamble",
+    });
     expect(renderFresh).not.toHaveBeenCalled();
   });
 
@@ -123,7 +127,11 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
     await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
     const renderFresh = vi.fn(async () => ({ loaded: true, initialized: true, text: "fresh" }));
     const result = await maybeRefreshPiPreambleAndRemind(options({ renderFresh }), runtime);
-    expect(result).toEqual({ content: "base preamble", refreshed: false });
+    expect(result).toEqual({
+      content: "base preamble",
+      refreshed: false,
+      cacheable: "base preamble",
+    });
     expect(renderFresh).not.toHaveBeenCalled();
   });
 
@@ -136,7 +144,11 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
       text: "fresh preamble",
     }));
     const result = await maybeRefreshPiPreambleAndRemind(options({ renderFresh }), runtime);
-    expect(result).toEqual({ content: "base preamble", refreshed: false });
+    expect(result).toEqual({
+      content: "base preamble",
+      refreshed: false,
+      cacheable: "base preamble",
+    });
     expect(renderFresh).not.toHaveBeenCalled();
   });
 
@@ -146,7 +158,11 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
     await maybeRefreshPiPreambleAndRemind(options(), runtime);
     await moveBrain();
     const result = await maybeRefreshPiPreambleAndRemind(options(), runtime);
-    expect(result).toEqual({ content: "fresh preamble", refreshed: true });
+    expect(result).toEqual({
+      content: "fresh preamble",
+      refreshed: true,
+      cacheable: "fresh preamble",
+    });
   });
 
   test("a Brain move below the floor stays cached", async () => {
@@ -155,7 +171,11 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
     await maybeRefreshPiPreambleAndRemind(options(), runtime);
     await moveBrain();
     const result = await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }), runtime);
-    expect(result).toEqual({ content: "base preamble", refreshed: false });
+    expect(result).toEqual({
+      content: "base preamble",
+      refreshed: false,
+      cacheable: "base preamble",
+    });
   });
 
   test("post-compaction bypasses the floor exactly once", async () => {
@@ -165,10 +185,18 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
     await moveBrain();
     markPiRefreshPending(runtime, "refresh-session");
     const first = await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }), runtime);
-    expect(first).toEqual({ content: "fresh preamble", refreshed: true });
+    expect(first).toEqual({
+      content: "fresh preamble",
+      refreshed: true,
+      cacheable: "fresh preamble",
+    });
     await moveBrain();
     const second = await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }), runtime);
-    expect(second).toEqual({ content: "base preamble", refreshed: false });
+    expect(second).toEqual({
+      content: "base preamble",
+      refreshed: false,
+      cacheable: "base preamble",
+    });
   });
 
   test("a stale pending flag never grants a later opt-in a bypass", async () => {
@@ -182,7 +210,11 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
     await moveBrain();
     // The long-ago compaction must not bypass the floor now.
     const result = await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }), runtime);
-    expect(result).toEqual({ content: "base preamble", refreshed: false });
+    expect(result).toEqual({
+      content: "base preamble",
+      refreshed: false,
+      cacheable: "base preamble",
+    });
   });
 
   test("crossing the tool-call threshold appends the reminder once per era", async () => {
@@ -194,7 +226,11 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
     const two = [...pair("a"), ...pair("b")];
     // First observation seeds the baseline; nothing new yet.
     const seeded = await maybeRefreshPiPreambleAndRemind(options({ messages: two }), runtime);
-    expect(seeded).toEqual({ content: "base preamble", refreshed: false });
+    expect(seeded).toEqual({
+      content: "base preamble",
+      refreshed: false,
+      cacheable: "base preamble",
+    });
     const four = [...two, ...pair("c"), ...pair("d")];
     const reminded = await maybeRefreshPiPreambleAndRemind(options({ messages: four }), runtime);
     expect(reminded.content).toContain("<vcc-brain-brain-update-reminder>");
@@ -237,7 +273,11 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
       options({ renderFresh: async () => ({ loaded: false, initialized: false, text: "" }) }),
       runtime,
     );
-    expect(result).toEqual({ content: "base preamble", refreshed: false });
+    expect(result).toEqual({
+      content: "base preamble",
+      refreshed: false,
+      cacheable: "base preamble",
+    });
   });
 
   test("a failed fresh render clears Brain availability", async () => {
@@ -253,4 +293,32 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
     // fails closed from here even though the cached preamble claims otherwise.
     expect(isPiBrainAvailable(runtime, "refresh-session")).toBe(false);
   });
+});
+
+test("the cacheable base never carries the reminder, even across a refresh (H7)", async () => {
+  await enableSettings({
+    "vcc-brain": {
+      preambleRefresh: { enabled: true },
+      brainUpdates: { enabled: true, toolCallThreshold: 1 },
+    },
+  });
+  setPiBrainAvailable(runtime, "refresh-session", true);
+  const pair = (id: string) => [toolCall(id), toolResult(id)];
+  // Seed the baseline, then cross the threshold: the reminder fires on the
+  // request only, and the cacheable base stays clean.
+  await maybeRefreshPiPreambleAndRemind(options({ messages: [] }), runtime);
+  const reminded = await maybeRefreshPiPreambleAndRemind(options({ messages: pair("a") }), runtime);
+  expect(reminded.refreshed).toBe(false);
+  expect(reminded.content).toContain("<vcc-brain-brain-update-reminder>");
+  expect(reminded.cacheable).toBe("base preamble");
+  // The Brain moves and refresh fires: the new era re-baselines the
+  // reminder, and the cacheable base is exactly the fresh render.
+  await moveBrain();
+  const result = await maybeRefreshPiPreambleAndRemind(
+    options({ messages: [...pair("a"), ...pair("b")], usageTokens: 50000 }),
+    runtime,
+  );
+  expect(result.refreshed).toBe(true);
+  expect(result.cacheable).toBe("fresh preamble");
+  expect(result.cacheable).not.toContain("<vcc-brain-brain-update-reminder>");
 });

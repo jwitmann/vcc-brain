@@ -39,7 +39,17 @@ import {
 
 // Tool-call input is unbounded provider JSON; the index keeps the tool name
 // only (no arguments at all) so one giant tool call cannot bloat the index.
+// Sessions root inside the effective agent directory. `--agent-dir` /
+// PI_CODING_AGENT_DIR moves it; the helper inherits the variable from
+// the environment (the host sets it before extensions and child
+// processes load). Tilde expands against home; anything else is used
+// verbatim so absolute and container-relative overrides both work.
 export function defaultPiSessionsRoot(home: string): string {
+  const override = process.env.PI_CODING_AGENT_DIR;
+  if (typeof override === "string" && override !== "") {
+    const base = override.startsWith("~/") ? `${home}/${override.slice(2)}` : override;
+    return `${base}/sessions`;
+  }
   return `${home}/.pi/agent/sessions`;
 }
 

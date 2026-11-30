@@ -51,7 +51,7 @@ import {
 // recovery tool. Mirrors packages/opencode-v2/src/context.ts, adapted to
 // Pi seams:
 //
-// - Config lives in the Pi settings file (`~/.pi/agent/settings.json`,
+// - Config lives in the Pi settings file (`<agent-dir>/settings.json`,
 //   `"vcc-brain": { "contextManagement": ... }`); absent file or absent
 //   block means the disabled default. A present block with wrong-typed
 //   values fails loud (notify + skip trim), never silently falls back.
@@ -65,26 +65,72 @@ import {
 // - Receipts land next to the store (`<sessionDir>/vcc-brain/receipts`)
 //   for the same audit trail opencode-v2 keeps.
 
-const SETTINGS_FILE = join(".pi", "agent", "settings.json");
+const PI_AGENT_DIR_NAME = join(".pi", "agent");
+
+// Effective Pi agent directory (H8). `--agent-dir` / PI_CODING_AGENT_DIR
+// moves settings, pi-tuck state, and sessions away from `~/.pi/agent`;
+// the host sets the variable before extensions load, so the environment
+// is the source of truth here (mirroring host `getAgentDir`, which reads
+// the same variable). Read per call, never cached: the host explicitly
+// warns that a load-time cache silently keeps the default profile.
+export function piAgentDir(home: string): string {
+  const override = process.env.PI_CODING_AGENT_DIR;
+  if (typeof override === "string" && override !== "") {
+    return override.startsWith("~/") ? join(home, override.slice(2)) : override;
+  }
+  return join(home, PI_AGENT_DIR_NAME);
+}
+
+// Settings file inside the effective agent directory.
+export function piSettingsFile(home: string): string {
+  return join(piAgentDir(home), "settings.json");
+}
+
+// Per-event memoized settings-block loader (P3). One `context` event
+// fans out to trim (context management block) and refresh/reminders (brain
+// blocks); without sharing, each parses the same file again. The factory
+// is created fresh per event in index.ts — never module-level — so a
+// mid-session settings flip takes effect on the next event. Rejections
+// cache like successes: trim and refresh see the same failure the two
+// independent reads would have produced.
+export function memoPiSettingsBlock(
+  home: string,
+  read: (home: string) => Promise<unknown> = readPiVccBrainBlock,
+): () => Promise<unknown> {
+  let cached: Promise<unknown> | null = null;
+  return () => (cached ??= read(home));
+}
 
 // Single settings-file reader for the `vcc-brain` object. Both the
 // context-management loader below and the brain-config loader share it so
 // one `context` event never reads and parses the file twice through
-// independent fail-loud paths. Absent file or absent object means
-// undefined (callers fall back to defaults); unparseable JSON throws.
+// independent fail-loud paths. A missing file (or missing object) means
+// undefined and callers fall back to defaults (R5: ONLY absent means
+// absent — EACCES, EIO, and other read failures throw fail-loud instead
+// of silently disabling features); unparseable JSON throws.
 export async function readPiVccBrainBlock(home: string): Promise<unknown> {
   let raw: string;
   try {
-    raw = await readFile(join(home, SETTINGS_FILE), "utf8");
-  } catch {
-    return undefined;
+    raw = await readFile(piSettingsFile(home), "utf8");
+  } catch (cause) {
+    if (
+      typeof cause === "object"
+      && cause !== null
+      && "code" in cause
+      && (cause as { readonly code?: unknown }).code === "ENOENT"
+    ) {
+      return undefined;
+    }
+    throw new Error(
+      `VCC Brain: cannot read Pi settings file (${piSettingsFile(home)}): ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
   } catch (cause) {
     throw new Error(
-      `VCC Brain: Pi settings file is not valid JSON (${SETTINGS_FILE}): ${cause instanceof Error ? cause.message : String(cause)}`,
+      `VCC Brain: Pi settings file is not valid JSON (${piSettingsFile(home)}): ${cause instanceof Error ? cause.message : String(cause)}`,
     );
   }
   if (typeof parsed !== "object" || parsed === null || !("vcc-brain" in parsed)) {
@@ -95,8 +141,9 @@ export async function readPiVccBrainBlock(home: string): Promise<unknown> {
 
 export async function loadPiContextConfig(
   home: string = homedir(),
+  loadBlock: () => Promise<unknown> = () => readPiVccBrainBlock(home),
 ): Promise<PiContextManagementConfig> {
-  const block = await readPiVccBrainBlock(home);
+  const block = await loadBlock();
   const management =
     typeof block === "object" && block !== null && "contextManagement" in block
       ? (block as { readonly contextManagement?: unknown }).contextManagement
@@ -423,10 +470,17 @@ export async function maybeTrimPiContext(
   messages: ToolResultMessage[],
   context: ExtensionContext,
   runtime: PiSessionRuntime,
+  loadBlock?: () => Promise<unknown>,
 ): Promise<void> {
   let config: PiContextManagementConfig;
   try {
-    config = await loadPiContextConfig();
+    // A provided loader shares the event's single settings read (P3);
+    // without one the loader reads the file itself, as on trigger and
+    // compaction events where one read per event is already the case.
+    config =
+      loadBlock === undefined
+        ? await loadPiContextConfig()
+        : await loadPiContextConfig(homedir(), loadBlock);
   } catch (cause) {
     notifyConfigError(context, cause);
     return;

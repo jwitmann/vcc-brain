@@ -296,3 +296,59 @@ function createContext(): TestContext {
     },
   };
 }
+
+test("a Brain deleted mid-session fails closed on the next cache-served event", async () => {
+  const { piCachedRootsMissing } = await import("../src/index.ts");
+  expect(await piCachedRootsMissing([])).toBe(false);
+  const home = await mkdtemp(join(tmpdir(), "pi-reval-home-"));
+  const sessionDir = await mkdtemp(join(tmpdir(), "pi-reval-session-"));
+  try {
+    await mkdir(join(home, ".pi", "agent"), { recursive: true });
+    await writeFile(
+      join(home, ".pi", "agent", "settings.json"),
+      JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
+    );
+    // A brain root that exists at render time: the user partition dir.
+    await mkdir(join(home, ".vcc-brain", "user"), { recursive: true });
+    expect(await piCachedRootsMissing([join(home, ".vcc-brain", "user")])).toBe(false);
+    expect(await piCachedRootsMissing([join(home, ".vcc-brain", "user", "gone")])).toBe(true);
+    vi.stubEnv("HOME", home);
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble
+      .mockReturnValueOnce({ loaded: true, initialized: true, content: "preamble" })
+      .mockReturnValue({ loaded: false, content: "canonical diagnostic" });
+    const extension = await createExtension();
+    const context = {
+      ...createContext(),
+      sessionManager: {
+        getSessionId: () => "reval-session",
+        getSessionDir: () => sessionDir,
+      },
+    };
+    const first = await extension.context({ messages: [] }, context);
+    expect(first.messages[0]).toMatchObject({
+      content: [{ type: "text", text: "preamble" }],
+    });
+    const receiptFile = join(sessionDir, "vcc-brain", "receipts", "reval-session.log");
+    // No refusal while the Brain is present: trim ran with the prerequisite.
+    await expect(readFile(receiptFile, "utf8").catch(() => null)).resolves.toBeNull();
+    // Delete the brain mid-session: the next event must not trust the warm
+    // cache. It re-renders fresh (loaded false), shows the recovery notice,
+    // and records the brain-unavailable refusal instead of trimming.
+    await rm(join(home, ".vcc-brain"), { recursive: true, force: true });
+    const second = await extension.context({ messages: [] }, context);
+    expect(second.messages[0]).toMatchObject({
+      content: [{ type: "text", text: "canonical diagnostic" }],
+    });
+    expect(context.ui.notify).toHaveBeenCalledWith(
+      "VCC Brain memory failed to load. The agent is attempting to recover.",
+      "error",
+    );
+    const refused = await readFile(receiptFile, "utf8");
+    expect(refused).toContain('"kind":"refusal"');
+    expect(refused).toContain('"reason":"brain-unavailable"');
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    await rm(sessionDir, { recursive: true, force: true });
+  }
+});

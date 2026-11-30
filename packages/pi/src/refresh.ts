@@ -117,21 +117,26 @@ export type PiRefreshOptions = {
 };
 
 // Refresh-then-remind over one `context` event. Returns the preamble text
-// to prepend plus whether it came from a successful fresh render:
-// refreshed when the Brain moved on disk and the floor passes, with the
-// brain-update reminder appended when tool work crossed the threshold
-// since the last Brain change. Best-effort: any failure keeps the base
-// content. Callers must only promote the result to a cached `loaded`
-// preamble when `refreshed` is true: a reminder-only append over a
-// failed base render must never flip the cached loaded flag.
+// to prepend, whether it came from a successful fresh render, and the
+// cacheable base: the fresh render WITHOUT the ephemeral reminder. A
+// refresh that fires together with a reminder must not bake the one-shot
+// reminder into the cached stable preamble (H7). Best-effort: any failure
+// keeps the base content. Callers must only promote `cacheable` to a
+// cached `loaded` preamble when `refreshed` is true: a reminder-only
+// append over a failed base render must never flip the cached loaded flag.
 export async function maybeRefreshPiPreambleAndRemind(
   options: PiRefreshOptions,
   runtime: PiSessionRuntime,
-): Promise<{ readonly content: string; readonly refreshed: boolean }> {
-  const base = { content: options.baseContent, refreshed: false };
+  loadBlock?: () => Promise<unknown>,
+): Promise<{ readonly content: string; readonly refreshed: boolean; readonly cacheable: string }> {
+  const baseContent = options.baseContent;
+  const base = { content: baseContent, refreshed: false, cacheable: baseContent };
   let configs: Awaited<ReturnType<typeof loadPiBrainConfigs>>;
   try {
-    configs = await loadPiBrainConfigs(options.homeDirectory);
+    configs =
+      loadBlock === undefined
+        ? await loadPiBrainConfigs(options.homeDirectory)
+        : await loadPiBrainConfigs(options.homeDirectory, loadBlock);
   } catch {
     return base;
   }
@@ -150,12 +155,19 @@ export async function maybeRefreshPiPreambleAndRemind(
   }
   const fingerprinted = await fingerprintPreamble(options.projectDirectory, options.homeDirectory);
   if (!fingerprinted.ok) {
+    // The Brain cannot even be fingerprinted: fail closed from here even
+    // though the cached preamble still claims otherwise. The next context
+    // event re-derives availability from its own render.
+    setPiBrainAvailable(runtime, options.sessionID, false);
     return base;
   }
   const fingerprint = fingerprinted.value;
 
   let content = options.baseContent;
   let refreshed = false;
+  // The fresh render before the reminder append: this is what a caller may
+  // cache. The reminder below is a one-shot nudge for this request only.
+  let freshBase = options.baseContent;
   if (configs.preambleRefresh.enabled) {
     const outcome = await maybeRefreshPiPreamble(
       options,
@@ -167,6 +179,9 @@ export async function maybeRefreshPiPreambleAndRemind(
     );
     content = outcome.content;
     refreshed = outcome.refreshed;
+    if (refreshed) {
+      freshBase = content;
+    }
   } else if (state.fingerprint === null) {
     // Refresh is off but the reminder still needs a baseline: seed it
     // from the first observation without rendering. The bypass stays
@@ -188,7 +203,7 @@ export async function maybeRefreshPiPreambleAndRemind(
       content,
     );
   }
-  return { content, refreshed };
+  return { content, refreshed, cacheable: freshBase };
 }
 
 async function maybeRefreshPiPreamble(

@@ -307,13 +307,16 @@ export type CompiledPiCompaction = {
 // so the new summary compiles on top of the old one. Returns undefined to
 // abstain when there is nothing to compile, when compilation yields zero
 // entries (e.g. reasoning-only input with reasoning excluded), or when the
-// framed checkpoint is not smaller than the request it replaces (the shrink
-// guarantee) — the hook falls back to shaped model compaction in all cases.
+// framed checkpoint is not smaller than the discarded range it replaces
+// (the shrink guarantee): the budget is the estimated tokens of the exact
+// compile input — summarized messages plus the split-turn prefix and the
+// re-entered previous summary — never the whole-context `tokensBefore`,
+// which the kept tail can inflate past a growing checkpoint (H6). The hook
+// falls back to shaped model compaction in all abstain cases.
 export function compilePiCompaction(
   messagesToSummarize: readonly unknown[],
   previousSummary: string | undefined,
   config: CompilerConfig,
-  requestTokens: number,
 ): CompiledPiCompaction | undefined {
   const live = toPiCompactionNodes(messagesToSummarize);
   const nodes: CompileNode[] =
@@ -339,6 +342,40 @@ export function compilePiCompaction(
     .map(block => block.text)
     .join("\n\n");
   const summaryTokens = estimateEntryTokens(summary);
-  if (summaryTokens >= requestTokens) return undefined;
+  if (summaryTokens >= estimatePiDiscardedTokens(nodes)) return undefined;
   return { summary, stats: region.stats, capped: region.capped, summaryTokens };
+}
+
+// Estimated tokens of the exact discarded range: the text of every compile
+// node (previous-summary re-entry, summarized messages, split-turn prefix).
+// Text-faithful on purpose — media blocks carry no text and count zero, so
+// the estimate is a lower bound and the guard above fails safe toward
+// model shaping rather than toward a growing checkpoint.
+export function estimatePiDiscardedTokens(nodes: readonly CompileNode[]): number {
+  let text = "";
+  for (const node of nodes) {
+    const content = isRecord(node.message)
+      ? (node.message as { readonly content?: unknown }).content
+      : undefined;
+    if (!Array.isArray(content)) {
+      continue;
+    }
+    for (const block of content) {
+      if (!isRecord(block)) {
+        continue;
+      }
+      if (typeof block.text === "string") {
+        text += block.text;
+      }
+      if (block.type === "tool-call") {
+        if (typeof block.name === "string") {
+          text += block.name;
+        }
+        if (typeof block.arguments === "string") {
+          text += block.arguments;
+        }
+      }
+    }
+  }
+  return estimateEntryTokens(text);
 }

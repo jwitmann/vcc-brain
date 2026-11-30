@@ -13,30 +13,100 @@ export const HELPER_BIN = "vcc-brain-helper";
 
 export const HELPER_TIMEOUT_MS = 60_000;
 
+// Explicit bound on helper stdout/stderr (R3). Recall output is bounded by
+// the seq-range contract, but a corrupt index or a future unbounded path
+// must fail with a truncation diagnostic instead of crashing the tool
+// host with the platform default.
+export const HELPER_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+
 export type HelperRunResult = {
   readonly exitCode: number;
   readonly output: string;
+  readonly cancelled: boolean;
 };
+
+// Only a genuine AbortSignal rides into the child: anything else (host
+// shims, test doubles) is ignored rather than crashing spawn validation.
+function asAbortSignal(value: unknown): AbortSignal | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const candidate = value as { readonly aborted?: unknown; readonly addEventListener?: unknown };
+  return typeof candidate.aborted === "boolean" && typeof candidate.addEventListener === "function"
+    ? (value as AbortSignal)
+    : undefined;
+}
+
+function isBufferOverflow(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return false;
+  }
+  const code = (error as { readonly code?: unknown }).code;
+  // Node reports an exceeded execFile maxBuffer as
+  // ERR_CHILD_PROCESS_STDIO_MAXBUFFER (older surfaces used ENOBUFS).
+  return code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" || code === "ENOBUFS";
+}
 
 // Spawn the helper CLI and capture its output. Stderr wins on failure;
 // stdout wins on success. `VCC_BRAIN_HELPER_BIN` overrides the binary for
-// development installs and tests. Exported for tests.
-export function runHelperBinary(argument_: readonly string[]): Promise<HelperRunResult> {
+// development installs and tests. A nonzero exit is a failure, never
+// normal recall: callers surface it with the exit code instead of
+// presenting partial stdout as a clean answer. Exported for tests.
+export function runHelperBinary(
+  argument_: readonly string[],
+  options?: { readonly signal?: unknown },
+): Promise<HelperRunResult> {
   const bin = process.env.VCC_BRAIN_HELPER_BIN ?? HELPER_BIN;
+  const signal = asAbortSignal(options?.signal);
+  if (signal?.aborted === true) {
+    return Promise.resolve({ exitCode: -1, output: "Helper call cancelled.", cancelled: true });
+  }
   return new Promise(resolve => {
-    execFile(bin, [...argument_], { timeout: HELPER_TIMEOUT_MS }, (error, stdout, stderr) => {
-      if (error === null) {
-        resolve({ exitCode: 0, output: stdout });
-        return;
-      }
-      const exitCode = typeof error.code === "number" ? error.code : 2;
-      if (exitCode !== 0 && stderr !== "") {
-        resolve({ exitCode, output: stderr });
-        return;
-      }
-      resolve({ exitCode, output: stdout !== "" ? stdout : error.message });
-    });
+    execFile(
+      bin,
+      [...argument_],
+      { timeout: HELPER_TIMEOUT_MS, maxBuffer: HELPER_MAX_BUFFER_BYTES, signal },
+      (error, stdout, stderr) => {
+        if (error !== null && (signal?.aborted === true || error.name === "AbortError")) {
+          resolve({ exitCode: -1, output: "Helper call cancelled.", cancelled: true });
+          return;
+        }
+        if (error === null) {
+          resolve({ exitCode: 0, output: stdout, cancelled: false });
+          return;
+        }
+        if (isBufferOverflow(error)) {
+          resolve({
+            exitCode: typeof error.code === "number" ? error.code : 2,
+            output:
+              `Helper output exceeded ${HELPER_MAX_BUFFER_BYTES} bytes and was discarded. `
+              + "Narrow the request (query keywords, recall --seq/--from-seq) and retry.",
+            cancelled: false,
+          });
+          return;
+        }
+        const exitCode = typeof error.code === "number" ? error.code : 2;
+        if (exitCode !== 0 && stderr !== "") {
+          resolve({ exitCode, output: stderr, cancelled: false });
+          return;
+        }
+        resolve({ exitCode, output: stdout !== "" ? stdout : error.message, cancelled: false });
+      },
+    );
   });
+}
+
+// Tool-visible reply for a helper run. Cancellation and nonzero exits are
+// failures, never clean answers: partial stdout on a failed run must not
+// present as a complete recall.
+export function helperReply(result: HelperRunResult): string {
+  if (result.cancelled) {
+    return result.output;
+  }
+  if (result.exitCode !== 0) {
+    return `Helper failed (exit ${result.exitCode}): ${result.output}`;
+  }
+  return result.output;
 }
 
 const SEARCH_HARNESSES = ["dsh", "opencode", "pi", "all"] as const;
@@ -60,7 +130,7 @@ export function registerPiSearchSession(pi: ExtensionAPI): void {
       keywords: Type.String(),
       harness: Type.Optional(Type.String()),
     }),
-    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+    execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
       const input = params as { readonly keywords?: unknown; readonly harness?: unknown };
       if (typeof input.keywords !== "string" || input.keywords.trim() === "") {
         return {
@@ -96,8 +166,8 @@ export function registerPiSearchSession(pi: ExtensionAPI): void {
       }
       invocation.push(...words);
       try {
-        const result = await runHelperBinary(invocation);
-        return { content: [{ type: "text", text: result.output }], details: null };
+        const result = await runHelperBinary(invocation, { signal });
+        return { content: [{ type: "text", text: helperReply(result) }], details: null };
       } catch {
         return {
           content: [
@@ -125,7 +195,7 @@ export function registerPiRecallSession(pi: ExtensionAPI): void {
       sessionId: Type.String(),
       seq: Type.Optional(Type.String()),
     }),
-    execute: async (_toolCallId, params, _signal, _onUpdate, _ctx) => {
+    execute: async (_toolCallId, params, signal, _onUpdate, _ctx) => {
       const input = params as { readonly sessionId?: unknown; readonly seq?: unknown };
       if (typeof input.sessionId !== "string" || input.sessionId.trim() === "") {
         return {
@@ -154,8 +224,8 @@ export function registerPiRecallSession(pi: ExtensionAPI): void {
         invocation.push("--seq", sequence);
       }
       try {
-        const result = await runHelperBinary(invocation);
-        return { content: [{ type: "text", text: result.output }], details: null };
+        const result = await runHelperBinary(invocation, { signal });
+        return { content: [{ type: "text", text: helperReply(result) }], details: null };
       } catch {
         return {
           content: [

@@ -103,3 +103,73 @@ describe("vcc-brain-recall-session validation", () => {
     expect(typeof result.output).toBe("string");
   });
 });
+
+describe("helper failure and cancellation handling (R3)", () => {
+  function stubHelper(script: string): { dir: string; restore: () => void } {
+    const dir = mkdtempSync(join(tmpdir(), "pi-helper-stub-"));
+    const stub = join(dir, "stub-helper.sh");
+    writeFileSync(stub, script);
+    chmodSync(stub, 0o755);
+    const previous = process.env.VCC_BRAIN_HELPER_BIN;
+    process.env.VCC_BRAIN_HELPER_BIN = stub;
+    return {
+      dir,
+      restore: () => {
+        if (previous === undefined) {
+          delete process.env.VCC_BRAIN_HELPER_BIN;
+        } else {
+          process.env.VCC_BRAIN_HELPER_BIN = previous;
+        }
+      },
+    };
+  }
+
+  test("nonzero exits surface as failures, not clean answers", async () => {
+    const stub = stubHelper("#!/bin/sh\nprintf 'partial recall\\n'\nexit 1\n");
+    try {
+      const tools = captureTools();
+      const search = tools.get("vcc-brain-search-sessions");
+      expect(search).toBeDefined();
+      if (search === undefined) return;
+      const done = await search.execute("t", { keywords: "whatever" }, null, null, ctx());
+      expect(done.content[0]?.text).toContain("Helper failed (exit 1)");
+      expect(done.content[0]?.text).toContain("partial recall");
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test("an aborted signal cancels instead of running", async () => {
+    const stub = stubHelper("#!/bin/sh\nsleep 30\nexit 0\n");
+    try {
+      const tools = captureTools();
+      const recall = tools.get("vcc-brain-recall-session");
+      expect(recall).toBeDefined();
+      if (recall === undefined) return;
+      const controller = new AbortController();
+      controller.abort();
+      const done = await recall.execute(
+        "t",
+        { sessionId: "pi:abc" },
+        controller.signal,
+        null,
+        ctx(),
+      );
+      expect(done.content[0]?.text).toContain("cancelled");
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test("oversized output fails with a truncation diagnostic", async () => {
+    const stub = stubHelper("#!/bin/sh\nhead -c 5000000 /dev/zero | tr '\\0' 'x'\n");
+    try {
+      const result = await runHelperBinary(["recall-cross", "query", "x"]);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.output).toContain("exceeded");
+      expect(result.output).toContain("Narrow the request");
+    } finally {
+      stub.restore();
+    }
+  }, 60000);
+});
