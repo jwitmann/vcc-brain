@@ -1,6 +1,6 @@
 # Pi Adapter Implementation
 
-Last Updated: November 25, 2026
+Last Updated: November 30, 2026
 
 How `@jwitmann/vcc-brain-pi` binds the general adapter contract with first-class Pi support. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md). Behavioral deviations are recorded against the reference implementation, not other bindings.
 
@@ -70,7 +70,16 @@ Pathway selections: bundled-core resolution (bundled into the package with Pi's 
   - Attribute compact receipts to the external engine.
   - Design a refresh equivalent for the cached immutable preamble if wanted; Pi exposes no prompt-cache timing signal to ride.
   - Repeat the Verification bar below on real Pi with pi-tuck installed.
-- Status is potential only: everything above is unprobed, no dependency exists today, and the probing plus ongoing verification needs a runner with Pi installed.
+
+### Coexistence Probe (2026-11-30, pi-tuck 1.11.1 on Pi 1.7.0)
+
+- Verified by source inspection against the installed `npm:pi-tuck@1.11.1` (`index.ts`, `src/compaction.ts`, `src/footer.ts`): pi-tuck registers commands `tuck`/`tuck-incident` and request-lifecycle events (`before_provider_request`, `agent_start`, `agent_settled`, `message_start`, `message_end`, `model_select`, `session_compact`). It registers no `context` handler, so there is no prepend-ordering hazard with the adapter's synthetic user message.
+- pi-tuck's `hostMessages` option exists precisely for hosts that inject via the `context` hook, but it is a code option with no settings-file equivalent, so the default install undercounts the request by the preamble size. Cuts still trigger; the trigger point is marginally late by a small constant. No adapter change needed.
+- Footer: pi-tuck replaces Pi's footer render but threads the `statuses` map through, so the adapter's `__operator` status slot keeps rendering. No slot collision.
+- Both packages installed together (`npm:pi-tuck` plus the local `packages/pi` root) with no registration conflict; `session_shutdown` is the one shared event and each extension clears only its own state.
+- Guarded by `packages/pi/test/namespaces.test.ts`: the adapter registers exactly `context`/`session_start`/`session_shutdown` plus the three `vcc-brain:*` commands, and claims none of pi-tuck's command or compaction-event namespaces.
+- Static chain proof (2026-11-30, no live provider needed): SAFE, no adapter change. Cut application rewrites saved history only — pi-tuck plans from `sessionManager.buildSessionProjection().messages` (`compaction.ts:639-674`) and persists one `compaction` entry (`session-manager.js:905-915`); the projection filter (`session-manager.js:198-220`) skips pre-cut entries. The preamble never enters saved history: the `context` handler returns a per-request override (`runner.js:1020-1054` clones, merges, returns, never writes back), so the cut summarizer never sees it and the session-cached preamble cannot go stale or duplicate. The hook re-runs per request (`sdk.js:277-282`, `agent-session.js:493-512,593-601`), so prepend re-applies after retries, continuations, and cuts as `[preamble, compactionSummary, …kept tail]`. No ordering hazard: `context` runs before `before_provider_request` (`runner.js:1016-1020,1083-`, `sdk.js:224-230`), and pi-tuck's payload hook only rewrites its own synthetic `ACT_NOW` follow-up (`compaction.ts:373-380`). Known by-design staleness, unrelated to cuts: mid-session brain-file edits are not re-read until the next session.
+- Status is pairing only: static coexistence is probed above and guarded by test; no dependency exists, no recall integration is built, and the live-provider verification needs a runner with Pi installed and a logged-in provider.
 
 ## Pi Harness Notes
 
