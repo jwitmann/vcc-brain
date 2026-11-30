@@ -276,6 +276,13 @@ function parseForgetId(
 }
 
 // Delete a session's rows and append one JSONL line to `forget.log`.
+// Ordering is tombstone-first (R6): the tombstone lands before any row is
+// deleted, so a crash or a failed DELETE can never resurrect the session —
+// the next sync's forgotten-filter drops its turns again, which also
+// repairs a tombstoned session whose delete failed. The log is append-only
+// (O_APPEND single write, never read-modify-write), so concurrent forgets
+// cannot clobber each other's tombstones and duplicate lines are harmless
+// (readForgottenIds collects a set; the deletes are idempotent).
 // Unknown id is a no-op with a zero exit code and a `not-found` stdout line,
 // never a log line. Prefix disagreement exits non-zero without deleting.
 export const forgetSession = Effect.fn("forgetSession")(function* (
@@ -313,22 +320,9 @@ export const forgetSession = Effect.fn("forgetSession")(function* (
         output: "not-found",
       };
     }
-    db.prepare("DELETE FROM turns WHERE session_id = ?").run(parsed.id);
-    for (const row of sources) {
-      if (!isRecord(row)) {
-        continue;
-      }
-      const sourceFile = coerceText(row.sourceFile);
-      if (sourceFile === "") {
-        continue;
-      }
-      const remaining = db
-        .prepare("SELECT COUNT(*) AS n FROM turns WHERE source_file = ?")
-        .get(sourceFile);
-      if (isRecord(remaining) && coerceNumber(remaining.n) === 0) {
-        db.prepare("DELETE FROM files WHERE path = ?").run(sourceFile);
-      }
-    }
+    // Tombstone first: a log-write failure aborts before any row is
+    // touched, and anything that fails after this point self-heals on the
+    // next sync through the forgotten-filter.
     const line = `${JSON.stringify({
       ts: options.now ?? Date.now(),
       sessionId: parsed.id,
@@ -337,13 +331,50 @@ export const forgetSession = Effect.fn("forgetSession")(function* (
       actor: options.actor ?? "cli",
     })}\n`;
     const fileSystem = yield* FileSystem.FileSystem;
-    const previous = yield* fileSystem
-      .readFileString(paths.forgetLog)
-      .pipe(Effect.catch(() => Effect.succeed("")));
-    yield* fileSystem.writeFileString(paths.forgetLog, `${previous}${line}`);
+    const tombstoned = yield* fileSystem.writeFileString(paths.forgetLog, line, { flag: "a" }).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+    if (!tombstoned) {
+      return {
+        result: { status: "not-found" } satisfies ForgetResult,
+        exitCode: 2,
+        output: `Could not record the forget tombstone for ${sessionId}; nothing was deleted.`,
+      };
+    }
     yield* fileSystem
       .chmod(paths.forgetLog, 0o600)
       .pipe(Effect.catch(() => Effect.succeed(undefined)));
+    const deleted = yield* Effect.result(
+      Effect.sync(() => {
+        db.prepare("DELETE FROM turns WHERE session_id = ?").run(parsed.id);
+        for (const row of sources) {
+          if (!isRecord(row)) {
+            continue;
+          }
+          const sourceFile = coerceText(row.sourceFile);
+          if (sourceFile === "") {
+            continue;
+          }
+          const remaining = db
+            .prepare("SELECT COUNT(*) AS n FROM turns WHERE source_file = ?")
+            .get(sourceFile);
+          if (isRecord(remaining) && coerceNumber(remaining.n) === 0) {
+            db.prepare("DELETE FROM files WHERE path = ?").run(sourceFile);
+          }
+        }
+      }),
+    );
+    if (deleted._tag === "Failure") {
+      // Rows may be partially deleted, but the tombstone above keeps the
+      // session forgotten: the next sync replays the filter and drops any
+      // surviving turns instead of resurrecting them.
+      return {
+        result: { status: "deleted", rows: count } satisfies ForgetResult,
+        exitCode: 2,
+        output: `deleted ${count} (tombstoned; row cleanup failed and will complete on the next sync)`,
+      };
+    }
     return {
       result: { status: "deleted", rows: count } satisfies ForgetResult,
       exitCode: 0,

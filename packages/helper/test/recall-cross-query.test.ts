@@ -229,7 +229,14 @@ test("recall restores a session's turns and filters by seq", async () => {
   expect(full.output).toContain("first decision");
   expect(full.output).toContain("second decision");
   const single = await run(
-    recallSessionTurns(paths, sessions, "dsh:abc", 2, NOW, join(directory, "home")),
+    recallSessionTurns(
+      paths,
+      sessions,
+      "dsh:abc",
+      { kind: "single", seq: 2 },
+      NOW,
+      join(directory, "home"),
+    ),
   );
   expect(single.exitCode).toBe(0);
   expect(single.output).not.toContain("first decision");
@@ -367,3 +374,68 @@ test("sync scopes follow the harness selection and the session prefix", () => {
   expect(recallSyncScope("opencode:ses_1")).toEqual({ dsh: false, pi: false, opencode: true });
   expect(recallSyncScope("bare-id")).toEqual({ dsh: true, pi: true, opencode: true });
 });
+
+test("long sessions pull bounded pages with range and continuation metadata (Q3/R2)", async () => {
+  const lines = [header("big", "/proj")];
+  for (let seq = 1; seq <= 250; seq += 1) {
+    lines.push(userMessage(seq, NOW - DAY, `turn number ${seq} records the quarry decision`));
+  }
+  writeSession("s", "22222222-2222-3333-4444-555555555555", lines);
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncDshIndex(paths, sessions, NOW));
+  // Unspecified: the first 200 turns plus the returned range, total, and
+  // the next fromSeq. No silent newest-50 omission.
+  const first = await run(
+    recallSessionTurns(paths, sessions, "dsh:big", null, NOW, join(directory, "home")),
+  );
+  expect(first.exitCode).toBe(0);
+  expect(first.output).toContain("turn number 1 records");
+  expect(first.output).toContain("turn number 200 records");
+  expect(first.output).not.toContain("turn number 201 records");
+  expect(first.output).toContain("[dsh:big range 1-200 of 250, next fromSeq=201]");
+  // Explicit continuation: the rest, with no further next marker.
+  const rest = await run(
+    recallSessionTurns(
+      paths,
+      sessions,
+      "dsh:big",
+      { kind: "range", fromSeq: 201 },
+      NOW,
+      join(directory, "home"),
+    ),
+  );
+  expect(rest.exitCode).toBe(0);
+  expect(rest.output).toContain("turn number 201 records");
+  expect(rest.output).toContain("turn number 250 records");
+  expect(rest.output).toContain("[dsh:big range 201-250 of 250]");
+  expect(rest.output).not.toContain("next fromSeq");
+  // Explicit closed range: exactly the slice, still labeled.
+  const slice = await run(
+    recallSessionTurns(
+      paths,
+      sessions,
+      "dsh:big",
+      { kind: "range", fromSeq: 50, toSeq: 60 },
+      NOW,
+      join(directory, "home"),
+    ),
+  );
+  expect(slice.exitCode).toBe(0);
+  expect(slice.output).toContain("turn number 50 records");
+  expect(slice.output).toContain("turn number 60 records");
+  expect(slice.output).not.toContain("turn number 49 records");
+  expect(slice.output).not.toContain("turn number 61 records");
+  expect(slice.output).toContain("[dsh:big range 50-60 of 250]");
+  // Past the end: clean not-found, never an empty page with a footer.
+  const past = await run(
+    recallSessionTurns(
+      paths,
+      sessions,
+      "dsh:big",
+      { kind: "range", fromSeq: 251 },
+      NOW,
+      join(directory, "home"),
+    ),
+  );
+  expect(past.output).toBe("not-found");
+}, 60000);

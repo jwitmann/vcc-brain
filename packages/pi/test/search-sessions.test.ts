@@ -173,3 +173,61 @@ describe("helper failure and cancellation handling (R3)", () => {
     }
   }, 60000);
 });
+
+test("recall-session validates range inputs and passes range argv", async () => {
+  const tools = captureTools();
+  const recall = tools.get("vcc-brain-recall-session");
+  expect(recall).toBeDefined();
+  if (recall === undefined) return;
+  const dir = mkdtempSync(join(tmpdir(), "pi-helper-stub-"));
+  const stub = join(dir, "stub-helper.sh");
+  writeFileSync(stub, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+  chmodSync(stub, 0o755);
+  const previous = process.env.VCC_BRAIN_HELPER_BIN;
+  process.env.VCC_BRAIN_HELPER_BIN = stub;
+  try {
+    const badFrom = await recall.execute(
+      "t",
+      { sessionId: "pi:abc", fromSeq: "x" },
+      null,
+      null,
+      ctx(),
+    );
+    expect(badFrom.content[0]?.text).toContain("fromSeq must be a non-negative integer");
+    const dangling = await recall.execute(
+      "t",
+      { sessionId: "pi:abc", toSeq: "5" },
+      null,
+      null,
+      ctx(),
+    );
+    expect(dangling.content[0]?.text).toContain("required with toSeq");
+    const conflict = await recall.execute(
+      "t",
+      { sessionId: "pi:abc", seq: "1", fromSeq: "2" },
+      null,
+      null,
+      ctx(),
+    );
+    expect(conflict.content[0]?.text).toContain("cannot be combined");
+    const ranged = await recall.execute(
+      "t",
+      { sessionId: "pi:abc", fromSeq: "201", toSeq: "250" },
+      null,
+      null,
+      ctx(),
+    );
+    const lines = (ranged.content[0]?.text ?? "").split("\n").filter(line => line !== "");
+    expect(lines.slice(0, 2)).toEqual(["recall-cross", "recall"]);
+    expect(lines).toContain("pi:abc");
+    expect(lines).toContain("--from-seq");
+    expect(lines).toContain("--to-seq");
+    expect(lines.slice(-4)).toEqual(["--from-seq", "201", "--to-seq", "250"]);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.VCC_BRAIN_HELPER_BIN;
+    } else {
+      process.env.VCC_BRAIN_HELPER_BIN = previous;
+    }
+  }
+});

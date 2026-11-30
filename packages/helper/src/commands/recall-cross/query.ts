@@ -17,8 +17,10 @@ import type {
 import { Effect, FileSystem } from "effect";
 
 import type { CliContext } from "../../utils.ts";
+import { isRecord } from "../../utils.ts";
 import { normalizeProject } from "./dsh.ts";
 import {
+  coerceNumber,
   ensureRecallIndexPaths,
   openDatabase,
   type RecallIndexPaths,
@@ -329,14 +331,29 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
   }
 });
 
-// Full-text pull of one indexed session, newest-last. An optional `seq`
-// restores a single turn; otherwise every turn renders in order. Unknown
-// ids are a clean `not-found`, never a stack trace.
+// Bounded seq ranges for long sessions (Q3/R2). Seq is already public,
+// stable, and append-oriented, so it is the continuation mechanism — no
+// opaque cursor state. An unspecified pull returns the first 200 turns and
+// reports the returned range, total, and next fromSeq when more turns
+// exist; callers may request exact ranges directly. Single-turn pulls keep
+// their exact legacy output.
+export type RecallSelection =
+  | { readonly kind: "single"; readonly seq: number }
+  | { readonly kind: "range"; readonly fromSeq: number; readonly toSeq?: number }
+  | { readonly kind: "full" };
+
+// Default page: the first 200 turns, oldest first.
+export const RECALL_DEFAULT_PAGE_SIZE = 200;
+
+// Full-text pull of one indexed session, newest-last. A single selection
+// restores one turn; a range or an unspecified pull renders bounded pages
+// with range/total/continuation metadata. Unknown ids are a clean
+// `not-found`, never a stack trace.
 export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
   paths: RecallIndexPaths,
   sessionsRoot: string,
   sessionId: string,
-  seq: number | null,
+  selection: RecallSelection | null,
   now: number,
   home: string,
   opencodeDbPaths?: readonly string[],
@@ -377,22 +394,64 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
   }
   const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
   try {
-    const rows = db
-      .prepare(
-        seq === null
-          ? `SELECT ${SELECT_COLUMNS} FROM turns WHERE session_id = ? ORDER BY timestamp ASC, seq ASC LIMIT 200`
-          : `SELECT ${SELECT_COLUMNS} FROM turns WHERE session_id = ? AND CAST(seq AS INTEGER) = ? ORDER BY timestamp ASC, seq ASC LIMIT 200`,
-      )
-      .all(...(seq === null ? [sessionId] : [sessionId, seq]));
+    if (selection !== null && selection.kind === "single") {
+      const rows = db
+        .prepare(
+          `SELECT ${SELECT_COLUMNS} FROM turns WHERE session_id = ? AND CAST(seq AS INTEGER) = ? ORDER BY timestamp ASC, CAST(seq AS INTEGER) ASC LIMIT 200`,
+        )
+        .all(sessionId, selection.seq);
+      const records = collectRecords(rows);
+      if (records.length === 0) {
+        return { exitCode: 0 as const, output: "not-found" };
+      }
+      const blocks = records.map(
+        record =>
+          `[${record.sessionId}#seq=${record.seq}] (${record.harness}/${record.kind})\n${RECALL_CROSS_EXCERPT_HEADER} ${record.text}`,
+      );
+      return { exitCode: 0 as const, output: blocks.join("\n\n") };
+    }
+    const fromSeq = selection !== null && selection.kind === "range" ? selection.fromSeq : null;
+    const toSeq =
+      selection !== null && selection.kind === "range" ? (selection.toSeq ?? null) : null;
+    // Unspecified and full pulls carry no lower bound: harness seqs are
+    // not all 1-based (OpenCode starts at 0), and the legacy unbounded
+    // pull returned every row. Only explicit ranges filter.
+    const rangeParams: unknown[] = [sessionId];
+    let rangeSql = `SELECT ${SELECT_COLUMNS} FROM turns WHERE session_id = ?`;
+    if (fromSeq !== null) {
+      rangeSql += " AND CAST(seq AS INTEGER) >= ?";
+      rangeParams.push(fromSeq);
+    }
+    if (toSeq !== null) {
+      rangeSql += " AND CAST(seq AS INTEGER) <= ?";
+      rangeParams.push(toSeq);
+    }
+    // One extra row detects truncation without a second query; ordering
+    // is numeric so seq 10 follows seq 9, not seq 1.
+    rangeSql += ` ORDER BY timestamp ASC, CAST(seq AS INTEGER) ASC LIMIT ${RECALL_DEFAULT_PAGE_SIZE + 1}`;
+    const rows = db.prepare(rangeSql).all(...rangeParams);
     const records = collectRecords(rows);
     if (records.length === 0) {
       return { exitCode: 0 as const, output: "not-found" };
     }
-    const blocks = records.map(
+    const totalRow = db
+      .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ?")
+      .get(sessionId);
+    const total = isRecord(totalRow) ? coerceNumber(totalRow.n) : 0;
+    const truncated = records.length > RECALL_DEFAULT_PAGE_SIZE;
+    const shown = truncated ? records.slice(0, RECALL_DEFAULT_PAGE_SIZE) : records;
+    const seqs = shown.map(record => record.seq);
+    const min = Math.min(...seqs);
+    const max = Math.max(...seqs);
+    const blocks = shown.map(
       record =>
         `[${record.sessionId}#seq=${record.seq}] (${record.harness}/${record.kind})\n${RECALL_CROSS_EXCERPT_HEADER} ${record.text}`,
     );
-    return { exitCode: 0 as const, output: blocks.join("\n\n") };
+    const footer =
+      Number.isFinite(min) && Number.isFinite(max)
+        ? `[${sessionId} range ${min}-${max} of ${total}${truncated ? `, next fromSeq=${max + 1}` : ""}]`
+        : `[${sessionId} range ? of ${total}]`;
+    return { exitCode: 0 as const, output: `${blocks.join("\n\n")}\n\n${footer}` };
   } finally {
     db.close();
   }
@@ -461,13 +520,16 @@ export const recallCrossQuery = Effect.fn("recallCrossQuery")(function* (
 export const recallCrossRecall = Effect.fn("recallCrossRecall")(function* (
   context: CliContext,
   sessionId: string,
-  seq: number | null,
+  selection: RecallSelection | null,
   root: string | null,
   now: number,
   opencodeDbPaths?: readonly string[],
 ) {
   if (sessionId.trim() === "") {
-    return { exitCode: 2 as const, output: "Usage: recall-cross recall <session-id> [--seq N]" };
+    return {
+      exitCode: 2 as const,
+      output: "Usage: recall-cross recall <session-id> [--seq N | --from-seq N [--to-seq M]]",
+    };
   }
   const paths = recallIndexPaths(context.home);
   if (!(yield* recallIndexPresent(paths))) {
@@ -481,7 +543,7 @@ export const recallCrossRecall = Effect.fn("recallCrossRecall")(function* (
     paths,
     root ?? `${context.home}/.dsh/sessions`,
     sessionId,
-    seq,
+    selection,
     now,
     context.home,
     opencodeDbPaths,

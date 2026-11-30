@@ -189,14 +189,23 @@ export function registerPiRecallSession(pi: ExtensionAPI): void {
     label: "VCC Brain Recall Session",
     description:
       "Restore the full turns of one indexed past session by its stored session id "
-      + "(like pi:<id>, dsh:<uuid>, or opencode:ses_...), optionally a single turn by sequence number. "
+      + "(like pi:<id>, dsh:<uuid>, or opencode:ses_...), optionally a single turn by sequence number "
+      + "or a seq range via fromSeq/toSeq (e.g. the next fromSeq a truncated pull reports). "
+      + "Unspecified pulls return the first 200 turns with range, total, and continuation metadata. "
       + "Use vcc-brain-recall (not this tool) for the current conversation.",
     parameters: Type.Object({
       sessionId: Type.String(),
       seq: Type.Optional(Type.String()),
+      fromSeq: Type.Optional(Type.String()),
+      toSeq: Type.Optional(Type.String()),
     }),
     execute: async (_toolCallId, params, signal, _onUpdate, _ctx) => {
-      const input = params as { readonly sessionId?: unknown; readonly seq?: unknown };
+      const input = params as {
+        readonly sessionId?: unknown;
+        readonly seq?: unknown;
+        readonly fromSeq?: unknown;
+        readonly toSeq?: unknown;
+      };
       if (typeof input.sessionId !== "string" || input.sessionId.trim() === "") {
         return {
           content: [{ type: "text", text: "Missing required input: sessionId." }],
@@ -219,9 +228,57 @@ export function registerPiRecallSession(pi: ExtensionAPI): void {
         }
         sequence = String(input.seq).trim();
       }
+      let fromSeq: string | null = null;
+      let toSeq: string | null = null;
+      if (
+        (input.fromSeq !== undefined && input.fromSeq !== null && String(input.fromSeq) !== "")
+        || (input.toSeq !== undefined && input.toSeq !== null && String(input.toSeq) !== "")
+      ) {
+        if (
+          input.fromSeq === undefined
+          || input.fromSeq === null
+          || String(input.fromSeq).trim() === ""
+          || !/^\d+$/.test(String(input.fromSeq).trim())
+        ) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "Invalid input: fromSeq must be a non-negative integer and is required with toSeq.",
+              },
+            ],
+            details: null,
+          };
+        }
+        fromSeq = String(input.fromSeq).trim();
+        if (input.toSeq !== undefined && input.toSeq !== null && String(input.toSeq) !== "") {
+          if (!/^\d+$/.test(String(input.toSeq).trim())) {
+            return {
+              content: [
+                { type: "text", text: "Invalid input: toSeq must be a non-negative integer." },
+              ],
+              details: null,
+            };
+          }
+          toSeq = String(input.toSeq).trim();
+        }
+      }
+      if (sequence !== null && (fromSeq !== null || toSeq !== null)) {
+        return {
+          content: [
+            { type: "text", text: "Invalid input: seq cannot be combined with fromSeq/toSeq." },
+          ],
+          details: null,
+        };
+      }
       const invocation = ["recall-cross", "recall", input.sessionId.trim()];
       if (sequence !== null) {
         invocation.push("--seq", sequence);
+      } else if (fromSeq !== null) {
+        invocation.push("--from-seq", fromSeq);
+        if (toSeq !== null) {
+          invocation.push("--to-seq", toSeq);
+        }
       }
       try {
         const result = await runHelperBinary(invocation, { signal });

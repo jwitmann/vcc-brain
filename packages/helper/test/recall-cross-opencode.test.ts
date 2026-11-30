@@ -334,7 +334,15 @@ test("recall resolves the opaque pointer back to full text", async () => {
   // Both tool calls on one message survive (ordinal-keyed, CR1).
   expect(full.output).toContain("tool read");
   const single = await run(
-    recallSessionTurns(paths, sessions, "opencode:ses_aaa", 1, NOW, home(), [sourceDb]),
+    recallSessionTurns(
+      paths,
+      sessions,
+      "opencode:ses_aaa",
+      { kind: "single", seq: 1 },
+      NOW,
+      home(),
+      [sourceDb],
+    ),
   );
   expect(single.output).toContain("hexagonal layout chosen");
   expect(single.output).not.toContain("atlas decision was");

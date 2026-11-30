@@ -15,7 +15,11 @@ import { preamble } from "./commands/preamble.ts";
 import { projectInit } from "./commands/project/init.ts";
 import { projectStatus } from "./commands/project/status.ts";
 import { recallCrossForget, recallCrossIndex } from "./commands/recall-cross/index.ts";
-import { recallCrossQuery, recallCrossRecall } from "./commands/recall-cross/query.ts";
+import {
+  recallCrossQuery,
+  recallCrossRecall,
+  type RecallSelection,
+} from "./commands/recall-cross/query.ts";
 import { upgrade } from "./commands/upgrade.ts";
 import { userInit } from "./commands/user/init.ts";
 import { userStatus } from "./commands/user/status.ts";
@@ -255,21 +259,52 @@ export function runCli(
         });
       }
       if (arguments_[1] === "recall") {
+        const usage =
+          "Usage: recall-cross recall <session-id> [--seq N | --from-seq N [--to-seq M]]";
         const seqFlag = arguments_.indexOf("--seq");
+        const fromFlag = arguments_.indexOf("--from-seq");
+        const toFlag = arguments_.indexOf("--to-seq");
+        const flagValue = (flag: number): string | undefined =>
+          flag >= 0 ? (arguments_[flag + 1] as string | undefined) : undefined;
         if (
-          seqFlag >= 0
-          && (arguments_[seqFlag + 1] === undefined
-            || (arguments_[seqFlag + 1] as string).startsWith("--"))
+          (seqFlag >= 0
+            && (flagValue(seqFlag) === undefined || flagValue(seqFlag)!.startsWith("--")))
+          || (fromFlag >= 0
+            && (flagValue(fromFlag) === undefined || flagValue(fromFlag)!.startsWith("--")))
+          || (toFlag >= 0
+            && (flagValue(toFlag) === undefined || flagValue(toFlag)!.startsWith("--")))
         ) {
-          return { exitCode: 2, output: "Usage: recall-cross recall <session-id> [--seq N]" };
+          return { exitCode: 2, output: usage };
         }
-        let seq: number | null = null;
-        if (seqFlag >= 0) {
-          const parsed = Number.parseInt(arguments_[seqFlag + 1] as string, 10);
-          if (!Number.isInteger(parsed) || parsed < 0) {
-            return { exitCode: 2, output: "Usage: recall-cross recall <session-id> [--seq N]" };
+        if ((seqFlag >= 0 && (fromFlag >= 0 || toFlag >= 0)) || (toFlag >= 0 && fromFlag < 0)) {
+          return { exitCode: 2, output: usage };
+        }
+        const parseNonNegative = (value: string | undefined): number | null => {
+          if (value === undefined) {
+            return null;
           }
-          seq = parsed;
+          const parsed = Number.parseInt(value, 10);
+          if (!Number.isInteger(parsed) || parsed < 0) {
+            return null;
+          }
+          return parsed;
+        };
+        const seq = parseNonNegative(flagValue(seqFlag));
+        const fromSeq = parseNonNegative(flagValue(fromFlag));
+        const toSeq = parseNonNegative(flagValue(toFlag));
+        if (
+          (seqFlag >= 0 && seq === null)
+          || (fromFlag >= 0 && fromSeq === null)
+          || (toFlag >= 0 && toSeq === null)
+        ) {
+          return { exitCode: 2, output: usage };
+        }
+        let selection: RecallSelection | null = null;
+        if (seq !== null) {
+          selection = { kind: "single", seq };
+        } else if (fromSeq !== null) {
+          selection =
+            toSeq === null ? { kind: "range", fromSeq } : { kind: "range", fromSeq, toSeq };
         }
         const rootFlag = arguments_.indexOf("--root");
         if (
@@ -279,7 +314,8 @@ export function runCli(
         ) {
           return {
             exitCode: 2,
-            output: "Usage: recall-cross recall <session-id> [--root <path>] [--seq N]",
+            output:
+              "Usage: recall-cross recall <session-id> [--root <path>] [--seq N | --from-seq N [--to-seq M]]",
           };
         }
         const root =
@@ -288,20 +324,24 @@ export function runCli(
           (argument, at) =>
             at > 1
             && argument !== "--seq"
+            && argument !== "--from-seq"
+            && argument !== "--to-seq"
             && argument !== "--root"
             && (seqFlag < 0 || (at !== seqFlag && at !== seqFlag + 1))
+            && (fromFlag < 0 || (at !== fromFlag && at !== fromFlag + 1))
+            && (toFlag < 0 || (at !== toFlag && at !== toFlag + 1))
             && (rootFlag < 0 || (at !== rootFlag && at !== rootFlag + 1)),
         );
         const id = positional[0];
         if (id === undefined || positional.length > 1) {
-          return { exitCode: 2, output: "Usage: recall-cross recall <session-id> [--seq N]" };
+          return { exitCode: 2, output: usage };
         }
-        return yield* recallCrossRecall(context, id, seq, root, Date.now());
+        return yield* recallCrossRecall(context, id, selection, root, Date.now());
       }
       return {
         exitCode: 2,
         output:
-          "Usage: recall-cross index [--root <path>] | recall-cross forget [--harness dsh|opencode|pi] <session-id> | recall-cross query [--harness dsh|opencode|pi|all] <keywords> | recall-cross recall <session-id> [--seq N]",
+          "Usage: recall-cross index [--root <path>] | recall-cross forget [--harness dsh|opencode|pi] <session-id> | recall-cross query [--harness dsh|opencode|pi|all] <keywords> | recall-cross recall <session-id> [--seq N | --from-seq N [--to-seq M]]",
       };
     }
     if (arguments_.length !== 2) {

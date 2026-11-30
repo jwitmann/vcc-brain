@@ -564,3 +564,18 @@ function resolvePath(path: string): string {
   }
   throw new Error(`Unknown test path: ${path}`);
 }
+
+test("recall-cross recall rejects conflicting or incomplete range flags", async () => {
+  const both = await executeCli(
+    ["recall-cross", "recall", "pi:x", "--seq", "1", "--from-seq", "2"],
+    context,
+  );
+  expect(both.exitCode).toBe(2);
+  expect(both.output).toContain("--from-seq");
+  const dangling = await executeCli(["recall-cross", "recall", "pi:x", "--to-seq", "3"], context);
+  expect(dangling.exitCode).toBe(2);
+  expect(dangling.output).toContain("--from-seq");
+  const bad = await executeCli(["recall-cross", "recall", "pi:x", "--from-seq", "nope"], context);
+  expect(bad.exitCode).toBe(2);
+  expect(bad.output).toContain("Usage:");
+});

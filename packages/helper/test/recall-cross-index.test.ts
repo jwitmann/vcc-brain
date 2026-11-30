@@ -156,3 +156,57 @@ test("forget deletes rows with a log line, unknowns stay silent, mismatches fail
   const mismatch = await run(forgetSession(paths, "dsh:abc", { harness: "opencode", now: NOW }));
   expect(mismatch.exitCode).toBe(2);
 }, 15_000);
+
+test("forget tombstones before deleting: a failed log write deletes nothing (R6)", async () => {
+  writeSession("proj", "33333333-2222-3333-4444-555555555555", [
+    header("precious"),
+    userMessage(1, NOW - DAY, "do not lose me unless tombstoned"),
+  ]);
+  const home = join(directory, "home");
+  const paths = recallIndexPaths(home);
+  await run(syncDshIndex(paths, sessions, NOW));
+  // A directory at the log path: the append fails, so the forget must
+  // abort with a non-zero exit and leave every row intact.
+  mkdirSync(paths.forgetLog, { recursive: true });
+  const failed = await run(forgetSession(paths, "dsh:precious", { now: NOW }));
+  expect(failed.exitCode).toBe(2);
+  expect(failed.output).toContain("tombstone");
+  const sqlite = await import("node:sqlite");
+  const db = new sqlite.DatabaseSync(paths.sqlite);
+  try {
+    const rows = db.prepare("SELECT text FROM turns").all() as Array<{ text: string }>;
+    expect(rows.map(row => row.text)).toEqual(["do not lose me unless tombstoned"]);
+  } finally {
+    db.close();
+  }
+}, 15_000);
+
+test("concurrent forgets both land tombstones without losing rows or lines (R6)", async () => {
+  writeSession("proj", "44444444-2222-3333-4444-555555555555", [
+    header("shared"),
+    userMessage(1, NOW - DAY, "forgotten together"),
+  ]);
+  const home = join(directory, "home");
+  const paths = recallIndexPaths(home);
+  await run(syncDshIndex(paths, sessions, NOW));
+  const [first, second] = await Promise.all([
+    run(forgetSession(paths, "dsh:shared", { now: NOW })),
+    run(forgetSession(paths, "dsh:shared", { now: NOW })),
+  ]);
+  expect(first.exitCode).toBe(0);
+  expect(second.exitCode).toBe(0);
+  const { readFileSync } = await import("node:fs");
+  const lines = readFileSync(paths.forgetLog, "utf8")
+    .split("\n")
+    .filter(line => line.includes('"sessionId":"dsh:shared"'));
+  // Append-only: neither concurrent forget clobbers the other's line.
+  expect(lines.length).toBe(2);
+  const sqlite = await import("node:sqlite");
+  const db = new sqlite.DatabaseSync(paths.sqlite);
+  try {
+    const rows = db.prepare("SELECT * FROM turns").all() as unknown[];
+    expect(rows).toEqual([]);
+  } finally {
+    db.close();
+  }
+}, 15_000);
