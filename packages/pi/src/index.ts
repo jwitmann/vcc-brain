@@ -9,6 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import packageJson from "../package.json" with { type: "json" };
 import { registerCommands } from "./commands.ts";
+import { maybeTrimPiContext, registerPiContextManagement } from "./context-handler.ts";
 
 export default function operatorPi(pi: ExtensionAPI): void {
   let message: Awaited<ReturnType<typeof renderMessage>> | null = null;
@@ -18,6 +19,7 @@ export default function operatorPi(pi: ExtensionAPI): void {
   const detail = installationDetail(import.meta.url);
 
   registerCommands(pi);
+  registerPiContextManagement(pi);
 
   pi.on("context", async (event, context) => {
     try {
@@ -30,6 +32,15 @@ export default function operatorPi(pi: ExtensionAPI): void {
           "VCC Brain memory failed to load. The agent is attempting to recover.",
           "error",
         );
+      }
+      try {
+        await maybeTrimPiContext(
+          event.messages as Parameters<typeof maybeTrimPiContext>[0],
+          context,
+        );
+      } catch {
+        // Trim is best-effort: a failed pass leaves the messages intact and
+        // the preamble below still applies.
       }
       return { messages: [message.value, ...event.messages] };
     } catch (cause) {

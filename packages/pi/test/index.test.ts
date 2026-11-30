@@ -19,6 +19,10 @@ type TestContext = {
   readonly cwd: string;
   readonly hasUI: boolean;
   readonly abort: ReturnType<typeof vi.fn>;
+  readonly sessionManager: {
+    readonly getSessionId: ReturnType<typeof vi.fn>;
+    readonly getSessionDir: ReturnType<typeof vi.fn>;
+  };
   readonly ui: {
     readonly notify: ReturnType<typeof vi.fn>;
     readonly setStatus: ReturnType<typeof vi.fn>;
@@ -144,6 +148,7 @@ function createExtension(): {
   operatorPi({
     on: (event: string, handler: unknown) => handlers.set(event, handler),
     registerCommand: vi.fn(),
+    registerTool: vi.fn(),
   } as unknown as ExtensionAPI);
   return {
     context: handlers.get("context") as ContextHandler,
@@ -157,6 +162,10 @@ function createContext(): TestContext {
     cwd: "/project",
     hasUI: true,
     abort: vi.fn(),
+    sessionManager: {
+      getSessionId: vi.fn(() => "test-session"),
+      getSessionDir: vi.fn(() => "/tmp/pi-test-session"),
+    },
     ui: {
       notify: vi.fn(),
       setStatus: vi.fn(),
