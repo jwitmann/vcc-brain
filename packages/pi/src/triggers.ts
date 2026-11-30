@@ -52,7 +52,7 @@ export async function maybeRequestCompaction(
 ): Promise<{ readonly requested: boolean }> {
   let config: PiContextManagementConfig;
   try {
-    config = await loadPiContextConfig(homedir());
+    config = await loadPiContextConfig(homedir(), undefined);
   } catch {
     return { requested: false };
   }

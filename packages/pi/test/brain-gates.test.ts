@@ -74,13 +74,18 @@ describe("context-management Brain gates", () => {
       bigToolResult(),
       bigToolResult(),
     ].flat();
-    await maybeTrimPiContext(first as never, gateContext(95000) as never, runtime);
+    await maybeTrimPiContext(first as never, gateContext(95000) as never, runtime, undefined);
     expect(JSON.stringify(first)).not.toContain("omitted-");
     const refused = await readFile(receiptPath(), "utf8");
     expect(refused).toContain('"kind":"refusal"');
     expect(refused).toContain('"reason":"brain-unavailable"');
     // A second gated pass adds no second receipt line.
-    await maybeTrimPiContext(bigToolResult() as never, gateContext(95000) as never, runtime);
+    await maybeTrimPiContext(
+      bigToolResult() as never,
+      gateContext(95000) as never,
+      runtime,
+      undefined,
+    );
     const again = await readFile(receiptPath(), "utf8");
     expect(again).toBe(refused);
   });
@@ -98,7 +103,7 @@ describe("context-management Brain gates", () => {
     // refusal mark suppresses the second receipt line.
     runtime = createPiSessionRuntime();
     const messages = [bigToolResult()];
-    await maybeTrimPiContext(messages as never, gateContext(95000) as never, runtime);
+    await maybeTrimPiContext(messages as never, gateContext(95000) as never, runtime, undefined);
     const log = await readFile(receiptPath(), "utf8");
     expect(log.trim().split("\n")).toHaveLength(1);
   });
@@ -115,7 +120,7 @@ describe("context-management Brain gates", () => {
       bigToolResult(),
       bigToolResult(),
     ].flat();
-    await maybeTrimPiContext(messages as never, gateContext(95000) as never, runtime);
+    await maybeTrimPiContext(messages as never, gateContext(95000) as never, runtime, undefined);
     expect(JSON.stringify(messages)).toContain("omitted-");
   });
 
@@ -129,7 +134,7 @@ describe("context-management Brain gates", () => {
       bigToolResult(),
       bigToolResult(),
     ].flat();
-    await maybeTrimPiContext(messages as never, gateContext(10000) as never, runtime);
+    await maybeTrimPiContext(messages as never, gateContext(10000) as never, runtime, undefined);
     expect(JSON.stringify(messages)).not.toContain("omitted-");
   });
 
@@ -143,7 +148,7 @@ describe("context-management Brain gates", () => {
       bigToolResult(),
       bigToolResult(),
     ].flat();
-    await maybeTrimPiContext(messages as never, gateContext(null) as never, runtime);
+    await maybeTrimPiContext(messages as never, gateContext(null) as never, runtime, undefined);
     expect(JSON.stringify(messages)).not.toContain("omitted-");
   });
 
@@ -157,7 +162,7 @@ describe("context-management Brain gates", () => {
       bigToolResult(),
       bigToolResult(),
     ].flat();
-    await maybeTrimPiContext(messages as never, gateContext(95000) as never, runtime);
+    await maybeTrimPiContext(messages as never, gateContext(95000) as never, runtime, undefined);
     const receipt = await readFile(receiptPath(), "utf8");
     const line = JSON.parse(receipt.trim().split("\n").pop() ?? "{}") as Record<string, unknown>;
     // `tokens` replays as the fired marker on hydration; it must be the
@@ -186,8 +191,8 @@ describe("context-management Brain gates", () => {
       bigToolResult(),
     ].flat();
     await Promise.all([
-      maybeTrimPiContext(first as never, gateContext(95000) as never, runtime),
-      maybeTrimPiContext(second as never, gateContext(95000) as never, runtime),
+      maybeTrimPiContext(first as never, gateContext(95000) as never, runtime, undefined),
+      maybeTrimPiContext(second as never, gateContext(95000) as never, runtime, undefined),
     ]);
     // Both passes resolve and both insert omission notices; the shared
     // omission index stays readable through the recovery tool path.

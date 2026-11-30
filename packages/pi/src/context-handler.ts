@@ -95,10 +95,10 @@ export function piSettingsFile(home: string): string {
 // independent reads would have produced.
 export function memoPiSettingsBlock(
   home: string,
-  read: (home: string) => Promise<unknown> = readPiVccBrainBlock,
+  read: ((home: string) => Promise<unknown>) | undefined,
 ): () => Promise<unknown> {
   let cached: Promise<unknown> | null = null;
-  return () => (cached ??= read(home));
+  return () => (cached ??= (read ?? readPiVccBrainBlock)(home));
 }
 
 // Single settings-file reader for the `vcc-brain` object. Both the
@@ -141,9 +141,9 @@ export async function readPiVccBrainBlock(home: string): Promise<unknown> {
 
 export async function loadPiContextConfig(
   home: string = homedir(),
-  loadBlock: () => Promise<unknown> = () => readPiVccBrainBlock(home),
+  loadBlock: (() => Promise<unknown>) | undefined,
 ): Promise<PiContextManagementConfig> {
-  const block = await loadBlock();
+  const block = await (loadBlock ?? (() => readPiVccBrainBlock(home)))();
   const management =
     typeof block === "object" && block !== null && "contextManagement" in block
       ? (block as { readonly contextManagement?: unknown }).contextManagement
@@ -470,17 +470,14 @@ export async function maybeTrimPiContext(
   messages: ToolResultMessage[],
   context: ExtensionContext,
   runtime: PiSessionRuntime,
-  loadBlock?: () => Promise<unknown>,
+  loadBlock: (() => Promise<unknown>) | undefined,
 ): Promise<void> {
   let config: PiContextManagementConfig;
   try {
     // A provided loader shares the event's single settings read (P3);
     // without one the loader reads the file itself, as on trigger and
     // compaction events where one read per event is already the case.
-    config =
-      loadBlock === undefined
-        ? await loadPiContextConfig()
-        : await loadPiContextConfig(homedir(), loadBlock);
+    config = await loadPiContextConfig(homedir(), loadBlock);
   } catch (cause) {
     notifyConfigError(context, cause);
     return;

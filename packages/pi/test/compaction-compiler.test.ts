@@ -127,13 +127,13 @@ describe("compilePiCompaction", () => {
   // Success-case inputs must beat the framing overhead (header + recall
   // guide): the tool result carries a realistic bulky log that excerpts
   // down, which is exactly when compilation shrinks.
-  const bulkyLog = `${" INFO build src/module/file.ts:123 ok\n".repeat(120)}`;
+  const bulkyLog = " INFO build src/module/file.ts:123 ok\n".repeat(120);
   const messages = [
     userMessage("summarize the build output"),
     toolResultMessage(bulkyLog),
   ] as readonly unknown[];
 
-  it("compiles a framed checkpoint smaller than the request", () => {
+  it("compiles a framed checkpoint smaller than the discarded range", () => {
     const compiled = compilePiCompaction(messages, undefined, resolvePiCompilerConfig());
     if (compiled === undefined) throw new Error("expected a checkpoint");
     expect(compiled.summary).toContain("[vcc-compaction");

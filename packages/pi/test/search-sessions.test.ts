@@ -98,7 +98,10 @@ describe("vcc-brain-recall-session validation", () => {
   });
 
   test("runHelperBinary reports missing helper without throwing", async () => {
-    const result = await runHelperBinary(["recall-cross", "query", "zzz-no-match-implausible"]);
+    const result = await runHelperBinary(
+      ["recall-cross", "query", "zzz-no-match-implausible"],
+      null,
+    );
     expect(typeof result.exitCode).toBe("number");
     expect(typeof result.output).toBe("string");
   });
@@ -164,7 +167,7 @@ describe("helper failure and cancellation handling (R3)", () => {
   test("oversized output fails with a truncation diagnostic", async () => {
     const stub = stubHelper("#!/bin/sh\nhead -c 5000000 /dev/zero | tr '\\0' 'x'\n");
     try {
-      const result = await runHelperBinary(["recall-cross", "query", "x"]);
+      const result = await runHelperBinary(["recall-cross", "query", "x"], null);
       expect(result.exitCode).not.toBe(0);
       expect(result.output).toContain("exceeded");
       expect(result.output).toContain("Narrow the request");
@@ -231,3 +234,31 @@ test("recall-session validates range inputs and passes range argv", async () => 
     }
   }
 });
+
+test("aborting during an active run cancels the helper child", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-helper-stub-"));
+  const stub = join(dir, "stub-helper.sh");
+  writeFileSync(stub, "#!/bin/sh\nsleep 30\nexit 0\n");
+  chmodSync(stub, 0o755);
+  const previous = process.env.VCC_BRAIN_HELPER_BIN;
+  process.env.VCC_BRAIN_HELPER_BIN = stub;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 100);
+  const started = Date.now();
+  try {
+    const result = await runHelperBinary(["recall-cross", "query", "x"], {
+      signal: controller.signal,
+    });
+    expect(result.cancelled).toBe(true);
+    expect(result.output).toContain("cancelled");
+    // The sleeping child was killed, not awaited to its 30s exit.
+    expect(Date.now() - started).toBeLessThan(10_000);
+  } finally {
+    clearTimeout(timer);
+    if (previous === undefined) {
+      delete process.env.VCC_BRAIN_HELPER_BIN;
+    } else {
+      process.env.VCC_BRAIN_HELPER_BIN = previous;
+    }
+  }
+}, 15000);

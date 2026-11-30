@@ -54,7 +54,7 @@ function isBufferOverflow(error: unknown): boolean {
 // presenting partial stdout as a clean answer. Exported for tests.
 export function runHelperBinary(
   argument_: readonly string[],
-  options?: { readonly signal?: unknown },
+  options: { readonly signal: unknown } | null,
 ): Promise<HelperRunResult> {
   const bin = process.env.VCC_BRAIN_HELPER_BIN ?? HELPER_BIN;
   const signal = asAbortSignal(options?.signal);

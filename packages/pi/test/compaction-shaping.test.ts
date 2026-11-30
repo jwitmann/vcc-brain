@@ -20,7 +20,7 @@ import {
 // Override inputs must beat the framing overhead (header + recall guide):
 // the tool result carries a realistic bulky log that excerpts down, which
 // is exactly when verbatim compilation shrinks.
-const bulkyLog = `${" INFO build src/module/file.ts:123 ok\n".repeat(120)}`;
+const bulkyLog = " INFO build src/module/file.ts:123 ok\n".repeat(120);
 
 describe("piCompactionCause", () => {
   test("maps Pi reasons onto receipt causes", () => {
@@ -672,4 +672,23 @@ describe("pi-tuck deferral", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("pi-tuck detection follows an overridden agent directory (H8)", async () => {
+  const { isPiTuckPresent } = await import("../src/compaction-shaping.ts");
+  const { writeFile, mkdir } = await import("node:fs/promises");
+  const localHome = await mkdtemp(join(tmpdir(), "pi-tuck-override-"));
+  try {
+    const custom = join(localHome, "custom-agent");
+    await mkdir(custom, { recursive: true });
+    await writeFile(join(custom, "pi-tuck.json"), "{}");
+    // Default location has no marker; only the override does.
+    vi.stubEnv("HOME", localHome);
+    vi.stubEnv("PI_CODING_AGENT_DIR", custom);
+    expect(isPiTuckPresent(undefined)).toBe(true);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(localHome, "empty-agent"));
+    expect(isPiTuckPresent(undefined)).toBe(false);
+  } finally {
+    await rm(localHome, { recursive: true, force: true });
+  }
 });

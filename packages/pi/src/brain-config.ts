@@ -106,12 +106,12 @@ export function parsePiPreambleRefreshBlock(
 // wrong-typed values throws fail-loud, matching loadPiContextConfig.
 export async function loadPiBrainConfigs(
   home: string = homedir(),
-  loadBlock: () => Promise<unknown> = () => readPiVccBrainBlock(home),
+  loadBlock: (() => Promise<unknown>) | undefined,
 ): Promise<{
   readonly brainUpdates: PiBrainUpdatesConfig;
   readonly preambleRefresh: PiPreambleRefreshConfig;
 }> {
-  const brain = await loadBlock();
+  const brain = await (loadBlock ?? (() => readPiVccBrainBlock(home)))();
   if (brain === undefined) {
     return {
       brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,

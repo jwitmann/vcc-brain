@@ -69,7 +69,7 @@ describe("parsePiPreambleRefreshBlock", () => {
 
 describe("loadPiBrainConfigs", () => {
   test("missing settings file means both defaults", async () => {
-    const configs = await loadPiBrainConfigs(home);
+    const configs = await loadPiBrainConfigs(home, undefined);
     expect(configs).toEqual({
       brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
       preambleRefresh: DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,
@@ -83,7 +83,7 @@ describe("loadPiBrainConfigs", () => {
         preambleRefresh: { enabled: true },
       },
     });
-    const configs = await loadPiBrainConfigs(home);
+    const configs = await loadPiBrainConfigs(home, undefined);
     expect(configs).toEqual({
       brainUpdates: { enabled: true, toolCallThreshold: 3 },
       preambleRefresh: { enabled: true },
@@ -94,9 +94,9 @@ describe("loadPiBrainConfigs", () => {
     const { writeFile, mkdir } = await import("node:fs/promises");
     await mkdir(join(home, ".pi", "agent"), { recursive: true });
     await writeFile(join(home, ".pi", "agent", "settings.json"), "{nope");
-    await expect(loadPiBrainConfigs(home)).rejects.toThrow("not valid JSON");
+    await expect(loadPiBrainConfigs(home, undefined)).rejects.toThrow("not valid JSON");
     await writeSettings({ "vcc-brain": { brainUpdates: { enabled: "yes" } } });
-    await expect(loadPiBrainConfigs(home)).rejects.toThrow("brainUpdates.enabled");
+    await expect(loadPiBrainConfigs(home, undefined)).rejects.toThrow("brainUpdates.enabled");
   });
 });
 
@@ -106,7 +106,9 @@ describe("settings-file errors and agent directory (R5/H8)", () => {
     // A directory at the settings path: readFile fails with EISDIR, a
     // real I/O error that must not silently disable features.
     await mkdir(join(home, ".pi", "agent", "settings.json"), { recursive: true });
-    await expect(loadPiBrainConfigs(home)).rejects.toThrow("cannot read Pi settings file");
+    await expect(loadPiBrainConfigs(home, undefined)).rejects.toThrow(
+      "cannot read Pi settings file",
+    );
   });
 
   test("PI_CODING_AGENT_DIR override moves the settings file", async () => {
@@ -120,7 +122,7 @@ describe("settings-file errors and agent directory (R5/H8)", () => {
     const previous = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = custom;
     try {
-      const configs = await loadPiBrainConfigs(home);
+      const configs = await loadPiBrainConfigs(home, undefined);
       expect(configs.brainUpdates).toEqual({ enabled: true, toolCallThreshold: 3 });
     } finally {
       if (previous === undefined) {
@@ -135,7 +137,7 @@ describe("settings-file errors and agent directory (R5/H8)", () => {
     const previous = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = join(home, "empty-agent");
     try {
-      const configs = await loadPiBrainConfigs(home);
+      const configs = await loadPiBrainConfigs(home, undefined);
       expect(configs).toEqual({
         brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
         preambleRefresh: DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,

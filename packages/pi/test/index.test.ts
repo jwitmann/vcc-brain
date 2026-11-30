@@ -352,3 +352,71 @@ test("a Brain deleted mid-session fails closed on the next cache-served event", 
     await rm(sessionDir, { recursive: true, force: true });
   }
 });
+
+test("a reminder rides one request only; the refreshed cache stays clean (H7 next event)", async () => {
+  const home = await mkdtemp(join(tmpdir(), "pi-h7-home-"));
+  const project = await mkdtemp(join(tmpdir(), "pi-h7-proj-"));
+  const sessionDir = await mkdtemp(join(tmpdir(), "pi-h7-session-"));
+  try {
+    await mkdir(join(home, ".pi", "agent"), { recursive: true });
+    await writeFile(
+      join(home, ".pi", "agent", "settings.json"),
+      JSON.stringify({
+        "vcc-brain": {
+          preambleRefresh: { enabled: true },
+          brainUpdates: { enabled: true, toolCallThreshold: 1 },
+        },
+      }),
+    );
+    await mkdir(join(project, ".vcc-brain-shared"), { recursive: true });
+    const brainFile = join(project, ".vcc-brain-shared", "vcc-brain.md");
+    await writeFile(brainFile, "# brain v1\n");
+    vi.stubEnv("HOME", home);
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble
+      .mockReturnValueOnce({ loaded: true, initialized: true, content: "preamble-v1" })
+      .mockReturnValue({ loaded: true, initialized: true, content: "preamble-v2" });
+    const extension = await createExtension();
+    const pair = (id: string) => [
+      { role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: {} }] },
+      {
+        role: "toolResult",
+        toolCallId: id,
+        isError: false,
+        content: [{ type: "text", text: "out" }],
+      },
+    ];
+    const context = {
+      ...createContext(),
+      cwd: project,
+      getContextUsage: () => ({ tokens: 50000, contextWindow: 100000 }),
+      sessionManager: {
+        getSessionId: () => "h7-session",
+        getSessionDir: () => sessionDir,
+      },
+    } as unknown as TestContext;
+    // Seed: baseline preamble, no reminder.
+    const seeded = await extension.context({ messages: [] }, context);
+    expect(seeded.messages[0]).toMatchObject({ content: [{ text: "preamble-v1" }] });
+    // Brain moves: refresh fires and caches the reminder-free v2 base.
+    await writeFile(brainFile, "# brain v2\n");
+    const future = new Date(Date.now() + 60000);
+    const { utimes } = await import("node:fs/promises");
+    await utimes(brainFile, future, future);
+    const refreshed = await extension.context({ messages: pair("a") }, context);
+    expect(refreshed.messages[0]).toMatchObject({ content: [{ text: "preamble-v2" }] });
+    expect(JSON.stringify(refreshed.messages[0])).not.toContain("brain-update-reminder");
+    // Work crosses the threshold: the reminder rides this request only.
+    const reminded = await extension.context({ messages: [...pair("a"), ...pair("b")] }, context);
+    expect(JSON.stringify(reminded.messages[0])).toContain("brain-update-reminder");
+    // Next event: no reminder, still the cached fresh base, no re-render.
+    const next = await extension.context({ messages: [...pair("a"), ...pair("b")] }, context);
+    expect(JSON.stringify(next.messages[0])).not.toContain("brain-update-reminder");
+    expect(next.messages[0]).toMatchObject({ content: [{ text: "preamble-v2" }] });
+    expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    await rm(project, { recursive: true, force: true });
+    await rm(sessionDir, { recursive: true, force: true });
+  }
+});

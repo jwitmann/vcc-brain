@@ -133,7 +133,7 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
   pi.on("session_before_compact", async (event, context) => {
     let config: PiContextManagementConfig;
     try {
-      config = await loadPiContextConfig(homedir());
+      config = await loadPiContextConfig(homedir(), undefined);
     } catch {
       return;
     }
@@ -204,7 +204,7 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
   pi.on("session_compact", async (event, context) => {
     let config: PiContextManagementConfig;
     try {
-      config = await loadPiContextConfig(homedir());
+      config = await loadPiContextConfig(homedir(), undefined);
     } catch {
       return;
     }

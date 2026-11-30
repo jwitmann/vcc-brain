@@ -1,7 +1,7 @@
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { stat } from "node:fs/promises";
 
 import { loadMemorySnapshot } from "@jwitmann/vcc-brain-core/memory/load";
 import { resolveBrainRoots } from "@jwitmann/vcc-brain-core/memory/roots";
@@ -46,7 +46,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
   // silently vanish on a transient error.
   let contextManagement: { readonly mode: "full" | "vcc" } | null = null;
   try {
-    contextManagement = await loadPiContextConfig();
+    contextManagement = await loadPiContextConfig(homedir(), undefined);
   } catch {
     contextManagement = null;
   }
@@ -129,7 +129,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
       }
       // One settings read per event (P3): trim and refresh/reminders
       // share this memoized block instead of parsing the file twice.
-      const loadSettingsBlock = memoPiSettingsBlock(homedir());
+      const loadSettingsBlock = memoPiSettingsBlock(homedir(), undefined);
       try {
         await maybeTrimPiContext(
           event.messages as Parameters<typeof maybeTrimPiContext>[0],
@@ -200,7 +200,18 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
             setPiBrainAvailable(runtime, sessionID, initialized);
             pending = Promise.resolve(message);
           }
-          if (composed.content !== message.text) {
+          // A refresh that proved the Brain unreadable (failed fingerprint
+          // or unloaded fresh render) cleared availability but not the
+          // cache: evict a previously-initialized cache so the next event
+          // re-renders fresh instead of serving the stale preamble and
+          // skipping root revalidation forever. A never-initialized
+          // canonical diagnostic cache stays cached (existing behavior).
+          const baseText = message.text;
+          if (message.initialized && !isPiBrainAvailable(runtime, sessionID)) {
+            message = null;
+            pending = null;
+          }
+          if (composed.content !== baseText || message === null) {
             prepend = {
               role: "user" as const,
               content: [{ type: "text" as const, text: composed.content }],

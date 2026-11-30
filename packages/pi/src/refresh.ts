@@ -127,16 +127,13 @@ export type PiRefreshOptions = {
 export async function maybeRefreshPiPreambleAndRemind(
   options: PiRefreshOptions,
   runtime: PiSessionRuntime,
-  loadBlock?: () => Promise<unknown>,
+  loadBlock: (() => Promise<unknown>) | undefined,
 ): Promise<{ readonly content: string; readonly refreshed: boolean; readonly cacheable: string }> {
   const baseContent = options.baseContent;
   const base = { content: baseContent, refreshed: false, cacheable: baseContent };
   let configs: Awaited<ReturnType<typeof loadPiBrainConfigs>>;
   try {
-    configs =
-      loadBlock === undefined
-        ? await loadPiBrainConfigs(options.homeDirectory)
-        : await loadPiBrainConfigs(options.homeDirectory, loadBlock);
+    configs = await loadPiBrainConfigs(options.homeDirectory, loadBlock);
   } catch {
     return base;
   }
