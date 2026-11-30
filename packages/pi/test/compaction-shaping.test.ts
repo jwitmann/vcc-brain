@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +56,7 @@ describe("registerPiCompactionShaping", () => {
   function shapeContext() {
     return {
       hasUI: false,
+      getContextUsage: () => ({ tokens: 12000, contextWindow: 100000, percent: 12 }),
       sessionManager: {
         getSessionId: () => "shape-session",
         getSessionDir: () => dir,
@@ -221,6 +223,7 @@ describe("verbatim override receipts", () => {
   function shapeContext() {
     return {
       hasUI: false,
+      getContextUsage: () => ({ tokens: 10000, contextWindow: 100000, percent: 10 }),
       sessionManager: {
         getSessionId: () => "verbatim-session",
         getSessionDir: () => dir,
@@ -399,6 +402,57 @@ describe("verbatim override receipts", () => {
     ]);
   });
 
+  test("vcc mode holsters the override for the external engine", async () => {
+    await enable();
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(
+      join(home, ".pi", "agent", "settings.json"),
+      JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true, mode: "vcc" } } }),
+    );
+    withBrain();
+    const handlers = extension();
+    const before = handlers.get("session_before_compact") as (
+      event: unknown,
+      context: unknown,
+    ) => Promise<unknown>;
+    expect(await before(beforeEvent(), shapeContext())).toBe(undefined);
+    expect(existsSync(join(dir, "vcc-brain", "checkpoint-maps", "verbatim-session.json"))).toBe(
+      false,
+    );
+  });
+
+  test("host failure records backoff; success clears it", async () => {
+    await enable();
+    withBrain();
+    const handlers = extension();
+    const failed = handlers.get("session_compact_failed") as (
+      event: unknown,
+      context: unknown,
+    ) => Promise<unknown>;
+    await failed({ type: "session_compact_failed", reason: "threshold" }, shapeContext());
+    expect(runtime.lastCompactionFailure.has("verbatim-session")).toBe(true);
+    const after = handlers.get("session_compact") as (
+      event: unknown,
+      context: unknown,
+    ) => Promise<unknown>;
+    await after(
+      {
+        type: "session_compact",
+        compactionEntry: { summary: "host summary", tokensBefore: 10000 },
+        fromExtension: false,
+        reason: "threshold",
+        willRetry: false,
+      },
+      shapeContext(),
+    );
+    expect(runtime.lastCompactionFailure.has("verbatim-session")).toBe(false);
+    const receipt = await readFile(
+      join(dir, "vcc-brain", "receipts", "verbatim-session.log"),
+      "utf8",
+    );
+    expect(receipt).toContain('"engine":"unknown"');
+  });
+
   test("failed compaction drops the pending override", async () => {
     await enable();
     withBrain();
@@ -471,6 +525,7 @@ describe("pi-tuck deferral", () => {
   function shapeContext(dir: string) {
     return {
       hasUI: false,
+      getContextUsage: () => ({ tokens: 10000, contextWindow: 100000, percent: 10 }),
       sessionManager: {
         getSessionId: () => "tuck-session",
         getSessionDir: () => dir,

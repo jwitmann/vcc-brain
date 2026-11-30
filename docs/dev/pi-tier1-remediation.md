@@ -543,5 +543,6 @@ Options:
 ## Implementation progress
 
 - Phase 1 (done): session runtime + Brain gates + serialization + stale-render guards. Residual known limitation: with refresh disabled, a Brain deleted mid-session stays marked available until a fresh render proves otherwise (no per-event disk re-read by design; refresh-enabled setups self-heal through the fingerprint plus fresh-render clearing). Scheduled for the Phase 3 pipeline / Phase 5 hardening, which own availability revalidation.
-- Phase 2 (done, this commit): recall identity + stable pointers + mapping persistence + tool rewrite. Residual known limitations: context edits are not applied at resolve time (recall renders entries as stored; same as the snapshot model it replaces); mapping install depends on the live-projection/message-reference contract with the host (a diverged projection installs nothing and recall degrades honestly).
-- Phases 3–5: not started.
+- Phase 2 (done): recall identity + stable pointers + mapping persistence + tool rewrite. Residual known limitations: context edits are not applied at resolve time (recall renders entries as stored; same as the snapshot model it replaces); mapping install depends on the live-projection/message-reference contract with the host (a diverged projection installs nothing and recall degrades honestly).
+- Phase 3 (done, this commit): trim/threshold pipeline, trigger hydration + failure/backoff/dispatch state, receipt estimates, `vcc` mode split.
+- Phases 4–5: not started.

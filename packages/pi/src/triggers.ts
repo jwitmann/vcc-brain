@@ -9,11 +9,13 @@ import {
 import { DEFAULT_BRAIN_PATHS } from "@jwitmann/vcc-brain-core/memory/roots";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import type { PiContextManagementConfig } from "./context-config.ts";
+import { isFullPiContextMode, type PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
 import {
   ensurePiBrainRefusal,
+  ensurePiSessionHydrated,
   isPiBrainAvailable,
+  piShouldSuppressCompactionRequest,
   piSessionDir,
   piSessionID,
   type PiSessionRuntime,
@@ -65,11 +67,18 @@ export async function maybeRequestCompaction(
   if (sessionDir === null) {
     return { requested: false };
   }
+  const receiptRoot = piStateRoots(sessionDir).receiptRoot;
+  await ensurePiSessionHydrated(runtime, receiptRoot, piStateRoots(sessionDir).base, sessionID);
   if (!isPiBrainAvailable(runtime, sessionID)) {
-    await ensurePiBrainRefusal(runtime, piStateRoots(sessionDir).receiptRoot, sessionID);
+    await ensurePiBrainRefusal(runtime, receiptRoot, sessionID);
     return { requested: false };
   }
-  const usage = context.getContextUsage();
+  let usage: ReturnType<ExtensionContext["getContextUsage"]>;
+  try {
+    usage = context.getContextUsage();
+  } catch {
+    return { requested: false };
+  }
   if (usage === undefined || usage === null || usage.tokens === null) {
     return { requested: false };
   }
@@ -85,15 +94,38 @@ export async function maybeRequestCompaction(
       compactFloorTokens: config.compactFloorTokens,
     },
   );
-  runtime.triggerState.set(sessionID, decision.state);
   if (decision.fire === null) {
+    runtime.triggerState.set(sessionID, decision.state);
     return { requested: false };
   }
+  if (
+    piShouldSuppressCompactionRequest(
+      runtime,
+      sessionID,
+      usage.tokens,
+      usage.contextWindow,
+      Date.now(),
+    )
+  ) {
+    runtime.triggerState.set(sessionID, decision.state);
+    return { requested: false };
+  }
+  // In "vcc" mode the external engine owns shaping: the request itself is
+  // still ours (the engine never schedules), but it rides without our
+  // custom instructions so the owning hook shapes the summary.
+  // `compact` takes all-optional options, so explicit undefined selects
+  // the unshaped path with one call shape.
+  const shaped = isFullPiContextMode(config)
+    ? { customInstructions: buildPiTriggerInstructions() }
+    : undefined;
   try {
-    context.compact({ customInstructions: buildPiTriggerInstructions() });
+    context.compact(shaped);
   } catch {
+    // Dispatch failed: leave the fired marker uninstalled so the next
+    // event can retry instead of waiting for fresh growth.
     return { requested: false };
   }
+  runtime.triggerState.set(sessionID, decision.state);
   return { requested: true };
 }
 

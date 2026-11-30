@@ -36,9 +36,10 @@ async function enable() {
   vi.stubEnv("HOME", home);
 }
 
-function gateContext() {
+function gateContext(tokens: number | null) {
   return {
     hasUI: false,
+    getContextUsage: () => ({ tokens, contextWindow: 100000, percent: 95 }),
     sessionManager: {
       getSessionId: () => "gate-session",
       getSessionDir: () => sessionDir,
@@ -73,15 +74,33 @@ describe("context-management Brain gates", () => {
       bigToolResult(),
       bigToolResult(),
     ].flat();
-    await maybeTrimPiContext(first as never, gateContext() as never, runtime);
+    await maybeTrimPiContext(first as never, gateContext(95000) as never, runtime);
     expect(JSON.stringify(first)).not.toContain("omitted-");
     const refused = await readFile(receiptPath(), "utf8");
     expect(refused).toContain('"kind":"refusal"');
     expect(refused).toContain('"reason":"brain-unavailable"');
     // A second gated pass adds no second receipt line.
-    await maybeTrimPiContext(bigToolResult() as never, gateContext() as never, runtime);
+    await maybeTrimPiContext(bigToolResult() as never, gateContext(95000) as never, runtime);
     const again = await readFile(receiptPath(), "utf8");
     expect(again).toBe(refused);
+  });
+
+  test("a past-process refusal is hydrated, never written twice", async () => {
+    await enable();
+    const { appendReceipt } = await import("@jwitmann/vcc-brain-core/context/receipts");
+    const { piStateRoots } = await import("../src/context-handler.ts");
+    await appendReceipt(piStateRoots(sessionDir).receiptRoot, "gate-session", {
+      kind: "refusal",
+      at: new Date().toISOString(),
+      reason: "brain-unavailable",
+    });
+    // Fresh runtime (new process), Brain still unavailable: the hydrated
+    // refusal mark suppresses the second receipt line.
+    runtime = createPiSessionRuntime();
+    const messages = [bigToolResult()];
+    await maybeTrimPiContext(messages as never, gateContext(95000) as never, runtime);
+    const log = await readFile(receiptPath(), "utf8");
+    expect(log.trim().split("\n")).toHaveLength(1);
   });
 
   test("trim proceeds once the Brain is marked available", async () => {
@@ -96,8 +115,56 @@ describe("context-management Brain gates", () => {
       bigToolResult(),
       bigToolResult(),
     ].flat();
-    await maybeTrimPiContext(messages as never, gateContext() as never, runtime);
+    await maybeTrimPiContext(messages as never, gateContext(95000) as never, runtime);
     expect(JSON.stringify(messages)).toContain("omitted-");
+  });
+
+  test("trim stays off below the pressure threshold", async () => {
+    await enable();
+    setPiBrainAvailable(runtime, "gate-session", true);
+    const messages = [
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+    ].flat();
+    await maybeTrimPiContext(messages as never, gateContext(10000) as never, runtime);
+    expect(JSON.stringify(messages)).not.toContain("omitted-");
+  });
+
+  test("trim stays off when usage is unknown", async () => {
+    await enable();
+    setPiBrainAvailable(runtime, "gate-session", true);
+    const messages = [
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+    ].flat();
+    await maybeTrimPiContext(messages as never, gateContext(null) as never, runtime);
+    expect(JSON.stringify(messages)).not.toContain("omitted-");
+  });
+
+  test("trim receipts carry the pre-trim estimate, not the reduction", async () => {
+    await enable();
+    setPiBrainAvailable(runtime, "gate-session", true);
+    const messages = [
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+      bigToolResult(),
+    ].flat();
+    await maybeTrimPiContext(messages as never, gateContext(95000) as never, runtime);
+    const receipt = await readFile(receiptPath(), "utf8");
+    const line = JSON.parse(receipt.trim().split("\n").pop() ?? "{}") as Record<string, unknown>;
+    // `tokens` replays as the fired marker on hydration; it must be the
+    // estimate the pressure decision ran on, not what this pass removed.
+    expect(line.tokens).toBe(95000);
+    expect(line.removed).toBeLessThan(95000);
+    expect(line.trigger).toBe("ratio");
   });
 
   test("concurrent gated passes serialize without corrupting the store", async () => {
@@ -119,8 +186,8 @@ describe("context-management Brain gates", () => {
       bigToolResult(),
     ].flat();
     await Promise.all([
-      maybeTrimPiContext(first as never, gateContext() as never, runtime),
-      maybeTrimPiContext(second as never, gateContext() as never, runtime),
+      maybeTrimPiContext(first as never, gateContext(95000) as never, runtime),
+      maybeTrimPiContext(second as never, gateContext(95000) as never, runtime),
     ]);
     // Both passes resolve and both insert omission notices; the shared
     // omission index stays readable through the recovery tool path.

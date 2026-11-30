@@ -12,6 +12,7 @@ import {
   readOmission,
   storeOmissions,
 } from "@jwitmann/vcc-brain-core/context/store";
+import { exceedsThresholds } from "@jwitmann/vcc-brain-core/context/triggers";
 
 import {
   branchCheckpointSummaries,
@@ -22,7 +23,11 @@ import {
   type PiPlacedMessage,
   type PiRecallSessionManager,
 } from "./checkpoint-map.ts";
-import { parsePiContextManagementBlock, type PiContextManagementConfig } from "./context-config.ts";
+import {
+  isFullPiContextMode,
+  parsePiContextManagementBlock,
+  type PiContextManagementConfig,
+} from "./context-config.ts";
 import {
   formatPiRecallReply,
   formatPiSearchReply,
@@ -34,6 +39,7 @@ import {
 import { buildPiTrimNotices, planPiTrim, type PiTrimMessage } from "./context-trim.ts";
 import {
   ensurePiBrainRefusal,
+  ensurePiSessionHydrated,
   isPiBrainAvailable,
   piSessionDir,
   piSessionID,
@@ -103,11 +109,13 @@ export async function loadPiContextConfig(
 }
 
 export function piStateRoots(sessionDir: string): {
+  readonly base: string;
   readonly omittedRoot: string;
   readonly receiptRoot: string;
 } {
   const base = join(sessionDir, "vcc-brain");
   return {
+    base,
     omittedRoot: join(base, "omitted"),
     receiptRoot: join(base, "receipts"),
   };
@@ -219,7 +227,13 @@ export async function trimPiMessages(
   return { omissionCount, removedTokens };
 }
 
-export function registerPiContextManagement(pi: ExtensionAPI): void {
+export function registerPiContextManagement(
+  pi: ExtensionAPI,
+  config: Pick<PiContextManagementConfig, "mode">,
+): void {
+  // read_omitted always registers: trim and omission recovery stay on in
+  // every mode. Recall/search register only when no external engine owns
+  // same-session recall (see "vcc" mode below).
   pi.registerTool({
     name: "vcc-brain-read_omitted",
     label: "VCC Brain Read Omitted",
@@ -267,6 +281,15 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
       return { content: [{ type: "text", text: result.value }], details: null };
     },
   });
+
+  if (!isFullPiContextMode(config)) {
+    // "vcc" mode: an external engine owns same-session recall and search.
+    // Trim, omission recovery, and cross-session tools stay on (cross-session
+    // tools live outside opencode-v2's CONTEXT_MANAGEMENT_TOOL_NAMES too);
+    // these two would present a second, incompatible pointer model, so they
+    // stay unregistered (mirroring opencode-v2's full/vcc tool split).
+    return;
+  }
 
   pi.registerTool({
     name: "vcc-brain-recall",
@@ -476,12 +499,30 @@ export async function maybeTrimPiContext(
     return;
   }
   const { omittedRoot, receiptRoot } = piStateRoots(sessionDir);
+  await ensurePiSessionHydrated(runtime, receiptRoot, piStateRoots(sessionDir).base, sessionID);
   if (!isPiBrainAvailable(runtime, sessionID)) {
     await ensurePiBrainRefusal(runtime, receiptRoot, sessionID);
     return;
   }
+  // Trim applies only under threshold pressure: below both triggers an
+  // unconditional pass would churn the prompt cache and discard old
+  // outputs that still fit. Unknown usage skips too — without a size
+  // there is no pressure to relieve, and the host's own overflow cut plus
+  // the trigger path remain the safety net.
+  const usage = context.getContextUsage();
+  const estimatedTokens = usage?.tokens ?? null;
+  const windowTokens = usage?.contextWindow ?? 0;
+  if (
+    estimatedTokens === null
+    || !exceedsThresholds(estimatedTokens, windowTokens, {
+      ratio: config.ratio,
+      hardCapTokens: config.hardCapTokens,
+    })
+  ) {
+    return;
+  }
   // Trim writes serialize per session: concurrent `context` events share
-  // one omission ID allocator, so unserialized writers can allocate the
+  // one content-ID allocator, so unserialized writers can allocate the
   // same content ID twice. Recall needs no snapshot anymore: it resolves
   // through the session record plus persisted checkpoint mappings.
   await runPiSessionSerialized(runtime, sessionID, async () => {
@@ -494,9 +535,11 @@ export async function maybeTrimPiContext(
     if (omissionCount > 0) {
       await appendReceipt(receiptRoot, sessionID, {
         kind: "trim",
-        trigger: "ratio",
+        trigger: estimatedTokens > config.hardCapTokens ? "hard-cap" : "ratio",
         at: new Date().toISOString(),
-        tokens: removedTokens,
+        // `tokens` is the pre-trim context estimate (hydration replays it
+        // as the fired marker); `removed` is what this pass omitted.
+        tokens: estimatedTokens,
         removed: removedTokens,
         omissions: omissionCount,
       });

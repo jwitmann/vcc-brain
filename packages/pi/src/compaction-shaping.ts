@@ -10,14 +10,16 @@ import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
 import { rememberPiCheckpointMapping } from "./checkpoint-map.ts";
 import { compilePiCompaction, resolvePiCompilerConfig } from "./compaction-compiler.ts";
-import type { PiContextManagementConfig } from "./context-config.ts";
+import { isFullPiContextMode, type PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
 import { markPiRefreshPending } from "./refresh.ts";
 import {
+  clearPiCompactionFailure,
   ensurePiBrainRefusal,
   isPiBrainAvailable,
   piSessionDir,
   piSessionID,
+  recordPiCompactionFailure,
   runPiSessionSerialized,
   type PiSessionRuntime,
 } from "./session-runtime.ts";
@@ -142,6 +144,13 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
     if (isPiTuckPresent(undefined)) {
       return;
     }
+    if (!isFullPiContextMode(config)) {
+      // "vcc" mode: an external engine owns shaping and same-session
+      // recall. Our override would race its checkpoint and our pointers
+      // would describe a summary we did not write, so the seam stays
+      // holstered exactly like the pi-tuck deferral above.
+      return;
+    }
     const sessionID = piSessionID(context);
     if (sessionID === null) {
       return;
@@ -204,6 +213,11 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
     }
     const expected = runtime.verbatimSummaries.get(sessionID);
     runtime.verbatimSummaries.delete(sessionID);
+    // A completed compaction (any engine) proves the failed estimate
+    // compactable again: clear the failure backoff, disk record first.
+    // Keyed bookkeeping, not a feature: runs even when disabled so a
+    // disable→compact→enable flap never inherits stale suppression.
+    await clearPiCompactionFailure(runtime, piStateRoots(sessionDir).base, sessionID);
     if (!config.enabled) {
       return;
     }
@@ -237,5 +251,29 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
       return;
     }
     runtime.verbatimSummaries.delete(sessionID);
+    // The host reported a failed compaction (error or abort): back off
+    // our own requests so we never add a second driver to the host's
+    // retry loop. Recorded regardless of the enabled switch — suppression
+    // protects the host loop, not our features (a flap off→failed→on must
+    // not re-request into an active retry). Skipped when the estimate is
+    // unknown: a zero estimate would suppress the first legitimate
+    // request. Async dispatch failures surface through this host event
+    // too — and `ctx.compact` returns void, so sync throws are the only
+    // other failure mode (handled at the dispatch site) — which is why
+    // `ctx.compact({ onError })` needs no wiring.
+    let usage: number | null;
+    try {
+      usage = context.getContextUsage()?.tokens ?? null;
+    } catch {
+      return;
+    }
+    if (typeof usage !== "number") {
+      return;
+    }
+    const sessionDir = piSessionDir(context);
+    if (sessionDir === null) {
+      return;
+    }
+    await recordPiCompactionFailure(runtime, piStateRoots(sessionDir).base, sessionID, usage);
   });
 }

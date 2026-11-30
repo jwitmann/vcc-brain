@@ -11,6 +11,7 @@ import packageJson from "../package.json" with { type: "json" };
 import { registerCommands } from "./commands.ts";
 import { registerPiCompactionShaping } from "./compaction-shaping.ts";
 import {
+  loadPiContextConfig,
   maybeTrimPiContext,
   piStateRoots,
   registerPiContextManagement,
@@ -26,7 +27,7 @@ import {
 } from "./session-runtime.ts";
 import { registerPiTriggers } from "./triggers.ts";
 
-export default function operatorPi(pi: ExtensionAPI): void {
+export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
   const runtime = createPiSessionRuntime();
   let message: Awaited<ReturnType<typeof renderMessage>> | null = null;
   let pending: Promise<Awaited<ReturnType<typeof renderMessage>>> | null = null;
@@ -35,7 +36,18 @@ export default function operatorPi(pi: ExtensionAPI): void {
   const detail = installationDetail(import.meta.url);
 
   registerCommands(pi);
-  registerPiContextManagement(pi);
+  // Same-session recall/search register only in full mode (see "vcc" mode
+  // in the implementation spec). The mode reads once at startup: a
+  // mid-session settings flip takes effect on the next reload. A failed
+  // read defaults to full (per-event gates still fail loud); tools never
+  // silently vanish on a transient error.
+  let contextManagement: { readonly mode: "full" | "vcc" } | null = null;
+  try {
+    contextManagement = await loadPiContextConfig();
+  } catch {
+    contextManagement = null;
+  }
+  registerPiContextManagement(pi, contextManagement ?? { mode: "full" as const });
   registerPiCrossSessionRecall(pi);
   registerPiCompactionShaping(pi, runtime);
   registerPiTriggers(pi, runtime);

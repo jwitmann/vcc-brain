@@ -2,8 +2,19 @@ import {
   EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
   type BrainUpdateActivityState,
 } from "@jwitmann/vcc-brain-core/brain-updates";
-import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
-import type { TriggerState } from "@jwitmann/vcc-brain-core/context/triggers";
+import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import {
+  failureBackoffClear,
+  failureBackoffGet,
+  failureBackoffSet,
+  FAILURE_BACKOFF_VERSION,
+} from "@jwitmann/vcc-brain-core/context/failure-backoff";
+import {
+  dedupDeltaTokens,
+  EMPTY_TRIGGER_STATE,
+  type TriggerKind,
+  type TriggerState,
+} from "@jwitmann/vcc-brain-core/context/triggers";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 // Single generation-aware owner for all per-session Pi adapter state.
@@ -39,7 +50,11 @@ export type PiSessionRuntime = {
   readonly refreshState: Map<string, PiRefreshSessionState>;
   readonly verbatimSummaries: Map<string, string>;
   readonly writeQueue: Map<string, Promise<void>>;
+  readonly hydrated: Set<string>;
+  readonly lastCompactionFailure: Map<string, { readonly at: number; readonly estimate: number }>;
 };
+
+export const PI_FAILED_COMPACTION_COOLDOWN_MS = 10 * 60 * 1000;
 
 export type PiRefreshSessionState = {
   fingerprint: string | null;
@@ -56,6 +71,8 @@ export function createPiSessionRuntime(): PiSessionRuntime {
     refreshState: new Map<string, PiRefreshSessionState>(),
     verbatimSummaries: new Map<string, string>(),
     writeQueue: new Map<string, Promise<void>>(),
+    hydrated: new Set<string>(),
+    lastCompactionFailure: new Map<string, { readonly at: number; readonly estimate: number }>(),
   };
 }
 
@@ -84,6 +101,8 @@ export function resetPiSessionRuntime(
   runtime.refreshState.delete(sessionID);
   runtime.verbatimSummaries.delete(sessionID);
   runtime.writeQueue.delete(sessionID);
+  runtime.hydrated.delete(sessionID);
+  runtime.lastCompactionFailure.delete(sessionID);
 }
 
 export function piSessionRefreshState(
@@ -157,13 +176,122 @@ export async function ensurePiBrainRefusal(
   }
 }
 
+// Seeds a session's trigger state, refusal record, and compaction-failure
+// backoff from its receipt log the first time this process touches it.
+// Sessions outlive processes (continued runs); without this a new process
+// would refire triggers the previous process already satisfied. Seeding
+// merges: live state wins ties, so pre-seeded test state survives. Only a
+// readable log marks the session hydrated; a failed read retries on the
+// next touch. Mirrors `ensureSessionHydrated` in
+// packages/opencode-v2/src/runtime.ts.
+export async function ensurePiSessionHydrated(
+  runtime: PiSessionRuntime,
+  receiptRoot: string,
+  backoffRoot: string,
+  sessionID: string,
+): Promise<void> {
+  if (runtime.hydrated.has(sessionID)) {
+    return;
+  }
+  const receipts = await readReceipts(receiptRoot, sessionID);
+  if (!receipts.ok) {
+    return;
+  }
+  const fired: Partial<Record<TriggerKind, number>> = {};
+  for (const receipt of receipts.value) {
+    if (receipt.kind === "refusal") {
+      runtime.refusals.add(sessionID);
+    } else if (receipt.kind === "trim") {
+      // Pre-remediation trim receipts stored the reduction in `tokens`;
+      // only the post-change estimate replays as a fired marker (the two
+      // were byte-identical before, so equality reliably detects the old
+      // shape). An old-shape line seeds nothing: worst case one extra
+      // fire, and never a suppressed legitimate request.
+      if (receipt.tokens !== receipt.removed) {
+        fired[receipt.trigger] = receipt.tokens;
+      }
+    } else if (receipt.kind === "compact" && receipt.trigger !== "manual") {
+      fired[receipt.trigger] = receipt.summarized;
+    }
+    // Refresh receipts carry no trigger state and need no seeding.
+  }
+  const previous = runtime.triggerState.get(sessionID) ?? EMPTY_TRIGGER_STATE;
+  runtime.triggerState.set(sessionID, { fired: { ...fired, ...previous.fired } });
+  // A restart mid-cooldown must not re-request: hydrate a persisted failure
+  // backoff the previous process recorded. Live state wins ties; only a
+  // readable record seeds, and a failed read retries alongside the receipts.
+  if (!runtime.lastCompactionFailure.has(sessionID)) {
+    const backoff = await failureBackoffGet(backoffRoot, sessionID);
+    if (backoff.ok && backoff.value !== null) {
+      runtime.lastCompactionFailure.set(sessionID, {
+        at: backoff.value.at,
+        estimate: backoff.value.estimate,
+      });
+    }
+  }
+  runtime.hydrated.add(sessionID);
+}
+
+// True when a host-reported failed compaction still covers this estimate.
+// A fresh failure suppresses unconditionally: the host just proved this
+// estimate uncompactable, and re-requesting would add a second driver to
+// its retry loop. Past the cooldown, the same growth rule as trigger
+// dedup decides. Mirrors `shouldSuppressCompactionRequest` in
+// packages/opencode-v2/src/runtime.ts.
+export function piShouldSuppressCompactionRequest(
+  runtime: PiSessionRuntime,
+  sessionID: string,
+  estimatedTokens: number,
+  windowTokens: number,
+  now: number,
+): boolean {
+  const failure = runtime.lastCompactionFailure.get(sessionID);
+  if (failure === undefined) {
+    return false;
+  }
+  if (now - failure.at <= PI_FAILED_COMPACTION_COOLDOWN_MS) {
+    return true;
+  }
+  return estimatedTokens - failure.estimate < dedupDeltaTokens(windowTokens);
+}
+
+// Records a host-reported compaction failure for the backoff above.
+// Best-effort: a failed disk write still leaves the in-memory stamp for
+// this process; the next successful compaction clears both.
+export async function recordPiCompactionFailure(
+  runtime: PiSessionRuntime,
+  backoffRoot: string,
+  sessionID: string,
+  estimate: number,
+): Promise<void> {
+  const at = Date.now();
+  runtime.lastCompactionFailure.set(sessionID, { at, estimate });
+  await failureBackoffSet(backoffRoot, {
+    version: FAILURE_BACKOFF_VERSION,
+    session_id: sessionID,
+    at,
+    estimate,
+  });
+}
+
+// Clears a recorded compaction failure after the host compacts (any
+// engine): the estimate the failure proved uncompactable no longer
+// describes the session. Best-effort like the rest.
+export async function clearPiCompactionFailure(
+  runtime: PiSessionRuntime,
+  backoffRoot: string,
+  sessionID: string,
+): Promise<void> {
+  runtime.lastCompactionFailure.delete(sessionID);
+  await failureBackoffClear(backoffRoot, sessionID);
+}
+
 // Serialize asynchronous store work per session. The queued task always
 // runs — even when the previous tail rejected — and the caller observes
 // the task's own outcome, while the stored tail never rejects so later
 // tasks are unaffected by earlier failures. Queued writes run to
 // completion even across shutdown: they are best-effort idempotent store
-// writes (the growth guard overwrites stale snapshots on the next live
-// event), while the epoch guard above covers the render cache only.
+// writes, while the epoch guard above covers the render cache only.
 export function runPiSessionSerialized<T>(
   runtime: PiSessionRuntime,
   sessionID: string,

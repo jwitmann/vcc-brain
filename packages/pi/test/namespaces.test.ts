@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import operatorPi from "../src/index.ts";
 import { VCC_BRAIN_COMMAND_NAMES } from "../src/commands.ts";
@@ -34,15 +37,26 @@ const PI_TUCK_EVENTS = [
   "session_compact",
 ] as const;
 
-function captureRegistrations(): {
+let home = "";
+
+afterEach(() => {
+  if (home !== "") rmSync(home, { recursive: true, force: true });
+  home = "";
+  vi.unstubAllEnvs();
+});
+
+async function captureRegistrations(): Promise<{
   readonly events: string[];
   readonly commands: string[];
   readonly tools: string[];
-} {
+}> {
+  // Hermetic HOME: tool registration reads the startup mode from settings.
+  home = mkdtempSync(join(tmpdir(), "pi-namespaces-home-"));
+  vi.stubEnv("HOME", home);
   const handlers = new Map<string, unknown>();
   const commands = new Map<string, unknown>();
   const tools = new Map<string, unknown>();
-  operatorPi({
+  await operatorPi({
     on: (event: string, handler: unknown) => handlers.set(event, handler),
     registerCommand: (name: string, command: unknown) => commands.set(name, command),
     registerTool: (tool: { readonly name: string }) => tools.set(tool.name, tool),
@@ -55,8 +69,8 @@ function captureRegistrations(): {
   };
 }
 
-test("registers only preamble, lifecycle, and setup surfaces", () => {
-  const { events, commands, tools } = captureRegistrations();
+test("registers only preamble, lifecycle, and setup surfaces", async () => {
+  const { events, commands, tools } = await captureRegistrations();
   expect(events.sort()).toEqual([
     "agent_end",
     "context",
@@ -77,8 +91,8 @@ test("registers only preamble, lifecycle, and setup surfaces", () => {
   ]);
 });
 
-test("claims no pi-tuck command or compaction-decision namespace", () => {
-  const { events, commands, tools } = captureRegistrations();
+test("claims no pi-tuck command or compaction-decision namespace", async () => {
+  const { events, commands, tools } = await captureRegistrations();
   for (const name of PI_TUCK_COMMANDS) {
     expect(commands).not.toContain(name);
     expect(tools).not.toContain(name);

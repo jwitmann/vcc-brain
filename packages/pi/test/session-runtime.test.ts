@@ -7,8 +7,10 @@ import {
   createPiSessionRuntime,
   ensurePiBrainRefusal,
   isPiBrainAvailable,
+  PI_FAILED_COMPACTION_COOLDOWN_MS,
   piSessionDir,
   piSessionID,
+  piShouldSuppressCompactionRequest,
   resetPiSessionRuntime,
   runPiSessionSerialized,
   setPiBrainAvailable,
@@ -79,6 +81,32 @@ describe("resetPiSessionRuntime", () => {
     resetPiSessionRuntime(runtime, null);
     expect(isPiBrainAvailable(runtime, "s1")).toBe(false);
     expect(runtime.writeQueue.size).toBe(0);
+  });
+});
+
+describe("piShouldSuppressCompactionRequest", () => {
+  test("no failure never suppresses", () => {
+    const runtime = createPiSessionRuntime();
+    expect(piShouldSuppressCompactionRequest(runtime, "s1", 95000, 100000, Date.now())).toBe(false);
+  });
+
+  test("a fresh failure suppresses unconditionally", () => {
+    const runtime = createPiSessionRuntime();
+    const now = Date.now();
+    runtime.lastCompactionFailure.set("s1", { at: now, estimate: 95000 });
+    expect(piShouldSuppressCompactionRequest(runtime, "s1", 95000, 100000, now)).toBe(true);
+    expect(piShouldSuppressCompactionRequest(runtime, "s1", 1000, 100000, now)).toBe(true);
+  });
+
+  test("past the cooldown the growth rule decides", () => {
+    const runtime = createPiSessionRuntime();
+    const at = Date.now() - PI_FAILED_COMPACTION_COOLDOWN_MS - 1000;
+    runtime.lastCompactionFailure.set("s1", { at, estimate: 95000 });
+    const now = Date.now();
+    // Same level: still covered, no real growth.
+    expect(piShouldSuppressCompactionRequest(runtime, "s1", 95000, 100000, now)).toBe(true);
+    // Real growth past the dedup delta: allowed again.
+    expect(piShouldSuppressCompactionRequest(runtime, "s1", 130000, 100000, now)).toBe(false);
   });
 });
 

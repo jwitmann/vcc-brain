@@ -52,7 +52,7 @@ test("coalesces rendering and reuses the complete synthetic message", async () =
   const deferred = Promise.withResolvers<object>();
   core.loadMemorySnapshot.mockReturnValue(deferred.promise);
   core.renderPreamble.mockReturnValue({ loaded: true, content: "preamble" });
-  const extension = createExtension();
+  const extension = await createExtension();
   const context = createContext();
 
   const firstPending = extension.context({ messages: [] }, context);
@@ -73,8 +73,8 @@ test("coalesces rendering and reuses the complete synthetic message", async () =
   expect(core.loadMemorySnapshot).toHaveBeenCalledOnce();
 });
 
-test("sets and clears the local-build status with the session lifecycle", () => {
-  const extension = createExtension();
+test("sets and clears the local-build status with the session lifecycle", async () => {
+  const extension = await createExtension();
   const context = createContext();
 
   extension.start({}, context);
@@ -91,7 +91,7 @@ test("sets and clears the local-build status with the session lifecycle", () => 
 test("injects a canonical load diagnostic and shows one recovery notice", async () => {
   core.loadMemorySnapshot.mockResolvedValue({});
   core.renderPreamble.mockReturnValue({ loaded: false, content: "canonical diagnostic" });
-  const extension = createExtension();
+  const extension = await createExtension();
   const context = createContext();
 
   const first = await extension.context({ messages: [] }, context);
@@ -112,7 +112,7 @@ test("injects a canonical load diagnostic and shows one recovery notice", async 
 
 test("aborts every affected call after an unexpected render failure", async () => {
   core.loadMemorySnapshot.mockRejectedValue(new Error("read failed"));
-  const extension = createExtension();
+  const extension = await createExtension();
   const context = createContext();
   const original = [{ role: "user", content: "request" }];
   const provider = vi.fn();
@@ -135,7 +135,7 @@ test("clears cached state on session shutdown", async () => {
   core.renderPreamble
     .mockReturnValueOnce({ loaded: true, content: "first" })
     .mockReturnValueOnce({ loaded: true, content: "second" });
-  const extension = createExtension();
+  const extension = await createExtension();
   const context = createContext();
 
   const first = await extension.context({ messages: [] }, context);
@@ -158,7 +158,7 @@ test("a stale render from a replaced session never commits", async () => {
   core.renderPreamble
     .mockReturnValueOnce({ loaded: true, initialized: true, content: "second-preamble" })
     .mockReturnValueOnce({ loaded: true, initialized: true, content: "first-preamble" });
-  const extension = createExtension();
+  const extension = await createExtension();
 
   const firstPending = extension.context({ messages: [] }, createContext());
   // Session replacement clears the cache and invalidates the flying render.
@@ -198,7 +198,7 @@ test("an uninitialized Brain disables trim and records one refusal", async () =>
       initialized: false,
       content: "preamble",
     });
-    const extension = createExtension();
+    const extension = await createExtension();
     const context = {
       ...createContext(),
       sessionManager: {
@@ -230,13 +230,13 @@ test("an uninitialized Brain disables trim and records one refusal", async () =>
   }
 });
 
-function createExtension(): {
+async function createExtension(): Promise<{
   readonly context: ContextHandler;
   readonly start: LifecycleHandler;
   readonly shutdown: LifecycleHandler;
-} {
+}> {
   const handlers = new Map<string, unknown>();
-  operatorPi({
+  await operatorPi({
     on: (event: string, handler: unknown) => handlers.set(event, handler),
     registerCommand: vi.fn(),
     registerTool: vi.fn(),

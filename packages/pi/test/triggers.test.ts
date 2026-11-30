@@ -1,11 +1,15 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+import { piStateRoots } from "../src/context-handler.ts";
 import {
+  clearPiCompactionFailure,
   createPiSessionRuntime,
+  recordPiCompactionFailure,
   setPiBrainAvailable,
   type PiSessionRuntime,
 } from "../src/session-runtime.ts";
@@ -136,6 +140,123 @@ describe("maybeRequestCompaction", () => {
     const context = triggerContext(null);
     expect(await maybeRequestCompaction("request", context as never, runtime)).toEqual({
       requested: false,
+    });
+  });
+
+  test("a failed dispatch leaves no fired marker, so the next event retries", async () => {
+    await enable();
+    withBrain();
+    const failing = triggerContext(95000);
+    failing.compact.mockImplementationOnce(() => {
+      throw new Error("host predates compact");
+    });
+    expect(await maybeRequestCompaction("request", failing as never, runtime)).toEqual({
+      requested: false,
+    });
+    const retry = triggerContext(95000);
+    expect(await maybeRequestCompaction("request", retry as never, runtime)).toEqual({
+      requested: true,
+    });
+    expect(retry.compact).toHaveBeenCalledOnce();
+  });
+
+  test("vcc mode requests without shaping instructions", async () => {
+    await enable({ mode: "vcc" });
+    withBrain();
+    const context = triggerContext(95000);
+    expect(await maybeRequestCompaction("request", context as never, runtime)).toEqual({
+      requested: true,
+    });
+    expect(context.compact).toHaveBeenCalledOnce();
+    expect(context.compact.mock.calls[0]).toEqual([undefined]);
+  });
+});
+
+describe("trigger hydration and failure backoff", () => {
+  let dir = "";
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "pi-trigger-session-"));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function sessionContext(tokens: number | null) {
+    return {
+      getContextUsage: () => ({ tokens, contextWindow: 100000, percent: 50 }),
+      compact: vi.fn(),
+      hasUI: false,
+      sessionManager: { getSessionId: () => "hydrated-session", getSessionDir: () => dir },
+    };
+  }
+
+  function withHydratedBrain(): void {
+    setPiBrainAvailable(runtime, "hydrated-session", true);
+  }
+
+  test("hydrated dedup survives a process restart", async () => {
+    await enable();
+    withHydratedBrain();
+    await appendReceipt(piStateRoots(dir).receiptRoot, "hydrated-session", {
+      kind: "trim",
+      trigger: "ratio",
+      at: new Date().toISOString(),
+      tokens: 95000,
+      removed: 1000,
+      omissions: 1,
+    });
+    // The receipt file itself is the seeding source: prove it exists
+    // before the fresh process reads it.
+    const { existsSync } = await import("node:fs");
+    expect(existsSync(join(dir, "vcc-brain", "receipts", "hydrated-session.log"))).toBe(true);
+    // Fresh runtime (new process): the same level must not refire.
+    runtime = createPiSessionRuntime();
+    withHydratedBrain();
+    const context = sessionContext(95000);
+    expect(await maybeRequestCompaction("request", context as never, runtime)).toEqual({
+      requested: false,
+    });
+    expect(context.compact).not.toHaveBeenCalled();
+  });
+
+  test("pre-remediation trim receipts do not seed suppression", async () => {
+    await enable();
+    withHydratedBrain();
+    const { appendReceipt } = await import("@jwitmann/vcc-brain-core/context/receipts");
+    const { piStateRoots } = await import("../src/context-handler.ts");
+    // Old shape stored the reduction in both fields; the new code replays
+    // only estimates, so this line must not suppress the next fire.
+    await appendReceipt(piStateRoots(dir).receiptRoot, "hydrated-session", {
+      kind: "trim",
+      trigger: "ratio",
+      at: new Date().toISOString(),
+      tokens: 300,
+      removed: 300,
+      omissions: 1,
+    });
+    runtime = createPiSessionRuntime();
+    withHydratedBrain();
+    const context = sessionContext(95000);
+    expect(await maybeRequestCompaction("request", context as never, runtime)).toEqual({
+      requested: true,
+    });
+  });
+
+  test("a recorded failure suppresses re-requests until growth returns", async () => {
+    await enable();
+    withHydratedBrain();
+    await recordPiCompactionFailure(runtime, piStateRoots(dir).base, "hydrated-session", 95000);
+    const context = sessionContext(95000);
+    expect(await maybeRequestCompaction("request", context as never, runtime)).toEqual({
+      requested: false,
+    });
+    expect(context.compact).not.toHaveBeenCalled();
+    await clearPiCompactionFailure(runtime, piStateRoots(dir).base, "hydrated-session");
+    const retry = sessionContext(120000);
+    expect(await maybeRequestCompaction("request", retry as never, runtime)).toEqual({
+      requested: true,
     });
   });
 });
