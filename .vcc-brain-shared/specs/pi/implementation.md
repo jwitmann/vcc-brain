@@ -78,8 +78,8 @@ Thin helper-subprocess tools mirroring `packages/opencode-v2/src/tool.ts`: `vcc-
 
 ## Remaining Gaps
 
-- No deterministic verbatim override: the VCC region compiler (`compaction-compiler.ts`) is written against OpenCode request parts and has no Pi-message port yet. Until one lands, every Pi compaction is a shaped host summary. Blocked behind a host lever too: `session_before_compact` on Pi 0.85.1 returns only `{ cancel?, compaction? }`, with no summary shaping return.
-- Snapshot seq alignment: recall seqs are positional ordinals while OpenCode routes seq assignment through `toCompilerNode` so recall seqs match checkpoint `(seq N)` pointers. Pi has no checkpoints yet; the shaping round that lands them must revisit seq assignment so the two agree.
+- Deterministic verbatim override: the VCC region compiler port exists (`compaction-compiler.ts`: Pi `AgentMessage` projection to compiler nodes, prior-summary checkpoint re-entry, shrink-gated `compilePiCompaction`). Wiring it into `session_before_compact` (returning the `compaction` override the host honors on both manual and automatic paths, with abstain-to-shaped fallback) is a later round.
+- Snapshot seq alignment: recall seqs are positional ordinals while the compiler assigns seqs over summarized messages plus the checkpoint node. The wiring round that lands checkpoints must align the two so recall seqs match checkpoint `(seq N)` pointers.
 
 ## Differences From Reference
 
