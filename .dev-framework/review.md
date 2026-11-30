@@ -11,6 +11,8 @@
 - `packages/opencode-v2/src/tool.ts` — `read_omitted`/`prune` descriptions say tool output, not input-or-output.
 - `.vcc-brain-shared/specs/opencode-v2/implementation.md` — trim paragraph: inputs never trimmed, with the 2026-11-30 incident as the reason (`Last Updated` already 2026-11-30).
 - `.dev-framework/review.md` — this file, rewritten fresh (prior pass covered the vcc threshold-compaction change, not this one).
+- `docs/dev/decisions.md` — new `### Tool-call inputs are never trimmed (2026-11-30)` entry with the session-DB evidence; `[Superseded 2026-11-30]` notes on the falsified "Trim rewrites the request transiently" and "Hook mutations are transient" sections. Design-repo `spec.md` still states the old contract (that repo is outside this session's workspace; flagged separately).
+- `docs/harnesses/opencode-v2.md` — trim paragraph now says tool outputs, inputs never trimmed.
 
 ## Findings and resolutions
 
@@ -27,3 +29,4 @@
 - `test-grounder`: new trim tests fail on pre-fix code (2 failed: `:input` request keys present, input parts replaced) and pass on the fix — fail-before reproduced by running the new tests against `d5f61e0^` sources in a scratch tree (since removed); pass-after is the green gate below.
 - Grounding-scratch bookkeeping (test-grounder working files, all removed after use; `git status` clean): `scratch-ground/context/trim.ts`, `scratch-ground/context/notices.ts`, `scratch-ground/context/trim.test.ts`, `scratch-ground/context/notices.test.ts`, `scratch-ground/context/tokens.ts`, `scratch-ground/utils.ts` (first staging attempt outside vitest's include roots — no tests found there, harmless); `packages/core/src/scratch-ground/context/` (same five files) plus `packages/core/src/scratch-ground/utils.ts` (second staging inside the include roots — produced the 2-failure fail-before evidence). The bare fragments some tooling reports (`2`, `context/`, `src/`, `utils.ts`, `src/trim.ts`, `src/notices.ts`, `context/trim.ts`, `context/notices.ts`) are path shards of those same scratch copies, not separate changes. No product file was touched by the grounding exercise; the only subsequent change is this review file itself (docs-only: `lint:md` clean, no specialist re-run — prior reports reused, scope unchanged).
 - `bun run check` (root, after all fixes): 73 files, 656 tests, all green. `bun run lint:md`: 117 files, 0 issues. Commits `d5f61e0` (code) + `70aad0b` (spec) on `main`, not pushed.
+- Docs follow-up (`3df6e6c`): `docs/dev/decisions.md` + `docs/harnesses/opencode-v2.md` — docs-only, `lint:md` clean, no specialist re-run (product scope unchanged, prior reports reused).
