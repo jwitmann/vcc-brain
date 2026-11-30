@@ -87,7 +87,27 @@ describe("parsePiContextManagementBlock", () => {
     });
     expect(parsed).toEqual({
       ok: true,
-      value: { enabled: true, mode: "vcc", keepRecentTurns: 2 },
+      value: {
+        ...DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG,
+        enabled: true,
+        mode: "vcc",
+        keepRecentTurns: 2,
+      },
+    });
+  });
+
+  test("wrong-typed trigger options fail loud", () => {
+    expect(parsePiContextManagementBlock({ ratio: "high" }).ok).toBe(false);
+    expect(parsePiContextManagementBlock({ hardCapTokens: -1 }).ok).toBe(false);
+    expect(parsePiContextManagementBlock({ compactOnComplete: "yes" }).ok).toBe(false);
+    expect(parsePiContextManagementBlock({ compactFloorTokens: Number.NaN }).ok).toBe(false);
+  });
+
+  test("accepts trigger overrides", () => {
+    const parsed = parsePiContextManagementBlock({ ratio: 0.5, hardCapTokens: 1000 });
+    expect(parsed).toEqual({
+      ok: true,
+      value: { ...DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG, ratio: 0.5, hardCapTokens: 1000 },
     });
   });
 });

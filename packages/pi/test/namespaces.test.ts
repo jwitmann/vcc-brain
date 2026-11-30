@@ -55,10 +55,12 @@ function captureRegistrations(): {
 test("registers only preamble, lifecycle, and setup surfaces", () => {
   const { events, commands, tools } = captureRegistrations();
   expect(events.sort()).toEqual([
+    "agent_end",
     "context",
     "session_compact",
     "session_shutdown",
     "session_start",
+    "turn_end",
   ]);
   expect(commands.sort()).toEqual([...VCC_BRAIN_COMMAND_NAMES].sort());
   expect(tools).toEqual(["vcc-brain-read_omitted", "vcc-brain-recall", "vcc-brain-search"]);

@@ -1,24 +1,24 @@
-# Review — Pi Tier-1 round 4 (compaction observation + receipts)
+# Review — Pi Tier-1 round 5 (threshold triggers with shaping)
 
 ## Scope (this session)
 
-- `packages/pi/src/compaction-shaping.ts` (new) — `session_compact` observation with `CompactReceipt` (engine `"unknown"`, mapped trigger, `summarized` from `compactionEntry.tokensBefore`) when enabled; fully silent when disabled. No `session_before_compact` registration.
-- Key seam finding (verified against installed Pi 0.85.1 types + pi-tuck 1.11.1 source): `SessionBeforeCompactResult` is only `{ cancel?, compaction? }` — there is **no shaping return** on this host version (`customInstructions` belongs to the tree-navigation result; `event.customInstructions` is the operator's own `/compact` text). The opencode shaped-summary path has no host lever here; the verbatim `compaction` lever needs the VCC region compiler ported to Pi shapes (later round). An earlier mid-round draft returning `customInstructions` failed typecheck (TS2769), which surfaced the finding — the draft was replaced, not patched.
-- `packages/pi/src/index.ts` — registers `registerPiCompactionShaping`.
-- `packages/pi/test/compaction-shaping.test.ts` (new) — 3 tests: cause mapping, disabled silence, enabled unknown-engine receipt with trigger + summarized.
-- `packages/pi/test/namespaces.test.ts` — events now include observation-only `session_compact`; coexistence test reframed (pi-tuck owns the `session_before_compact` decision seam, which stays untouched; sharing `session_compact` is observation, not collision).
-- Not in scope: deterministic verbatim override (needs compiler port + seq alignment), triggers, brain updates/refresh, cross-session recall — next rounds.
+- `packages/pi/src/context-config.ts` — extended with `ratio` (0.8), `hardCapTokens` (250000), `compactOnComplete` (true), `compactFloorTokens` (32000), matching opencode defaults; all fail-loud on wrong types.
+- `packages/pi/src/triggers.ts` (new) — `turn_end` → core `evaluateTrigger` "request" on host `getContextUsage()`; `agent_end` → "task-complete". A firing trigger calls `ctx.compact({ customInstructions })` — this is where Pi shaping actually lands (`CompactOptions.customInstructions` rides the self-requested compaction, bypassing the missing `session_before_compact` shaping return). Per-session `TriggerState` dedups repeat fires; reset on shutdown.
+- `packages/pi/src/index.ts` — registers triggers; shutdown resets trigger + snapshot guards.
+- `packages/pi/test/triggers.test.ts` (new) — 8 tests: instruction content, disabled silence, ratio fire with shaping payload, below-ratio silence + dedup, hard-cap fire, task-complete floor gate, null-usage silence, event registration.
+- `packages/pi/test/context-trim.test.ts` — config expectations updated to the extended defaults; wrong-typed trigger options fail loud; trigger overrides accepted.
+- `packages/pi/test/namespaces.test.ts` — events add `turn_end` + `agent_end`.
+- Not in scope: brain updates/refresh, cross-session recall, verbatim compiler, Tier-1 spec — next rounds.
 
 ## Findings and resolutions
 
-- Read opencode-v2 `compaction.ts` + core `compaction.ts`/`triggers.ts` first; `DEFAULT_BRAIN_PATHS` order noted for the future shaping round (core `buildCompactionPrompt` defaults already cover the omission-store recovery rule Pi needs).
-- Receipt honesty: `summarized` uses the host-reported `tokensBefore`, not a local estimate; `summaryTokens: null` (host summarizes, adapter never sees it).
+- `CompactOptions.customInstructions` (on `ctx.compact`, not on the before_compact result) is the shaping lever this host version actually offers — self-requested compactions carry Brain instructions; foreign/host compactions stay engine-"unknown" receipts from round 4. Both halves documented in-code.
 
 ## Review battery
 
 | Reviewer | Session | Status | Outcome |
 |----------|---------|--------|---------|
-| typecheck+tests | this round | green | `check.sh packages/pi`: 0 `error TS`, 6 files / 31 tests pass |
-| fail-before | this round | proven | engine mutation (`unknown` → `shaped`): 1 failed / 30 passed; restored → 31 passed |
+| typecheck+tests | this round | green | `check.sh packages/pi`: 0 `error TS`, 7 files / 41 tests pass |
+| fail-before | this round | proven | shaping-payload mutation (`compact()` w/o instructions): 1 failed / 40 passed; restored → 41 passed |
 
 - Root `bun run check` re-runs before release.

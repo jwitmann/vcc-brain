@@ -4,12 +4,20 @@ export type PiContextManagementConfig = {
   readonly enabled: boolean;
   readonly mode: PiContextManagementMode;
   readonly keepRecentTurns: number;
+  readonly ratio: number;
+  readonly hardCapTokens: number;
+  readonly compactOnComplete: boolean;
+  readonly compactFloorTokens: number;
 };
 
 export const DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG: PiContextManagementConfig = {
   enabled: false,
   mode: "full",
   keepRecentTurns: 3,
+  ratio: 0.8,
+  hardCapTokens: 250000,
+  compactOnComplete: true,
+  compactFloorTokens: 32000,
 };
 
 export type PiConfigError = {
@@ -38,6 +46,10 @@ export function parsePiContextManagementBlock(
     readonly enabled?: unknown;
     readonly mode?: unknown;
     readonly keepRecentTurns?: unknown;
+    readonly ratio?: unknown;
+    readonly hardCapTokens?: unknown;
+    readonly compactOnComplete?: unknown;
+    readonly compactFloorTokens?: unknown;
   };
   if (record.enabled !== undefined && typeof record.enabled !== "boolean") {
     return {
@@ -65,6 +77,55 @@ export function parsePiContextManagementBlock(
       },
     };
   }
+  if (
+    record.ratio !== undefined
+    && (typeof record.ratio !== "number"
+      || !Number.isFinite(record.ratio)
+      || (record.ratio as number) <= 0)
+  ) {
+    return {
+      ok: false,
+      error: {
+        message: 'The "vcc-brain.contextManagement.ratio" option must be a positive number.',
+      },
+    };
+  }
+  if (
+    record.hardCapTokens !== undefined
+    && (typeof record.hardCapTokens !== "number"
+      || !Number.isFinite(record.hardCapTokens)
+      || (record.hardCapTokens as number) <= 0)
+  ) {
+    return {
+      ok: false,
+      error: {
+        message:
+          'The "vcc-brain.contextManagement.hardCapTokens" option must be a positive number.',
+      },
+    };
+  }
+  if (record.compactOnComplete !== undefined && typeof record.compactOnComplete !== "boolean") {
+    return {
+      ok: false,
+      error: {
+        message: 'The "vcc-brain.contextManagement.compactOnComplete" option must be a boolean.',
+      },
+    };
+  }
+  if (
+    record.compactFloorTokens !== undefined
+    && (typeof record.compactFloorTokens !== "number"
+      || !Number.isFinite(record.compactFloorTokens)
+      || (record.compactFloorTokens as number) < 0)
+  ) {
+    return {
+      ok: false,
+      error: {
+        message:
+          'The "vcc-brain.contextManagement.compactFloorTokens" option must be a non-negative number.',
+      },
+    };
+  }
   return {
     ok: true,
     value: {
@@ -74,6 +135,17 @@ export function parsePiContextManagementBlock(
         typeof record.keepRecentTurns === "number"
           ? Math.floor(record.keepRecentTurns)
           : base.keepRecentTurns,
+      ratio: typeof record.ratio === "number" ? record.ratio : base.ratio,
+      hardCapTokens:
+        typeof record.hardCapTokens === "number" ? record.hardCapTokens : base.hardCapTokens,
+      compactOnComplete:
+        typeof record.compactOnComplete === "boolean"
+          ? record.compactOnComplete
+          : base.compactOnComplete,
+      compactFloorTokens:
+        typeof record.compactFloorTokens === "number"
+          ? Math.floor(record.compactFloorTokens)
+          : base.compactFloorTokens,
     },
   };
 }
