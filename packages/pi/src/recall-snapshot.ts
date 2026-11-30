@@ -9,6 +9,7 @@ import {
 } from "@jwitmann/vcc-brain-core/context/recall";
 import {
   DEFAULT_MAX_SEARCH_HITS,
+  dropPhantomSeqZeroHits,
   InvalidSearchPatternError,
   searchSession,
   type SearchResult,
@@ -354,21 +355,7 @@ function searchPiSnapshotEvents(
     },
   };
   const out = searchSession(paddedSession, patternSource, { maxSearchHits, maxRecallTokens });
-  const hits = out.hits.filter(hit => hit.seq !== 0);
-  const dropped = out.hits.length - hits.length;
-  const totalMatches = out.totalMatches - dropped;
-  const omitted = Math.max(0, totalMatches - hits.length);
-  const lines = [
-    `[search "${out.pattern}": ${totalMatches} matching event(s)]`,
-    ...hits.map(hit => hit.text),
-    ...(omitted > 0
-      ? [`[${omitted} more matching event(s) omitted — narrow the pattern or use recall]`]
-      : []),
-    ...(out.truncated ? ["[search budget exhausted; some hits were cut]"] : []),
-  ];
-  if (hits.length > 0)
-    lines.push("[use recall with a (seq N) pointer to restore any hit's full original content]");
-  return { ...out, totalMatches, hits, omitted, text: lines.join("\n\n") };
+  return dropPhantomSeqZeroHits(out);
 }
 
 export function formatPiRecallReply(type: string, id: string, recalled: RecallResult): string {

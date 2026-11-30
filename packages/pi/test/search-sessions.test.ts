@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 
-import { registerPiCrossSessionRecall, runHelperBinary } from "../src/search-sessions.ts";
+import { runHelperBinary } from "@jwitmann/vcc-brain-core/helper-binary";
+import { registerPiCrossSessionRecall } from "../src/search-sessions.ts";
 
 type ToolDef = {
   readonly name: string;

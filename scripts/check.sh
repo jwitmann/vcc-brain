@@ -33,6 +33,7 @@ fi
 
 bun run lint || status=1
 bun run lint:md || status=1
+bun run lint:dup || status=1
 bun run typecheck || status=1
 bun run test || status=1
 

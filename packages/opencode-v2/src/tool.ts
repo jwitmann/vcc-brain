@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { InvalidSearchPatternError } from "@jwitmann/vcc-brain-core/context/search";
 import { anchorClear } from "@jwitmann/vcc-brain-core/context/anchor";
@@ -7,6 +6,7 @@ import {
   pruneOmissions,
   readOmission,
 } from "@jwitmann/vcc-brain-core/context/store";
+import { runHelperBinary } from "@jwitmann/vcc-brain-core/helper-binary";
 import { isRecord, isStringArray } from "@jwitmann/vcc-brain-core/utils";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import {
@@ -336,48 +336,8 @@ export type SearchSessionsDeps = {
   readonly projectDirectory: string;
 };
 
-/** Helper CLI binary invoked for cross-session recall (thin adapter: all sqlite lives in the helper). */
-export const HELPER_BIN = "vcc-brain-helper";
-
-/** Cooperative timeout for one helper invocation. */
-export const HELPER_TIMEOUT_MS = 60_000;
-
-/**
- * Binary override for development installs and tests. Mirrors the Pi
- * adapter's `VCC_BRAIN_HELPER_BIN` override so every harness runner
- * resolves the helper the same way.
- */
-function helperBin(): string {
-  return process.env.VCC_BRAIN_HELPER_BIN ?? HELPER_BIN;
-}
-
-export type HelperRunResult = {
-  readonly exitCode: number;
-  readonly output: string;
-};
-
-/** Spawn the helper CLI and capture its output. Stderr wins on failure; stdout wins on success. Exported for tests. */
-export function runHelperBinary(argument_: readonly string[]): Promise<HelperRunResult> {
-  return new Promise(resolve => {
-    execFile(
-      helperBin(),
-      [...argument_],
-      { timeout: HELPER_TIMEOUT_MS },
-      (error, stdout, stderr) => {
-        if (error === null) {
-          resolve({ exitCode: 0, output: stdout });
-          return;
-        }
-        const exitCode = typeof error.code === "number" ? error.code : 2;
-        if (exitCode !== 0 && stderr !== "") {
-          resolve({ exitCode, output: stderr });
-          return;
-        }
-        resolve({ exitCode, output: stdout !== "" ? stdout : error.message });
-      },
-    );
-  });
-}
+// Cross-session recall shells to `vcc-brain-helper` (core `helper-binary`:
+// argv array, no shell). All sqlite lives in the helper CLI process.
 
 // Registers vcc-brain-search-sessions: keyword search over OTHER sessions
 // (cross-session recall), scoped to this project plus mutual peers. Backed
@@ -447,7 +407,7 @@ export async function registerSearchSessionsTool(
         }
         invocation.push(...words);
         try {
-          const result = await runHelperBinary(invocation);
+          const result = await runHelperBinary(invocation, null);
           return { content: result.output };
         } catch {
           return { content: "Could not run the recall index. Is vcc-brain-helper installed?" };
@@ -506,7 +466,7 @@ export async function registerRecallSessionTool(context: Context): Promise<void>
           invocation.push("--seq", sequence);
         }
         try {
-          const result = await runHelperBinary(invocation);
+          const result = await runHelperBinary(invocation, null);
           return { content: result.output };
         } catch {
           return { content: "Could not run the recall index. Is vcc-brain-helper installed?" };

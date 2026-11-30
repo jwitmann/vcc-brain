@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./brain-updates": "./src/brain-updates.ts",
+    "./helper-binary": "./src/helper-binary.ts",
     "./context/notices": "./src/context/notices.ts",
     "./context/tokens": "./src/context/tokens.ts",
     "./context/trim": "./src/context/trim.ts",

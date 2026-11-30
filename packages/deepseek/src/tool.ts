@@ -29,13 +29,12 @@
 // argument shapes; semantic failures resolve to a valid canonical value
 // carrying the message), core-default budgets with no config keys, and no
 // `console` output anywhere.
-// The cross-session pair shells to `vcc-brain-helper` via `node:child_process`
-// `execFile` (argv array, no shell): the FTS5 index lives in the helper CLI
-// process (node) and the DSH host exposes no subprocess service, so the raw
-// builtin is the only call path. Failure degrades to text (exit code carried
-// in the value); nothing thrown past `defineTool` validation.
+// The cross-session pair shells to `vcc-brain-helper` through core
+// `helper-binary` (argv array, no shell): the FTS5 index lives in the
+// helper CLI process (node) and the DSH host exposes no subprocess service,
+// so the shared spawn is the only call path. Failure degrades to text (exit
+// code carried in the value); nothing thrown past `defineTool` validation.
 
-import { execFile } from "node:child_process";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import {
@@ -48,6 +47,7 @@ import {
   InvalidSearchPatternError,
   searchSession,
 } from "@jwitmann/vcc-brain-core/context/search";
+import { runHelperBinary } from "@jwitmann/vcc-brain-core/helper-binary";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
 /** Stable Loader identity for the bundle row. */
@@ -302,48 +302,8 @@ const RECALL_SESSION_DESCRIPTION =
   + "optionally a single turn by sequence number. "
   + "Use vcc-brain-recall (not this tool) for the current conversation.";
 
-/** Helper CLI binary invoked for cross-session recall (thin adapter: all sqlite lives in the helper). */
-export const HELPER_BIN = "vcc-brain-helper";
-
-/** Cooperative timeout for one helper invocation. */
-export const HELPER_TIMEOUT_MS = 60_000;
-
-/**
- * Binary override for development installs and tests. Mirrors the Pi
- * adapter's `VCC_BRAIN_HELPER_BIN` override so every harness runner
- * resolves the helper the same way.
- */
-function helperBin(): string {
-  return process.env.VCC_BRAIN_HELPER_BIN ?? HELPER_BIN;
-}
-
-export type HelperRunResult = {
-  readonly exitCode: number;
-  readonly output: string;
-};
-
-/** Spawn the helper CLI and capture its output. Stderr wins on failure; stdout wins on success. Exported for tests. */
-export function runHelperBinary(argument_: readonly string[]): Promise<HelperRunResult> {
-  return new Promise(resolve => {
-    execFile(
-      helperBin(),
-      [...argument_],
-      { timeout: HELPER_TIMEOUT_MS },
-      (error, stdout, stderr) => {
-        if (error === null) {
-          resolve({ exitCode: 0, output: stdout });
-          return;
-        }
-        const exitCode = typeof error.code === "number" ? error.code : 2;
-        if (exitCode !== 0 && stderr !== "") {
-          resolve({ exitCode, output: stderr });
-          return;
-        }
-        resolve({ exitCode, output: stdout !== "" ? stdout : error.message });
-      },
-    );
-  });
-}
+// Cross-session recall shells to `vcc-brain-helper` (core `helper-binary`:
+// argv array, no shell). All sqlite lives in the helper CLI process.
 
 function readSessionCwd(agent: unknown): string | null {
   const session = readSession(agent);
@@ -415,7 +375,7 @@ export function defineSearchSessionsTool() {
       }
       invocation.push(...words);
       try {
-        const result = await runHelperBinary(invocation);
+        const result = await runHelperBinary(invocation, null);
         return { text: result.output, exitCode: result.exitCode };
       } catch {
         return emptySessions("Could not run the recall index. Is vcc-brain-helper installed?");
@@ -479,7 +439,7 @@ export function defineRecallSessionTool() {
         invocation.push("--seq", sequence);
       }
       try {
-        const result = await runHelperBinary(invocation);
+        const result = await runHelperBinary(invocation, null);
         return { text: result.output, exitCode: result.exitCode };
       } catch {
         return emptySessions("Could not run the recall index. Is vcc-brain-helper installed?");

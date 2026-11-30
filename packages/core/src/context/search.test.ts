@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import {
   compileSearchPattern,
   DEFAULT_MAX_SEARCH_HITS,
+  dropPhantomSeqZeroHits,
   InvalidSearchPatternError,
   MAX_LINES_PER_HIT,
   searchSession,
@@ -195,4 +196,30 @@ test("search over a prototype-method session keeps the receiver", () => {
   });
   expect(found.totalMatches).toBeGreaterThan(0);
   expect(found.text).toContain("login bug");
+});
+
+test("dropPhantomSeqZeroHits drops a genuine seq-0 match and rebuilds the summary", () => {
+  const session = {
+    events: [
+      { seq: 0, type: "session.created", data: {} },
+      { seq: 1, type: "user/message", data: {} },
+    ],
+    deriveEventMessage(event: { seq: number }): unknown {
+      if (event.seq === 0)
+        return { role: "user", content: [{ type: "text", text: "phantom needle here" }] };
+      if (event.seq === 1)
+        return { role: "user", content: [{ type: "text", text: "live needle here" }] };
+      return null;
+    },
+  };
+  const out = searchSession(session, "needle", { maxSearchHits: 50, maxRecallTokens: 16000 });
+  expect(out.hits.map(hit => hit.seq)).toEqual([0, 1]);
+  const cleaned = dropPhantomSeqZeroHits(out);
+  expect(cleaned.hits.map(hit => hit.seq)).toEqual([1]);
+  expect(cleaned.totalMatches).toBe(out.totalMatches - 1);
+  expect(cleaned.text).not.toContain("phantom");
+  expect(cleaned.text).toContain("live needle here");
+  expect(cleaned.truncated).toBe(out.truncated);
+  expect(cleaned.tokens).toBe(out.tokens);
+  expect(cleaned.pattern).toBe(out.pattern);
 });
