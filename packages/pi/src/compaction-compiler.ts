@@ -38,12 +38,15 @@ import {
   DEFAULT_SYSTEM_REMINDER_PROOF_WINDOW,
   estimateEntryTokens,
   frameCheckpoint,
+  projectToolResultText,
   type CompileContentBlock,
   type CompileNode,
   type CompilerConfig,
   type CompileStats,
 } from "@jwitmann/vcc-brain-core/context/compiler";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
+
+import { stringifyPiInput } from "./recall-snapshot.ts";
 
 // Engine defaults: verbatim from the OpenCode port's DEFAULT_PLUGIN_CONFIG
 // (itself from dsh-compaction-vcc@0.7.4 `src/index.js`). No Pi noise XML is
@@ -86,8 +89,7 @@ export function resolvePiCompilerConfig(): CompilerConfig {
     elidedBodyNote: DEFAULT_ELIDED_BODY_NOTE,
     framing: {
       ...DEFAULT_CHECKPOINT_FRAMING,
-      recallGuide:
-        'RECALL: append-only log — nothing is lost. `vcc-brain-recall` restores original content: type "seq", id "3-7"; "result", id "3"; "checkpoint", id "1" (`[checkpoint N]` = dropped). `vcc-brain-search` finds by keyword.',
+      recallGuide: PI_RECALL_GUIDE,
     },
     checkpointOrdinals: null,
     debug: false,
@@ -95,35 +97,27 @@ export function resolvePiCompilerConfig(): CompilerConfig {
   };
 }
 
-// Stringify one tool-call's arguments for a one-liner: strings pass
-// through, everything else JSON-encodes, unserializable values collapse.
-function stringifyPiToolInput(input: unknown): string {
-  if (typeof input === "string") return input;
-  try {
-    const text = JSON.stringify(input);
-    return typeof text === "string" ? text : "";
-  } catch {
-    return "";
-  }
-}
-
-// Classify an image part for a media label (bytes are never stored or
-// compiled). Unknown future part types fall through to label-only blocks.
-function piMediaLabel(): string {
-  return "image";
-}
+// Recall guide for the framed checkpoint. Split for line length; the text
+// is identical to the OpenCode port's guide.
+const PI_RECALL_GUIDE =
+  'RECALL: append-only log — nothing is lost. `vcc-brain-recall` restores original content: type "seq", id "3-7"; '
+  + '"result", id "3"; "checkpoint", id "1" (`[checkpoint N]` = dropped). `vcc-brain-search` finds by keyword.';
 
 // Project one Pi content part to a compiler block, or null to drop it.
+// Empty text and unknown/missing part types drop the part rather than
+// emitting an empty or invented block type.
 function toPiBlock(part: unknown): CompileContentBlock | null {
-  if (!isRecord(part)) return null;
+  if (!isRecord(part) || typeof part.type !== "string") return null;
   switch (part.type) {
     case "text": {
       const text = part.text;
-      return { type: "text", text: typeof text === "string" ? text : "" };
+      if (typeof text !== "string" || text.length === 0) return null;
+      return { type: "text", text };
     }
     case "thinking": {
       const thinking = part.thinking;
-      return { type: "reasoning", text: typeof thinking === "string" ? thinking : "" };
+      if (typeof thinking !== "string" || thinking.length === 0) return null;
+      return { type: "reasoning", text: thinking };
     }
     case "toolCall": {
       const id = part.id;
@@ -132,32 +126,14 @@ function toPiBlock(part: unknown): CompileContentBlock | null {
         type: "tool-call",
         id: typeof id === "string" ? id : "",
         name: typeof name === "string" ? name : "unknown",
-        arguments: stringifyPiToolInput(part.arguments),
+        arguments: stringifyPiInput(part.arguments),
       };
     }
     case "image":
-      return { type: piMediaLabel() };
+      return { type: "image" };
     default:
-      return { type: String(part.type) };
+      return { type: part.type };
   }
-}
-
-// Join the text of tool-result content parts for a text block.
-function projectPiResultContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const texts: string[] = [];
-  for (const part of content) {
-    if (!isRecord(part)) continue;
-    if (part.type === "text" && typeof part.text === "string" && part.text.length > 0) {
-      texts.push(part.text);
-    } else if (part.type === "image") {
-      texts.push(`[${piMediaLabel()}]`);
-    } else if (typeof part.type === "string") {
-      texts.push(`[${part.type}]`);
-    }
-  }
-  return texts.join("\n");
 }
 
 // Map one Pi AgentMessage to a compiler node, or null to skip it. Only the
@@ -194,8 +170,10 @@ export function toPiCompilerNode(message: unknown, seq: number): CompileNode | n
     return { seq, message: { role: "assistant", content: blocks } };
   }
   if (message.role === "toolResult") {
-    const text = projectPiResultContent(content);
+    const text = typeof content === "string" ? content : projectToolResultText(content);
     if (text.length === 0) return null;
+    // ToolResultMessage.toolCallId is required by the pi-ai wire type, so
+    // the id-less fallback below is defensive only.
     const toolCallId = message.toolCallId;
     const blocks: CompileContentBlock[] = [{ type: "text", text }];
     if (typeof toolCallId === "string" && toolCallId !== "") {
@@ -228,9 +206,10 @@ export type CompiledPiCompaction = {
 // Compile one Pi compaction preparation deterministically. The previous
 // summary (when present) is prepended as a `compact-checkpoint` user node
 // so the new summary compiles on top of the old one. Returns undefined to
-// abstain when there is nothing to compile, or when the framed checkpoint
-// is not smaller than the request it replaces (the shrink guarantee) —
-// the hook falls back to shaped model compaction in both cases.
+// abstain when there is nothing to compile, when compilation yields zero
+// entries (e.g. reasoning-only input with reasoning excluded), or when the
+// framed checkpoint is not smaller than the request it replaces (the shrink
+// guarantee) — the hook falls back to shaped model compaction in all cases.
 export function compilePiCompaction(
   messagesToSummarize: readonly unknown[],
   previousSummary: string | undefined,
@@ -254,6 +233,7 @@ export function compilePiCompaction(
       : live;
   if (nodes.length === 0) return undefined;
   const region = compileRegion(nodes, config);
+  if (region.entries.length === 0) return undefined;
   const headerLine = `[vcc-compaction ${COMPILER_REV}: ${nodes.length} messages -> ${region.entries.length} entries]`;
   const footerLine = region.capped ? [`[cap enforced at ${config.maxTokens} entry tokens]`] : null;
   const summary = frameCheckpoint(region.entries, headerLine, null, footerLine, config.framing)

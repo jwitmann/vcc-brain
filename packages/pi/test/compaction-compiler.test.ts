@@ -68,6 +68,42 @@ describe("toPiCompilerNode", () => {
     expect(toPiCompilerNode({ role: "user" }, 1)).toBeNull();
     expect(toPiCompilerNode(null, 1)).toBeNull();
   });
+
+  it("drops empty text parts and parts with a missing type", () => {
+    expect(toPiCompilerNode(assistantMessage([{ type: "text", text: "" }]), 1)).toBeNull();
+    expect(toPiCompilerNode(assistantMessage([{ text: "x" }]), 1)).toBeNull();
+    expect(toPiCompilerNode(assistantMessage([{ type: "text", text: "kept" }]), 1)).toEqual({
+      seq: 1,
+      message: { role: "assistant", content: [{ type: "text", text: "kept" }] },
+    });
+  });
+
+  it("shares stringify and result-projection semantics with recall and core", () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const node = toPiCompilerNode(
+      assistantMessage([{ type: "toolCall", id: "c1", name: "run", arguments: circular }]),
+      1,
+    );
+    // stringifyPiInput (shared with recall-snapshot): unserializable falls
+    // back to String(input), not "".
+    expect(node?.message.content).toEqual([
+      { type: "tool-call", id: "c1", name: "run", arguments: "[object Object]" },
+    ]);
+    // projectToolResultText (core): nothing silently vanishes — a part with
+    // no type renders as a label, same as core's own unknown-part rule.
+    const malformedResult = {
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "read",
+      content: [{ nope: true }],
+      isError: false,
+      timestamp: 1,
+    };
+    expect(toPiCompilerNode(malformedResult, 1)?.message.content).toEqual([
+      { type: "text", text: "[undefined]" },
+    ]);
+  });
 });
 
 describe("toPiCompactionNodes", () => {
@@ -86,9 +122,10 @@ describe("compilePiCompaction", () => {
 
   it("compiles a framed checkpoint smaller than the request", () => {
     const compiled = compilePiCompaction(messages, undefined, resolvePiCompilerConfig(), 10_000);
-    expect(compiled).toBeDefined();
-    expect(compiled?.summary).toContain("[vcc-compaction");
-    expect(compiled?.summaryTokens ?? 10_000).toBeLessThan(10_000);
+    if (compiled === undefined) throw new Error("expected a checkpoint");
+    expect(compiled.summary).toContain("[vcc-compaction");
+    expect(compiled.summary).toContain("2 messages");
+    expect(compiled.summaryTokens).toBeLessThan(10_000);
   });
 
   it("re-enters a previous summary as a compact-checkpoint node", () => {
@@ -98,8 +135,10 @@ describe("compilePiCompaction", () => {
       resolvePiCompilerConfig(),
       10_000,
     );
-    expect(compiled).toBeDefined();
-    expect(compiled?.summary).toContain("old summary");
+    if (compiled === undefined) throw new Error("expected a checkpoint");
+    expect(compiled.summary).toContain("[vcc-compaction");
+    expect(compiled.summary).toContain("3 messages");
+    expect(compiled.summary).toContain("old summary");
   });
 
   it("abstains when the checkpoint is not smaller than the request", () => {
@@ -108,5 +147,14 @@ describe("compilePiCompaction", () => {
 
   it("abstains when there is nothing to compile", () => {
     expect(compilePiCompaction([], undefined, resolvePiCompilerConfig(), 10_000)).toBeUndefined();
+  });
+
+  it("abstains when compilation yields zero entries", () => {
+    const reasoningOnly = [
+      assistantMessage([{ type: "thinking", thinking: "hmm" }]),
+    ] as readonly unknown[];
+    expect(
+      compilePiCompaction(reasoningOnly, undefined, resolvePiCompilerConfig(), 10_000),
+    ).toBeUndefined();
   });
 });

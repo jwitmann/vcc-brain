@@ -72,7 +72,7 @@ export type PiSnapshotEvent = {
   };
 };
 
-function stringifyPiInput(input: unknown): string {
+export function stringifyPiInput(input: unknown): string {
   if (typeof input === "string") return input;
   try {
     const text = JSON.stringify(input);
