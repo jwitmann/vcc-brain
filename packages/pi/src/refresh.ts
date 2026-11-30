@@ -1,8 +1,6 @@
 import {
   brainUpdateReminderText,
-  EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
   evaluateBrainUpdateActivity,
-  type BrainUpdateActivityState,
 } from "@jwitmann/vcc-brain-core/brain-updates";
 import {
   appendReceipt,
@@ -15,6 +13,16 @@ import {
 } from "@jwitmann/vcc-brain-core/preamble-refresh";
 
 import { loadPiBrainConfigs } from "./brain-config.ts";
+import {
+  ensurePiBrainRefusal,
+  isPiBrainAvailable,
+  piSessionRefreshState,
+  setPiBrainAvailable,
+  type PiRefreshSessionState,
+  type PiSessionRuntime,
+} from "./session-runtime.ts";
+
+export type { PiRefreshSessionState };
 
 // Pi preamble refresh + brain-update reminder, evaluated per `context`
 // event after trim, mirroring the opencode-v2 preamble hook order
@@ -41,36 +49,8 @@ import { loadPiBrainConfigs } from "./brain-config.ts";
 //   consumes it. Compaction flushes the cache by construction, so the
 //   floor has nothing left to protect on that first evaluation.
 
-export type PiRefreshSessionState = {
-  fingerprint: string | null;
-  activity: BrainUpdateActivityState;
-  refreshPending: boolean;
-};
-
-const piRefreshState = new Map<string, PiRefreshSessionState>();
-
-function sessionRefreshState(sessionID: string): PiRefreshSessionState {
-  const existing = piRefreshState.get(sessionID);
-  if (existing !== undefined) return existing;
-  const fresh: PiRefreshSessionState = {
-    fingerprint: null,
-    activity: EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
-    refreshPending: false,
-  };
-  piRefreshState.set(sessionID, fresh);
-  return fresh;
-}
-
-export function markPiRefreshPending(sessionID: string): void {
-  sessionRefreshState(sessionID).refreshPending = true;
-}
-
-export function resetPiRefreshState(sessionID?: string): void {
-  if (sessionID === undefined) {
-    piRefreshState.clear();
-    return;
-  }
-  piRefreshState.delete(sessionID);
+export function markPiRefreshPending(runtime: PiSessionRuntime, sessionID: string): void {
+  piSessionRefreshState(runtime, sessionID).refreshPending = true;
 }
 
 const PI_OWN_TOOL_PREFIX = "vcc-brain-";
@@ -129,7 +109,11 @@ export type PiRefreshOptions = {
   readonly messages: readonly unknown[];
   readonly usageTokens: number | null;
   readonly baseContent: string;
-  readonly renderFresh: () => Promise<{ readonly loaded: boolean; readonly text: string }>;
+  readonly renderFresh: () => Promise<{
+    readonly loaded: boolean;
+    readonly initialized: boolean;
+    readonly text: string;
+  }>;
 };
 
 // Refresh-then-remind over one `context` event. Returns the preamble text
@@ -142,6 +126,7 @@ export type PiRefreshOptions = {
 // failed base render must never flip the cached loaded flag.
 export async function maybeRefreshPiPreambleAndRemind(
   options: PiRefreshOptions,
+  runtime: PiSessionRuntime,
 ): Promise<{ readonly content: string; readonly refreshed: boolean }> {
   const base = { content: options.baseContent, refreshed: false };
   let configs: Awaited<ReturnType<typeof loadPiBrainConfigs>>;
@@ -150,14 +135,17 @@ export async function maybeRefreshPiPreambleAndRemind(
   } catch {
     return base;
   }
-  const state = sessionRefreshState(options.sessionID);
-  // The one-shot post-compaction bypass is consumed on every evaluation,
-  // even when refresh is off or both features are off: a compaction while
-  // refresh is disabled must not grant a stale bypass to a much later
-  // opt-in.
+  if (!configs.brainUpdates.enabled && !configs.preambleRefresh.enabled) {
+    return base;
+  }
+  const state = piSessionRefreshState(runtime, options.sessionID);
+  // The one-shot post-compaction bypass is consumed on every evaluation
+  // while either feature is on, even when the Brain is unavailable below:
+  // a compaction must not grant a stale bypass to a much later evaluation.
   const postCompaction = state.refreshPending;
   state.refreshPending = false;
-  if (!configs.brainUpdates.enabled && !configs.preambleRefresh.enabled) {
+  if (!isPiBrainAvailable(runtime, options.sessionID)) {
+    await ensurePiBrainRefusal(runtime, options.receiptRoot, options.sessionID);
     return base;
   }
   const fingerprinted = await fingerprintPreamble(options.projectDirectory, options.homeDirectory);
@@ -171,6 +159,7 @@ export async function maybeRefreshPiPreambleAndRemind(
   if (configs.preambleRefresh.enabled) {
     const outcome = await maybeRefreshPiPreamble(
       options,
+      runtime,
       state,
       fingerprint,
       postCompaction,
@@ -180,7 +169,9 @@ export async function maybeRefreshPiPreambleAndRemind(
     refreshed = outcome.refreshed;
   } else if (state.fingerprint === null) {
     // Refresh is off but the reminder still needs a baseline: seed it
-    // from the first observation without rendering.
+    // from the first observation without rendering. The bypass stays
+    // consumed (cleared above): seeding must not preserve a stale
+    // post-compaction bypass for a later real refresh.
     state.fingerprint = fingerprint;
   }
   if (configs.brainUpdates.enabled) {
@@ -197,6 +188,7 @@ export async function maybeRefreshPiPreambleAndRemind(
 
 async function maybeRefreshPiPreamble(
   options: PiRefreshOptions,
+  runtime: PiSessionRuntime,
   state: PiRefreshSessionState,
   fingerprint: string,
   postCompaction: boolean,
@@ -214,13 +206,17 @@ async function maybeRefreshPiPreamble(
   if (!postCompaction && (size === null || size < REFRESH_FLOOR_TOKENS)) {
     return base;
   }
-  let fresh: { readonly loaded: boolean; readonly text: string };
+  let fresh: Awaited<ReturnType<typeof options.renderFresh>>;
   try {
     fresh = await options.renderFresh();
   } catch {
     return base;
   }
   if (!fresh.loaded) {
+    // The render attempt just proved the Brain unreadable: fail closed
+    // from here even though the cached preamble still claims otherwise.
+    // The next context event re-derives availability from its own render.
+    setPiBrainAvailable(runtime, options.sessionID, false);
     return base;
   }
   state.fingerprint = fingerprint;

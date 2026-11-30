@@ -12,6 +12,13 @@ import { compilePiCompaction, resolvePiCompilerConfig } from "./compaction-compi
 import type { PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
 import { markPiRefreshPending } from "./refresh.ts";
+import {
+  ensurePiBrainRefusal,
+  isPiBrainAvailable,
+  piSessionDir,
+  piSessionID,
+  type PiSessionRuntime,
+} from "./session-runtime.ts";
 
 // Pi verbatim compaction: the deterministic instant-compaction path of
 // packages/opencode-v2/src/compaction.ts, adapted to the Pi
@@ -95,19 +102,6 @@ export function buildPiCompactionOverride(
   return { summary: compiled.summary, firstKeptEntryId, tokensBefore };
 }
 
-// Pending verbatim overrides by session: presence means this session fired
-// an override whose `session_compact` has not landed yet. Single-map shape
-// matches the per-session state convention (triggers, refresh, snapshot).
-const piVerbatimSummaries = new Map<string, string>();
-
-export function resetPiVerbatimSessions(sessionID: string | undefined): void {
-  if (sessionID === undefined) {
-    piVerbatimSummaries.clear();
-    return;
-  }
-  piVerbatimSummaries.delete(sessionID);
-}
-
 // pi-tuck deferral: the host merges `session_before_compact` results with
 // last-wins (a later handler's override silently clobbers an earlier one),
 // and pi-tuck owns deterministic compaction on this seam
@@ -132,7 +126,7 @@ export function piCompactionCause(reason: "manual" | "threshold" | "overflow"): 
   return "manual";
 }
 
-export function registerPiCompactionShaping(pi: ExtensionAPI): void {
+export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSessionRuntime): void {
   pi.on("session_before_compact", async (event, context) => {
     let config: PiContextManagementConfig;
     try {
@@ -146,10 +140,16 @@ export function registerPiCompactionShaping(pi: ExtensionAPI): void {
     if (isPiTuckPresent(undefined)) {
       return;
     }
-    let sessionID: string;
-    try {
-      sessionID = context.sessionManager.getSessionId();
-    } catch {
+    const sessionID = piSessionID(context);
+    if (sessionID === null) {
+      return;
+    }
+    const sessionDir = piSessionDir(context);
+    if (sessionDir === null) {
+      return;
+    }
+    if (!isPiBrainAvailable(runtime, sessionID)) {
+      await ensurePiBrainRefusal(runtime, piStateRoots(sessionDir).receiptRoot, sessionID);
       return;
     }
     const override = buildPiCompactionOverride(
@@ -158,7 +158,7 @@ export function registerPiCompactionShaping(pi: ExtensionAPI): void {
     if (override === undefined) {
       return;
     }
-    piVerbatimSummaries.set(sessionID, override.summary);
+    runtime.verbatimSummaries.set(sessionID, override.summary);
     return { compaction: override };
   });
 
@@ -169,17 +169,21 @@ export function registerPiCompactionShaping(pi: ExtensionAPI): void {
     } catch {
       return;
     }
-    let sessionID: string;
-    let sessionDir: string;
-    try {
-      sessionID = context.sessionManager.getSessionId();
-      sessionDir = context.sessionManager.getSessionDir();
-    } catch {
+    const sessionID = piSessionID(context);
+    if (sessionID === null) {
       return;
     }
-    const expected = piVerbatimSummaries.get(sessionID);
-    piVerbatimSummaries.delete(sessionID);
+    const sessionDir = piSessionDir(context);
+    if (sessionDir === null) {
+      return;
+    }
+    const expected = runtime.verbatimSummaries.get(sessionID);
+    runtime.verbatimSummaries.delete(sessionID);
     if (!config.enabled) {
+      return;
+    }
+    if (!isPiBrainAvailable(runtime, sessionID)) {
+      await ensurePiBrainRefusal(runtime, piStateRoots(sessionDir).receiptRoot, sessionID);
       return;
     }
     const entry = (
@@ -199,16 +203,14 @@ export function registerPiCompactionShaping(pi: ExtensionAPI): void {
     });
     // The cache flushed by construction: arm the one-shot refresh bypass
     // so the next preamble evaluation re-renders past the estimate floor.
-    markPiRefreshPending(sessionID);
+    markPiRefreshPending(runtime, sessionID);
   });
 
   pi.on("session_compact_failed", async (_event, context) => {
-    let sessionID: string;
-    try {
-      sessionID = context.sessionManager.getSessionId();
-    } catch {
+    const sessionID = piSessionID(context);
+    if (sessionID === null) {
       return;
     }
-    piVerbatimSummaries.delete(sessionID);
+    runtime.verbatimSummaries.delete(sessionID);
   });
 }

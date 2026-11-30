@@ -24,9 +24,16 @@ import {
   rememberPiSnapshot,
   resolvePiRecallSelections,
   searchPiSnapshot,
-  type PiSnapshotSeen,
 } from "./recall-snapshot.ts";
 import { buildPiTrimNotices, planPiTrim, type PiTrimMessage } from "./context-trim.ts";
+import {
+  ensurePiBrainRefusal,
+  isPiBrainAvailable,
+  piSessionDir,
+  piSessionID,
+  runPiSessionSerialized,
+  type PiSessionRuntime,
+} from "./session-runtime.ts";
 
 // Pi context-management wiring: trim-on-context plus the read_omitted
 // recovery tool. Mirrors packages/opencode-v2/src/context.ts, adapted to
@@ -100,19 +107,6 @@ export function piStateRoots(sessionDir: string): {
     receiptRoot: join(base, "receipts"),
     snapshotRoot: join(base, "context-snapshot"),
   };
-}
-
-// Growth-guard state for per-turn snapshot maintenance: the last
-// successfully written snapshot's identity per session. Reset on session
-// shutdown so a reused session ID never inherits a stale guard.
-const piSnapshotSeen = new Map<string, PiSnapshotSeen>();
-
-export function resetPiSnapshotSeen(sessionID?: string): void {
-  if (sessionID === undefined) {
-    piSnapshotSeen.clear();
-    return;
-  }
-  piSnapshotSeen.delete(sessionID);
 }
 
 // Applies one trim pass over mutable Pi messages. Returns how many payloads
@@ -352,6 +346,7 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
 export async function maybeTrimPiContext(
   messages: ToolResultMessage[],
   context: ExtensionContext,
+  runtime: PiSessionRuntime,
 ): Promise<void> {
   let config: PiContextManagementConfig;
   try {
@@ -363,43 +358,53 @@ export async function maybeTrimPiContext(
   if (!config.enabled) {
     return;
   }
-  let sessionID: string;
-  let sessionDir: string;
-  try {
-    sessionID = context.sessionManager.getSessionId();
-    sessionDir = context.sessionManager.getSessionDir();
-  } catch {
+  const sessionID = piSessionID(context);
+  if (sessionID === null) {
+    return;
+  }
+  const sessionDir = piSessionDir(context);
+  if (sessionDir === null) {
     return;
   }
   const { omittedRoot, receiptRoot, snapshotRoot } = piStateRoots(sessionDir);
-  // Snapshot first, on the untrimmed messages: recall restores full
-  // original content, so the snapshot must predate omission notices.
-  // Growth-guarded and best-effort; a failed write leaves the previous
-  // snapshot in place and the next turn retries.
-  const remembered = await rememberPiSnapshot(
-    snapshotRoot,
-    sessionID,
-    messages as readonly unknown[],
-    new Date().toISOString(),
-    piSnapshotSeen.get(sessionID) ?? null,
-  );
-  if (remembered.seen !== null) piSnapshotSeen.set(sessionID, remembered.seen);
-  const { omissionCount, removedTokens } = await trimPiMessages(
-    messages,
-    config.keepRecentTurns,
-    omittedRoot,
-    sessionID,
-  );
-  if (omissionCount > 0) {
-    await appendReceipt(receiptRoot, sessionID, {
-      kind: "trim",
-      trigger: "ratio",
-      at: new Date().toISOString(),
-      tokens: removedTokens,
-      removed: removedTokens,
-      omissions: omissionCount,
-    });
+  if (!isPiBrainAvailable(runtime, sessionID)) {
+    await ensurePiBrainRefusal(runtime, receiptRoot, sessionID);
+    return;
   }
+  // Snapshot and trim writes serialize per session: concurrent `context`
+  // events share one snapshot temp path and one omission ID allocator, so
+  // unserialized writers can clobber each other's files or allocate the
+  // same content ID twice.
+  await runPiSessionSerialized(runtime, sessionID, async () => {
+    // Snapshot first, on the untrimmed messages: recall restores full
+    // original content, so the snapshot must predate omission notices.
+    // Growth-guarded and best-effort; a failed write leaves the previous
+    // snapshot in place and the next turn retries.
+    const remembered = await rememberPiSnapshot(
+      snapshotRoot,
+      sessionID,
+      messages as readonly unknown[],
+      new Date().toISOString(),
+      runtime.snapshotSeen.get(sessionID) ?? null,
+    );
+    if (remembered.seen !== null) runtime.snapshotSeen.set(sessionID, remembered.seen);
+    const { omissionCount, removedTokens } = await trimPiMessages(
+      messages,
+      config.keepRecentTurns,
+      omittedRoot,
+      sessionID,
+    );
+    if (omissionCount > 0) {
+      await appendReceipt(receiptRoot, sessionID, {
+        kind: "trim",
+        trigger: "ratio",
+        at: new Date().toISOString(),
+        tokens: removedTokens,
+        removed: removedTokens,
+        omissions: omissionCount,
+      });
+    }
+  });
 }
 
 function notifyConfigError(context: ExtensionContext, cause: unknown): void {

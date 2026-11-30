@@ -9,8 +9,12 @@ import {
   isPiTuckPresent,
   piCompactionCause,
   registerPiCompactionShaping,
-  resetPiVerbatimSessions,
 } from "../src/compaction-shaping.ts";
+import {
+  createPiSessionRuntime,
+  setPiBrainAvailable,
+  type PiSessionRuntime,
+} from "../src/session-runtime.ts";
 
 describe("piCompactionCause", () => {
   test("maps Pi reasons onto receipt causes", () => {
@@ -23,10 +27,12 @@ describe("piCompactionCause", () => {
 describe("registerPiCompactionShaping", () => {
   let dir = "";
   let home = "";
+  let runtime: PiSessionRuntime;
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "pi-shape-"));
     home = await mkdtemp(join(tmpdir(), "pi-home-"));
+    runtime = createPiSessionRuntime();
   });
 
   afterEach(async () => {
@@ -37,9 +43,12 @@ describe("registerPiCompactionShaping", () => {
 
   function extension() {
     const handlers = new Map<string, (...args: never[]) => unknown>();
-    registerPiCompactionShaping({
-      on: (event: string, handler: (...args: never[]) => unknown) => handlers.set(event, handler),
-    } as unknown as ExtensionAPI);
+    registerPiCompactionShaping(
+      {
+        on: (event: string, handler: (...args: never[]) => unknown) => handlers.set(event, handler),
+      } as unknown as ExtensionAPI,
+      runtime,
+    );
     return handlers;
   }
 
@@ -87,6 +96,7 @@ describe("registerPiCompactionShaping", () => {
 
   test("records an unknown-engine compact receipt when enabled", async () => {
     await enable();
+    setPiBrainAvailable(runtime, "shape-session", true);
     const handlers = extension();
     const handler = handlers.get("session_compact") as (
       event: unknown,
@@ -97,6 +107,20 @@ describe("registerPiCompactionShaping", () => {
     expect(receipt).toContain('"engine":"unknown"');
     expect(receipt).toContain('"trigger":"ratio"');
     expect(receipt).toContain('"summarized":12000');
+  });
+
+  test("stays silent without an initialized Brain, even when enabled", async () => {
+    await enable();
+    const handlers = extension();
+    const handler = handlers.get("session_compact") as (
+      event: unknown,
+      context: unknown,
+    ) => Promise<unknown>;
+    await handler(compactEvent(), shapeContext());
+    const receipt = await readFile(join(dir, "vcc-brain", "receipts", "shape-session.log"), "utf8");
+    expect(receipt).toContain('"kind":"refusal"');
+    expect(receipt).toContain('"reason":"brain-unavailable"');
+    expect(receipt).not.toContain('"engine"');
   });
 });
 
@@ -165,26 +189,33 @@ describe("buildPiCompactionOverride", () => {
 describe("verbatim override receipts", () => {
   let dir = "";
   let home = "";
+  let runtime: PiSessionRuntime;
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "pi-verbatim-"));
     home = await mkdtemp(join(tmpdir(), "pi-verbatim-home-"));
-    resetPiVerbatimSessions(undefined);
+    runtime = createPiSessionRuntime();
   });
 
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
     await rm(home, { recursive: true, force: true });
     vi.unstubAllEnvs();
-    resetPiVerbatimSessions(undefined);
   });
 
   function extension() {
     const handlers = new Map<string, (...args: never[]) => unknown>();
-    registerPiCompactionShaping({
-      on: (event: string, handler: (...args: never[]) => unknown) => handlers.set(event, handler),
-    } as unknown as ExtensionAPI);
+    registerPiCompactionShaping(
+      {
+        on: (event: string, handler: (...args: never[]) => unknown) => handlers.set(event, handler),
+      } as unknown as ExtensionAPI,
+      runtime,
+    );
     return handlers;
+  }
+
+  function withBrain(): void {
+    setPiBrainAvailable(runtime, "verbatim-session", true);
   }
 
   function shapeContext() {
@@ -238,6 +269,7 @@ describe("verbatim override receipts", () => {
 
   test("override then compact records a vcc-engine receipt", async () => {
     await enable();
+    withBrain();
     const handlers = extension();
     const before = handlers.get("session_before_compact") as (
       event: unknown,
@@ -273,6 +305,7 @@ describe("verbatim override receipts", () => {
 
   test("abstain then compact records an unknown-engine receipt", async () => {
     await enable();
+    withBrain();
     const handlers = extension();
     const before = handlers.get("session_before_compact") as (
       event: unknown,
@@ -306,6 +339,7 @@ describe("verbatim override receipts", () => {
 
   test("failed compaction drops the pending override", async () => {
     await enable();
+    withBrain();
     const handlers = extension();
     const before = handlers.get("session_before_compact") as (
       event: unknown,
@@ -345,24 +379,31 @@ describe("verbatim override receipts", () => {
 
 describe("pi-tuck deferral", () => {
   let home = "";
+  let runtime: PiSessionRuntime;
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "pi-tuck-home-"));
-    resetPiVerbatimSessions(undefined);
+    runtime = createPiSessionRuntime();
   });
 
   afterEach(async () => {
     await rm(home, { recursive: true, force: true });
     vi.unstubAllEnvs();
-    resetPiVerbatimSessions(undefined);
   });
 
   function handlers() {
     const seen = new Map<string, (...args: never[]) => unknown>();
-    registerPiCompactionShaping({
-      on: (event: string, handler: (...args: never[]) => unknown) => seen.set(event, handler),
-    } as unknown as ExtensionAPI);
+    registerPiCompactionShaping(
+      {
+        on: (event: string, handler: (...args: never[]) => unknown) => seen.set(event, handler),
+      } as unknown as ExtensionAPI,
+      runtime,
+    );
     return seen;
+  }
+
+  function withBrain(): void {
+    setPiBrainAvailable(runtime, "tuck-session", true);
   }
 
   function shapeContext(dir: string) {
@@ -438,6 +479,7 @@ describe("pi-tuck deferral", () => {
         JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
       );
       vi.stubEnv("HOME", home);
+      withBrain();
       const seen = handlers();
       const before = seen.get("session_before_compact") as (
         event: unknown,

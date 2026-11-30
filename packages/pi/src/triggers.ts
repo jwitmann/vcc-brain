@@ -5,13 +5,19 @@ import {
   EMPTY_TRIGGER_STATE,
   evaluateTrigger,
   type TriggerEvent,
-  type TriggerState,
 } from "@jwitmann/vcc-brain-core/context/triggers";
 import { DEFAULT_BRAIN_PATHS } from "@jwitmann/vcc-brain-core/memory/roots";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import type { PiContextManagementConfig } from "./context-config.ts";
-import { loadPiContextConfig } from "./context-handler.ts";
+import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
+import {
+  ensurePiBrainRefusal,
+  isPiBrainAvailable,
+  piSessionDir,
+  piSessionID,
+  type PiSessionRuntime,
+} from "./session-runtime.ts";
 
 // Pi threshold triggers: the `turn_end`/`agent_end` counterpart of the
 // opencode request/task-complete triggers. On `turn_end` the handler
@@ -37,19 +43,10 @@ export function buildPiTriggerInstructions(): string {
   });
 }
 
-const piTriggerState = new Map<string, TriggerState>();
-
-export function resetPiTriggerState(sessionID?: string): void {
-  if (sessionID === undefined) {
-    piTriggerState.clear();
-    return;
-  }
-  piTriggerState.delete(sessionID);
-}
-
 export async function maybeRequestCompaction(
   triggerEvent: TriggerEvent,
   context: ExtensionContext,
+  runtime: PiSessionRuntime,
 ): Promise<{ readonly requested: boolean }> {
   let config: PiContextManagementConfig;
   try {
@@ -60,18 +57,24 @@ export async function maybeRequestCompaction(
   if (!config.enabled) {
     return { requested: false };
   }
+  const sessionID = piSessionID(context);
+  if (sessionID === null) {
+    return { requested: false };
+  }
+  const sessionDir = piSessionDir(context);
+  if (sessionDir === null) {
+    return { requested: false };
+  }
+  if (!isPiBrainAvailable(runtime, sessionID)) {
+    await ensurePiBrainRefusal(runtime, piStateRoots(sessionDir).receiptRoot, sessionID);
+    return { requested: false };
+  }
   const usage = context.getContextUsage();
   if (usage === undefined || usage === null || usage.tokens === null) {
     return { requested: false };
   }
-  let sessionID: string;
-  try {
-    sessionID = context.sessionManager.getSessionId();
-  } catch {
-    return { requested: false };
-  }
   const decision = evaluateTrigger(
-    piTriggerState.get(sessionID) ?? EMPTY_TRIGGER_STATE,
+    runtime.triggerState.get(sessionID) ?? EMPTY_TRIGGER_STATE,
     triggerEvent,
     usage.tokens,
     usage.contextWindow,
@@ -82,7 +85,7 @@ export async function maybeRequestCompaction(
       compactFloorTokens: config.compactFloorTokens,
     },
   );
-  piTriggerState.set(sessionID, decision.state);
+  runtime.triggerState.set(sessionID, decision.state);
   if (decision.fire === null) {
     return { requested: false };
   }
@@ -94,11 +97,11 @@ export async function maybeRequestCompaction(
   return { requested: true };
 }
 
-export function registerPiTriggers(pi: ExtensionAPI): void {
+export function registerPiTriggers(pi: ExtensionAPI, runtime: PiSessionRuntime): void {
   pi.on("turn_end", async (_event, context) => {
-    await maybeRequestCompaction("request", context);
+    await maybeRequestCompaction("request", context, runtime);
   });
   pi.on("agent_end", async (_event, context) => {
-    await maybeRequestCompaction("task-complete", context);
+    await maybeRequestCompaction("task-complete", context, runtime);
   });
 }

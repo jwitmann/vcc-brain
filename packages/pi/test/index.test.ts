@@ -1,5 +1,8 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const core = vi.hoisted(() => ({
   loadMemorySnapshot: vi.fn(),
@@ -39,6 +42,10 @@ type LifecycleHandler = (event: object, context: TestContext) => void;
 beforeEach(() => {
   core.loadMemorySnapshot.mockReset();
   core.renderPreamble.mockReset();
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
 });
 
 test("coalesces rendering and reuses the complete synthetic message", async () => {
@@ -137,6 +144,90 @@ test("clears cached state on session shutdown", async () => {
 
   expect(first.messages[0]).not.toBe(second.messages[0]);
   expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
+});
+
+test("a stale render from a replaced session never commits", async () => {
+  const firstRender = Promise.withResolvers<object>();
+  const secondRender = Promise.withResolvers<object>();
+  core.loadMemorySnapshot
+    .mockImplementationOnce(() => firstRender.promise)
+    .mockImplementationOnce(() => secondRender.promise);
+  // Queued values follow completion order: the replacement session's
+  // renderMessage finishes first, so its renderPreamble call consumes the
+  // first queued value even though its loadMemorySnapshot ran second.
+  core.renderPreamble
+    .mockReturnValueOnce({ loaded: true, initialized: true, content: "second-preamble" })
+    .mockReturnValueOnce({ loaded: true, initialized: true, content: "first-preamble" });
+  const extension = createExtension();
+
+  const firstPending = extension.context({ messages: [] }, createContext());
+  // Session replacement clears the cache and invalidates the flying render.
+  extension.shutdown({}, createContext());
+  const secondPending = extension.context({ messages: [] }, createContext());
+
+  secondRender.resolve({});
+  const second = await secondPending;
+  expect(second.messages[0]).toMatchObject({
+    content: [{ type: "text", text: "second-preamble" }],
+  });
+
+  // The replaced session's render resolves late: the epoch guard sees the
+  // shutdown bump and returns the request untouched, committing nothing.
+  firstRender.resolve({});
+  const first = await firstPending;
+  expect(first.messages).toEqual([]);
+
+  const third = await extension.context({ messages: [] }, createContext());
+  expect(third.messages[0]).toBe(second.messages[0]);
+  expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
+});
+
+test("an uninitialized Brain disables trim and records one refusal", async () => {
+  const home = await mkdtemp(join(tmpdir(), "pi-brain-home-"));
+  const sessionDir = await mkdtemp(join(tmpdir(), "pi-brain-session-"));
+  try {
+    await mkdir(join(home, ".pi", "agent"), { recursive: true });
+    await writeFile(
+      join(home, ".pi", "agent", "settings.json"),
+      JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
+    );
+    vi.stubEnv("HOME", home);
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble.mockReturnValue({
+      loaded: true,
+      initialized: false,
+      content: "preamble",
+    });
+    const extension = createExtension();
+    const context = {
+      ...createContext(),
+      sessionManager: {
+        getSessionId: () => "brainless-session",
+        getSessionDir: () => sessionDir,
+      },
+    };
+    const toolOutput = `output ${"x".repeat(5000)}`;
+    const firstMessages = [
+      { role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: toolOutput }] },
+    ];
+    const first = await extension.context({ messages: firstMessages }, context);
+    // No omission notice: trim stayed off without the Brain prerequisite.
+    expect(JSON.stringify(first.messages)).not.toContain("omitted-");
+    expect(JSON.stringify(first.messages)).toContain(toolOutput.slice(0, 100));
+    const receiptFile = join(sessionDir, "vcc-brain", "receipts", "brainless-session.log");
+    const refused = await readFile(receiptFile, "utf8");
+    expect(refused).toContain('"kind":"refusal"');
+    expect(refused).toContain('"reason":"brain-unavailable"');
+    // A second gated pass adds no second receipt line.
+    const secondMessages = [
+      { role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: toolOutput }] },
+    ];
+    await extension.context({ messages: secondMessages }, context);
+    expect(await readFile(receiptFile, "utf8")).toBe(refused);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    await rm(sessionDir, { recursive: true, force: true });
+  }
 });
 
 function createExtension(): {

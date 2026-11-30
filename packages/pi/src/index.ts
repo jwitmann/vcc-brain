@@ -9,18 +9,25 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import packageJson from "../package.json" with { type: "json" };
 import { registerCommands } from "./commands.ts";
-import { registerPiCompactionShaping, resetPiVerbatimSessions } from "./compaction-shaping.ts";
+import { registerPiCompactionShaping } from "./compaction-shaping.ts";
 import {
   maybeTrimPiContext,
   piStateRoots,
   registerPiContextManagement,
-  resetPiSnapshotSeen,
 } from "./context-handler.ts";
-import { maybeRefreshPiPreambleAndRemind, resetPiRefreshState } from "./refresh.ts";
+import { maybeRefreshPiPreambleAndRemind } from "./refresh.ts";
 import { registerPiCrossSessionRecall } from "./search-sessions.ts";
-import { registerPiTriggers, resetPiTriggerState } from "./triggers.ts";
+import {
+  createPiSessionRuntime,
+  piSessionDir,
+  piSessionID,
+  resetPiSessionRuntime,
+  setPiBrainAvailable,
+} from "./session-runtime.ts";
+import { registerPiTriggers } from "./triggers.ts";
 
 export default function operatorPi(pi: ExtensionAPI): void {
+  const runtime = createPiSessionRuntime();
   let message: Awaited<ReturnType<typeof renderMessage>> | null = null;
   let pending: Promise<Awaited<ReturnType<typeof renderMessage>>> | null = null;
   let recoveryNoticeShown = false;
@@ -30,13 +37,40 @@ export default function operatorPi(pi: ExtensionAPI): void {
   registerCommands(pi);
   registerPiContextManagement(pi);
   registerPiCrossSessionRecall(pi);
-  registerPiCompactionShaping(pi);
-  registerPiTriggers(pi);
+  registerPiCompactionShaping(pi, runtime);
+  registerPiTriggers(pi, runtime);
 
   pi.on("context", async (event, context) => {
+    // Generation guard (B2): shutdown bumps the runtime epoch, so any
+    // continuation below that outlives a session replacement sees a stale
+    // generation and returns the request untouched instead of committing
+    // the previous session's render into the new session's cache.
+    const generation = runtime.epoch;
+    const isCurrent = () => generation === runtime.epoch;
     try {
+      // The factory-global pending promise coalesces concurrent renders
+      // across sessions: the first consumer's availability mark below uses
+      // the consuming session's ID. Benign under Pi's single-active-session
+      // model; concurrent multi-session use would need a session-keyed map.
       pending ??= renderMessage(context.cwd);
-      message ??= await pending;
+      const rendered = await pending;
+      if (!isCurrent()) {
+        return { messages: event.messages };
+      }
+      // Brain availability follows fresh renders only: a cache-served event
+      // keeps the previous mark, and a proven-unloaded fresh render (or a
+      // failed refresh render) clears it. Re-reading Brain files on every
+      // event would duplicate the fingerprint walk refresh already pays for.
+      const sessionID = piSessionID(context);
+      const hadCache = message !== null;
+      message ??= rendered;
+      if (sessionID !== null && !hadCache) {
+        setPiBrainAvailable(
+          runtime,
+          sessionID,
+          rendered.loaded === true && rendered.initialized === true,
+        );
+      }
       if (!message.loaded && context.hasUI && !recoveryNoticeShown) {
         recoveryNoticeShown = true;
         context.ui.setStatus("__operator", context.ui.theme.fg("error", "· VCC Brain Unavailable"));
@@ -49,6 +83,7 @@ export default function operatorPi(pi: ExtensionAPI): void {
         await maybeTrimPiContext(
           event.messages as Parameters<typeof maybeTrimPiContext>[0],
           context,
+          runtime,
         );
       } catch {
         // Trim is best-effort: a failed pass leaves the messages intact and
@@ -60,37 +95,61 @@ export default function operatorPi(pi: ExtensionAPI): void {
       // ephemeral message so the cache keeps its loaded flag.
       let prepend = message.value;
       try {
-        const composed = await maybeRefreshPiPreambleAndRemind({
-          sessionID: context.sessionManager.getSessionId(),
-          receiptRoot: piStateRoots(context.sessionManager.getSessionDir()).receiptRoot,
-          projectDirectory: context.cwd,
-          homeDirectory: homedir(),
-          messages: event.messages,
-          usageTokens: context.getContextUsage()?.tokens ?? null,
-          baseContent: message.text,
-          renderFresh: async () => {
-            const fresh = await renderMessage(context.cwd);
-            return { loaded: fresh.loaded, text: fresh.text };
-          },
-        });
-        if (composed.refreshed) {
-          message = {
-            loaded: true,
-            text: composed.content,
-            value: {
+        // Refresh is best-effort and session-scoped: without a live session
+        // manager there is nothing to receipt against, so skip it instead
+        // of letting a throwing accessor abort the turn.
+        const refreshSessionDir = piSessionDir(context);
+        if (sessionID !== null && refreshSessionDir !== null) {
+          // Captures the fresh render's initialized flag: the refreshed
+          // cache and the availability mark below must reflect what the
+          // fresh render actually saw, never a hardcoded true.
+          let freshInitialized: boolean | null = null;
+          const composed = await maybeRefreshPiPreambleAndRemind(
+            {
+              sessionID,
+              receiptRoot: piStateRoots(refreshSessionDir).receiptRoot,
+              projectDirectory: context.cwd,
+              homeDirectory: homedir(),
+              messages: event.messages,
+              usageTokens: context.getContextUsage()?.tokens ?? null,
+              baseContent: message.text,
+              renderFresh: async () => {
+                const fresh = await renderMessage(context.cwd);
+                freshInitialized = fresh.initialized;
+                return {
+                  loaded: fresh.loaded,
+                  initialized: fresh.initialized,
+                  text: fresh.text,
+                };
+              },
+            },
+            runtime,
+          );
+          if (!isCurrent()) {
+            return { messages: event.messages };
+          }
+          if (composed.refreshed) {
+            const initialized = freshInitialized === true;
+            message = {
+              loaded: true,
+              initialized,
+              text: composed.content,
+              value: {
+                role: "user" as const,
+                content: [{ type: "text" as const, text: composed.content }],
+                timestamp: Date.now(),
+              },
+            };
+            setPiBrainAvailable(runtime, sessionID, initialized);
+            pending = Promise.resolve(message);
+            prepend = message.value;
+          } else if (composed.content !== message.text) {
+            prepend = {
               role: "user" as const,
               content: [{ type: "text" as const, text: composed.content }],
               timestamp: Date.now(),
-            },
-          };
-          pending = Promise.resolve(message);
-          prepend = message.value;
-        } else if (composed.content !== message.text) {
-          prepend = {
-            role: "user" as const,
-            content: [{ type: "text" as const, text: composed.content }],
-            timestamp: Date.now(),
-          };
+            };
+          }
         }
       } catch {
         // Refresh and reminders are best-effort: the cached preamble below
@@ -124,17 +183,10 @@ export default function operatorPi(pi: ExtensionAPI): void {
     pending = null;
     recoveryNoticeShown = false;
     failureNoticeShown = false;
-    try {
-      resetPiSnapshotSeen(context.sessionManager.getSessionId());
-      resetPiTriggerState(context.sessionManager.getSessionId());
-      resetPiRefreshState(context.sessionManager.getSessionId());
-      resetPiVerbatimSessions(context.sessionManager.getSessionId());
-    } catch {
-      resetPiSnapshotSeen();
-      resetPiTriggerState();
-      resetPiRefreshState();
-      resetPiVerbatimSessions(undefined);
-    }
+    // Bump the epoch so in-flight renders and refreshes from the ending
+    // session can no longer commit, and release that session's state so a
+    // reused session ID never inherits guards, dedup markers, or receipts.
+    resetPiSessionRuntime(runtime, piSessionID(context));
   });
 }
 
@@ -162,6 +214,7 @@ async function renderMessage(projectDirectory: string) {
   });
   return {
     loaded: preamble.loaded,
+    initialized: preamble.initialized === true,
     text: preamble.content,
     value: {
       role: "user" as const,
