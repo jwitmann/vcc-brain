@@ -5,6 +5,20 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.15.2] - 2026-11-30
+
+### Features
+
+- cross-session recall for the Pi harness ([`d915323`](https://github.com/jwitmann/vcc-brain/commit/d9153239df2937e58e648d125bb1e0d5ffca5c4f))
+- index Pi compaction summaries as checkpoint turns ([`bdedb7f`](https://github.com/jwitmann/vcc-brain/commit/bdedb7f60c207b00b06ad1d1dab6acb3c2851078))
+
+### Fixes
+
+- single-buffer Pi sync with stat gate, scoped syncs, cold-start guard ([`4716b57`](https://github.com/jwitmann/vcc-brain/commit/4716b57323367e8578aeade5563b8dbe1531e198))
+- fail-loud settings, agent-dir override, H7 cache split, P3 single read, H6 guard, R3 errors, availability revalidation ([`048d89a`](https://github.com/jwitmann/vcc-brain/commit/048d89a7dd3ee8923a9ba12eec1b07648d682b68))
+- bounded seq ranges with continuation metadata, tombstone-first forget ([`7265437`](https://github.com/jwitmann/vcc-brain/commit/72654377dd2cea46bbb939ed85c7c9fb79b13194))
+- repair tombstoned rows on every sync and paginate seq groups safely ([`205c90d`](https://github.com/jwitmann/vcc-brain/commit/205c90dad92bcc81a4a9c1a76432cf4da6495178))
+
 ## [v1.15.1] - 2026-11-30
 
 ### Other

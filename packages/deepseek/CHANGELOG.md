@@ -5,6 +5,16 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v0.8.2] - 2026-11-30
+
+### Features
+
+- cross-session recall for the Pi harness ([`d915323`](https://github.com/jwitmann/vcc-brain/commit/d9153239df2937e58e648d125bb1e0d5ffca5c4f))
+
+### Other
+
+- extract shared helper-binary spawn and seq-0 search tail; add lint:dup gate ([`e5d69d8`](https://github.com/jwitmann/vcc-brain/commit/e5d69d84fa474aa0f9cace54cc1b5252562e2b1f))
+
 ## [v0.8.1] - 2026-11-30
 
 ### Other

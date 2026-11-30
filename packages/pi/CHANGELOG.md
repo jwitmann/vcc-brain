@@ -5,6 +5,42 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.6.2] - 2026-11-30
+
+### Features
+
+- guard pi-tuck coexistence namespaces ([`d65daae`](https://github.com/jwitmann/vcc-brain/commit/d65daae669f0b029aedb2b7b86998be8b20d3b99))
+- wire outputs-only trim and read_omitted recovery ([`c4b0b09`](https://github.com/jwitmann/vcc-brain/commit/c4b0b09678da87756a2ce5af81d5ccba3d0f7679))
+- per-session snapshot with recall and search tools ([`af2a975`](https://github.com/jwitmann/vcc-brain/commit/af2a9752e726ae8b082747a543b2b53583d9d36d))
+- observe compactions with unknown-engine receipts ([`52bb077`](https://github.com/jwitmann/vcc-brain/commit/52bb077c8d237d5e479758a3859302a327fa746b))
+- threshold triggers with shaped compaction requests ([`d48251f`](https://github.com/jwitmann/vcc-brain/commit/d48251ff4e4750ce4b937c97886a7874f3c28abb))
+- preamble refresh and brain-update reminders ([`22d86dc`](https://github.com/jwitmann/vcc-brain/commit/22d86dcce1c431233a46a97e817c2d792573e190))
+- cross-session recall for the Pi harness ([`d915323`](https://github.com/jwitmann/vcc-brain/commit/d9153239df2937e58e648d125bb1e0d5ffca5c4f))
+- deterministic verbatim compaction compiler port ([`61e6042`](https://github.com/jwitmann/vcc-brain/commit/61e604276181c28b0e70e7ca919ac2cf672fc62c))
+- review fixes for the verbatim compiler port ([`2e75a06`](https://github.com/jwitmann/vcc-brain/commit/2e75a06242f1069aa4a20a380236d9b4d9b3b8dd))
+- wire the verbatim compaction override ([`df55b5b`](https://github.com/jwitmann/vcc-brain/commit/df55b5be95439747106f9069a37ce3f013d14fa2))
+- align snapshot seqs with checkpoint pointers ([`a5355bd`](https://github.com/jwitmann/vcc-brain/commit/a5355bd78347645f7d5c15eb030d1167498469ac))
+- generation-aware session runtime with Brain gates and serialized writes ([`c31e1ea`](https://github.com/jwitmann/vcc-brain/commit/c31e1ea2cff1c038c730df4cfd6c234f5d7d8ad0))
+- Pi-native recall record with stable checkpoint mappings ([`95a1579`](https://github.com/jwitmann/vcc-brain/commit/95a15792061fd3912e027290379bafde11cc817d))
+- pressure-gated trim, trigger hydration/backoff, vcc mode ([`d56d4a7`](https://github.com/jwitmann/vcc-brain/commit/d56d4a7d374c3aa3602921df99fc597d0a583bce))
+
+### Fixes
+
+- union review fixes for stale renders, seq parity, and receipts ([`9c4918f`](https://github.com/jwitmann/vcc-brain/commit/9c4918f8c773272eef8f9413feedffa031795e9c))
+- fail-loud settings, agent-dir override, H7 cache split, P3 single read, H6 guard, R3 errors, availability revalidation ([`048d89a`](https://github.com/jwitmann/vcc-brain/commit/048d89a7dd3ee8923a9ba12eec1b07648d682b68))
+- bounded seq ranges with continuation metadata, tombstone-first forget ([`7265437`](https://github.com/jwitmann/vcc-brain/commit/72654377dd2cea46bbb939ed85c7c9fb79b13194))
+- explicit loader arguments and reminder-safe refresh caching ([`e2f3f62`](https://github.com/jwitmann/vcc-brain/commit/e2f3f62aceaa20664c59a12f923131effd491fbf))
+- document vcc retirement in package README, neighbor-shape imports and comment ([`2d43e00`](https://github.com/jwitmann/vcc-brain/commit/2d43e0025b2380cc6c67894b4e3aec9d2d394a40))
+
+### Documentation
+
+- promote Pi to Tier 1 across user docs ([`0d7718f`](https://github.com/jwitmann/vcc-brain/commit/0d7718f8a7db2864295de55cfdcb198ed13faf77))
+
+### Other
+
+- retire vcc mode to parsed-but-ignored, pi-tuck detection owns override ([`8c0d6ea`](https://github.com/jwitmann/vcc-brain/commit/8c0d6eaddfe6e259be38a91fd731c1c14c7c7b84))
+- extract shared helper-binary spawn and seq-0 search tail; add lint:dup gate ([`e5d69d8`](https://github.com/jwitmann/vcc-brain/commit/e5d69d84fa474aa0f9cace54cc1b5252562e2b1f))
+
 ## [v1.6.1] - 2026-11-30
 
 ### Other
