@@ -84,7 +84,7 @@ export type PiIngestSummary = {
 type CandidateTurn = {
   readonly seq: number;
   readonly time: number;
-  readonly kind: "user" | "assistant" | "tool";
+  readonly kind: "user" | "assistant" | "tool" | "checkpoint";
   readonly text: string;
   readonly resultCallId: string | null;
 };
@@ -171,6 +171,25 @@ export const ingestPiFile = Effect.fn("ingestPiFile")(function* (file: string, s
       continue;
     }
     if (type !== "message") {
+      // Landed checkpoints carry the summarized pre-cut content inline, so
+      // the summary is indexed as its own turn and keyword search finds
+      // pre-cut content without pointer chasing. Pi-only for now: the full
+      // text sits in the JSONL already being walked, while the opencode and
+      // DSH stores need their own summary mapping (same kept-filter guards
+      // recall self-pollution here). Ordinals stay file-scoped by design.
+      if (type === "compaction" && typeof event.summary === "string") {
+        const summaryText = event.summary.trim();
+        if (summaryText !== "") {
+          ordinal += 1;
+          candidates.push({
+            seq: ordinal,
+            time: readTime(event.timestamp) || sessionTime,
+            kind: "checkpoint",
+            text: summaryText,
+            resultCallId: null,
+          });
+        }
+      }
       continue;
     }
     const envelope = event.message;

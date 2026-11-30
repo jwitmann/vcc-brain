@@ -205,3 +205,75 @@ test("forget tombstone purges rows even when the file is unchanged", async () =>
   const pulled = await run(recallSessionTurns(paths, sessionsRoot, "pi:doomed", null, 1000, home));
   expect(pulled.output).toBe("not-found");
 }, 60000);
+
+function compactionEntry(summary: unknown): Record<string, unknown> {
+  return {
+    type: "compaction",
+    id: "c1",
+    timestamp: "2026-11-29T08:00:03.000Z",
+    summary,
+    firstKeptEntryId: "a3",
+    tokensBefore: 9000,
+  };
+}
+
+test("indexes the compaction summary as a checkpoint turn", async () => {
+  const file = join(directory, "s.jsonl");
+  writeFileSync(
+    file,
+    sessionFile([
+      header("sess-cut"),
+      userMessage("before the cut"),
+      compactionEntry("earlier work: restarted pi via resume"),
+      userMessage("after the cut"),
+    ]),
+  );
+  const result = await run(ingestPiFile(file, "slug"));
+  expect(result.records.map(record => [record.kind, record.seq, record.text])).toEqual([
+    ["user", 1, "before the cut"],
+    ["checkpoint", 2, "earlier work: restarted pi via resume"],
+    ["user", 3, "after the cut"],
+  ]);
+});
+
+test("skips compaction entries without a usable summary", async () => {
+  const file = join(directory, "s.jsonl");
+  writeFileSync(
+    file,
+    sessionFile([
+      header("sess-empty"),
+      userMessage("hello"),
+      compactionEntry(""),
+      compactionEntry(42),
+      { type: "compaction", id: "c3", timestamp: "2026-11-29T08:00:04.000Z" },
+    ]),
+  );
+  const result = await run(ingestPiFile(file, "slug"));
+  expect(result.records.map(record => [record.kind, record.seq])).toEqual([["user", 1]]);
+});
+
+test("skips checkpoint summaries carrying recall excerpts", async () => {
+  const file = join(directory, "s.jsonl");
+  writeFileSync(
+    file,
+    sessionFile([
+      header("sess-excerpt"),
+      userMessage("hello"),
+      compactionEntry("[vcc-brain-recall-excerpt] pasted recall output"),
+      userMessage("world"),
+    ]),
+  );
+  const result = await run(ingestPiFile(file, "slug"));
+  expect(result.records.map(record => record.text)).toEqual(["hello", "world"]);
+  expect(result.turnsSkipped).toBe(1);
+});
+
+test("coerceKind round-trips checkpoint and defaults corrupt kinds to user", async () => {
+  const { coerceKind } = await import("../src/commands/recall-cross/index.ts");
+  expect(coerceKind("checkpoint")).toBe("checkpoint");
+  expect(coerceKind("tool")).toBe("tool");
+  expect(coerceKind("assistant")).toBe("assistant");
+  expect(coerceKind("user")).toBe("user");
+  expect(coerceKind("bogus")).toBe("user");
+  expect(coerceKind(null)).toBe("user");
+});

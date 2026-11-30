@@ -63,6 +63,20 @@ export type RecallSyncSummary = {
   readonly rowsExpired: number;
 };
 
+export function coerceKind(value: unknown): SessionRecord["kind"] {
+  const kindText = coerceText(value);
+  if (kindText === "tool") {
+    return "tool";
+  }
+  if (kindText === "assistant") {
+    return "assistant";
+  }
+  if (kindText === "checkpoint") {
+    return "checkpoint";
+  }
+  return "user";
+}
+
 export function rowToRecord(value: unknown): SessionRecord | null {
   if (!isRecord(value)) {
     return null;
@@ -72,7 +86,6 @@ export function rowToRecord(value: unknown): SessionRecord | null {
     return null;
   }
   // Defensive coercion is intentional: a corrupt row must never crash sync.
-  const kindText = coerceText(value.kind);
   const harnessText = coerceText(value.harness);
   return {
     harness: harnessText === "opencode" || harnessText === "pi" ? harnessText : "dsh",
@@ -80,7 +93,7 @@ export function rowToRecord(value: unknown): SessionRecord | null {
     project: coerceText(value.project),
     timestamp: coerceNumber(value.timestamp),
     seq: coerceNumber(value.seq),
-    kind: kindText === "tool" ? "tool" : kindText === "assistant" ? "assistant" : "user",
+    kind: coerceKind(value.kind),
     text: coerceText(value.text),
     pointer: coerceText(value.pointer),
     howToPull: coerceText(value.how_to_pull),

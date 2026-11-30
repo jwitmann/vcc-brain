@@ -10,14 +10,15 @@ export type RecallHarness = "dsh" | "opencode" | "pi";
 // Stored session ids are harness-prefixed (`dsh:<uuid>`,
 // `opencode:<sessionId>`, `pi:<sessionId>`) so forget identity is never
 // ambiguous. `kind` records which side spoke so the renderer can attribute
-// excerpts.
+// excerpts. `checkpoint` is a landed compaction summary: pre-cut content in
+// one turn, indexed so keyword search finds it without pointer chasing.
 export type SessionRecord = {
   readonly harness: RecallHarness;
   readonly sessionId: string;
   readonly project: string;
   readonly timestamp: number;
   readonly seq: number;
-  readonly kind: "user" | "assistant" | "tool";
+  readonly kind: "user" | "assistant" | "tool" | "checkpoint";
   readonly text: string;
   readonly pointer: string;
   readonly howToPull: string;
