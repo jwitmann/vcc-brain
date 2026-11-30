@@ -1,23 +1,28 @@
-# Review — vcc mode threshold compaction requests (fresh pass)
+# Review — outputs-only trim (input redaction removed)
 
 ## Scope (this session)
 
-- `packages/opencode-v2/src/context.ts` — removed the `!fullMode` early return that suppressed threshold compaction requests in `"vcc"` mode; requests now fire in both modes, shaping stays with the external engine. Mode comment updated.
-- `packages/opencode-v2/test/context.test.ts` — renamed the vcc test; fixture carries untrimmable bulk text so the post-trim estimate stays over threshold, asserting trim + `requestCompaction(SESSION, "ratio")` + no snapshot + one trim receipt.
-- `.vcc-brain-shared/specs/opencode-v2/implementation.md` — vcc paragraph: threshold and task-complete calls both fire, engine shapes; `Last Updated` bumped to November 30, 2026.
-- `docs/harnesses/opencode-v2.md` — Context Management + `mode` rows: compaction calls issue in both modes; engine decides how.
-- `.dev-framework/review.md` — this file, rewritten fresh (prior pass covered the same set before the date-stamp edit).
+- `packages/core/src/context/trim.ts` — deleted `planInputOmission`, `PendingInput`, bash truncation, and the input-notice prepend in `buildTrimPlan`. Trim now replaces tool-result parts only; tool-call inputs pass through byte-intact. Header comment records the deliberate Magic Compact port divergence.
+- `packages/core/src/context/trim.test.ts` — replaced the bash-truncation, `[Omitted]`-input, and input/output-independence tests with outputs-only tests: `:output`-only request keys, result-part-only replacements, no `[Omitted]` or input-notice text anywhere in the plan.
+- `packages/core/src/context/notices.ts` — removed `inputOmissionNotice`; `outputOmissionNotice` is the single notice renderer.
+- `packages/core/src/context/notices.test.ts` — removed the input-notice template test.
+- `packages/core/src/context/compaction.ts` — default recovery rule now says tool *output* omission notices.
+- `packages/core/src/context/store.ts` — index-key comment notes `:input` keys are legacy, readable but never newly written.
+- `packages/opencode-v2/src/tool.ts` — `read_omitted`/`prune` descriptions say tool output, not input-or-output.
+- `.vcc-brain-shared/specs/opencode-v2/implementation.md` — trim paragraph: inputs never trimmed, with the 2026-11-30 incident as the reason (`Last Updated` already 2026-11-30).
+- `.dev-framework/review.md` — this file, rewritten fresh (prior pass covered the vcc threshold-compaction change, not this one).
 
 ## Findings and resolutions
 
-- Root cause (evidence, not assertion): in `vcc` mode nobody scheduled compactions — our threshold path returned early, task-complete was the only caller, and `opencode-vcc-port` shapes compactions but contains zero calls that initiate one. Receipts: 67 trim receipts (e.g. 722K tokens, 281K removed) with no matching threshold compaction. Matches the design-repo spec (trim-then-compact, no mode carve-out); suppression came from the later trim-only mode commit `9d325fc`.
-- No-resurrection check: single scheduler (engine never initiates), dedup + pending-cause single-flight + failure backoff untouched, no compaction hook registered in `vcc` mode so shaping stays singular. Task-complete requests already ran this path in `vcc` mode without incident (dozens of shaped receipts).
-- DSH package untouched: no mode concept there. CHANGELOG needs no hand-edit (generated from conventional commits at release).
+- Root cause (evidence, not assertion): trim rewrote large `write`/`edit`/`apply_patch` inputs to the literal `"[Omitted]"` assuming hook mutations are transient. The host persists the mutated request into session history — session `ses_dd99b76fdffekZI9778V4T9ux1` stores `write` input `{"content":"[Omitted]"}` with `truncated:false` and a success result (2026-11-30 09:49 +07); the agent later copied the placeholder into a live `write`, producing a 9-byte file. Removing input redaction is the only safe fix: no placeholder string is inert once persisted, and warnings live in result parts the corruption path never reads.
+- Tradeoff accepted: large file-writing inputs now resend in full; output omission (the real context saver) is untouched.
+- No migration needed: old `:input` payloads in omission stores stay recoverable through `read_omitted` (store is key-agnostic); they are simply never written again.
+- Design-repo follow-up left open: `operator-context-management/docs/spec.md` still specifies input omission and transient mutations — flagged to the user, that repo untouched.
 
 ## Peer-review battery
 
-- `style-enforcer` (spec scope): no issues — `#` title + `##` sections match sibling specs, declarative prose, backticks, no tables/diagrams.
-- `code-reviewer`: no findings — docs/spec-only change, no executable logic or security surface; prose consistent with the vcc-mode threshold behavior.
-- `pattern-guardian`: no drift — no new helpers/abstractions/dependencies; structure matches sibling `implementation.md` bindings.
-- `test-grounder` (product-code scope, prior commit): the strengthened vcc test fails on the old early-return path and passes now; full-mode tests unchanged.
-- `bun run check` (root): 73 files, 658 tests, all green. `bun run lint:md`: 117 files, 0 issues. `bun run build:opencode-v2` rebuilt gitignored `dist` so the local install picks the fix up on restart.
+- `style-enforcer`: no blocking issues. Should-fix applied: header comment now notes the port divergence; long test title shortened; adjacent test comments merged.
+- `code-reviewer`: no blocking issues. Should-fix applied: dead `if (output !== null)` removed after narrowing `CallOmissions.output` to non-nullable; `store.ts` key-shape comment now marks `:input` legacy.
+- `pattern-guardian`: no findings — purely subtractive change, no new helpers, abstractions, or dependencies; `outputOmissionNotice` is the single notice owner.
+- `test-grounder`: new trim tests fail on pre-fix code (2 failed: `:input` request keys present, input parts replaced) and pass on the fix — fail-before reproduced by running the new tests against `d5f61e0^` sources in a scratch tree (since removed); pass-after is the green gate below.
+- `bun run check` (root, after all fixes): 73 files, 656 tests, all green. `bun run lint:md`: 117 files, 0 issues. Commits `d5f61e0` (code) + `70aad0b` (spec) on `main`, not pushed.
