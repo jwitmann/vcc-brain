@@ -23,11 +23,7 @@ import {
   type PiPlacedMessage,
   type PiRecallSessionManager,
 } from "./checkpoint-map.ts";
-import {
-  isFullPiContextMode,
-  parsePiContextManagementBlock,
-  type PiContextManagementConfig,
-} from "./context-config.ts";
+import { parsePiContextManagementBlock, type PiContextManagementConfig } from "./context-config.ts";
 import {
   formatPiRecallReply,
   formatPiSearchReply,
@@ -260,13 +256,11 @@ export async function planAndStorePiTrim(
   return { omissionCount, removedTokens, replacements };
 }
 
-export function registerPiContextManagement(
-  pi: ExtensionAPI,
-  config: Pick<PiContextManagementConfig, "mode">,
-): void {
-  // read_omitted always registers: trim and omission recovery stay on in
-  // every mode. Recall/search register only when no external engine owns
-  // same-session recall (see "vcc" mode below).
+export function registerPiContextManagement(pi: ExtensionAPI): void {
+  // read_omitted, recall, and search always register together. The legacy
+  // "vcc" mode value is accepted by the config parser but ignored: pi-tuck
+  // detection alone governs override ownership, so no second pointer model
+  // can compete with ours.
   pi.registerTool({
     name: "vcc-brain-read_omitted",
     label: "VCC Brain Read Omitted",
@@ -314,15 +308,6 @@ export function registerPiContextManagement(
       return { content: [{ type: "text", text: result.value }], details: null };
     },
   });
-
-  if (!isFullPiContextMode(config)) {
-    // "vcc" mode: an external engine owns same-session recall and search.
-    // Trim, omission recovery, and cross-session tools stay on (cross-session
-    // tools live outside opencode-v2's CONTEXT_MANAGEMENT_TOOL_NAMES too);
-    // these two would present a second, incompatible pointer model, so they
-    // stay unregistered (mirroring opencode-v2's full/vcc tool split).
-    return;
-  }
 
   pi.registerTool({
     name: "vcc-brain-recall",

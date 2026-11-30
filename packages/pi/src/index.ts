@@ -12,7 +12,6 @@ import packageJson from "../package.json" with { type: "json" };
 import { registerCommands } from "./commands.ts";
 import { registerPiCompactionShaping } from "./compaction-shaping.ts";
 import {
-  loadPiContextConfig,
   maybeTrimPiContext,
   memoPiSettingsBlock,
   piStateRoots,
@@ -39,18 +38,10 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
   const detail = installationDetail(import.meta.url);
 
   registerCommands(pi);
-  // Same-session recall/search register only in full mode (see "vcc" mode
-  // in the implementation spec). The mode reads once at startup: a
-  // mid-session settings flip takes effect on the next reload. A failed
-  // read defaults to full (per-event gates still fail loud); tools never
-  // silently vanish on a transient error.
-  let contextManagement: { readonly mode: "full" | "vcc" } | null = null;
-  try {
-    contextManagement = await loadPiContextConfig(homedir(), undefined);
-  } catch {
-    contextManagement = null;
-  }
-  registerPiContextManagement(pi, contextManagement ?? { mode: "full" as const });
+  // Same-session recall/search always register: the legacy "vcc" mode
+  // value is parsed but ignored (pi-tuck detection governs ownership),
+  // so no startup settings read is needed here.
+  registerPiContextManagement(pi);
   registerPiCrossSessionRecall(pi);
   registerPiCompactionShaping(pi, runtime);
   registerPiTriggers(pi, runtime);

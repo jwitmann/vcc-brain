@@ -44,7 +44,7 @@ VCC Brain on Pi ships deterministic verbatim compaction: when context pressure t
 
 Coexistence with the third-party [pi-tuck](https://github.com/galyavin/pi-tuck) extension (deterministic cuts plus `tuck_recall`) is automatic: when pi-tuck is installed, VCC Brain holsters its own override and defers to it, logging receipts only. Standalone, VCC Brain compacts on its own. Either way the per-session `vcc-brain-recall` / `vcc-brain-search` tools recover pre-cut content, and `vcc-brain-search-sessions` / `vcc-brain-recall-session` search across sessions.
 
-`"mode": "vcc"` (`"vcc-brain": { "contextManagement": { "enabled": true, "mode": "vcc" } }`) selects the same split for a VCC-family external engine: trim, unshaped threshold-triggered compaction requests, and omission recovery stay on, while the override stays holstered and `vcc-brain-recall` / `vcc-brain-search` stay unregistered, leaving shaping and same-session recall to the owning engine.
+The legacy `"mode": "vcc"` value (`"vcc-brain": { "contextManagement": { "enabled": true, "mode": "vcc" } }`) is accepted by the config parser but behaviorally ignored (harmless): pi-tuck detection above is the only ownership signal, so the override stays armed and `vcc-brain-recall` / `vcc-brain-search` stay registered regardless of the value. Existing configs keep parsing; nothing needs to change.
 
 ### Troubleshooting
 

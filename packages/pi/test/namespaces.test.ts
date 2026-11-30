@@ -50,7 +50,7 @@ async function captureRegistrations(): Promise<{
   readonly commands: string[];
   readonly tools: string[];
 }> {
-  // Hermetic HOME: tool registration reads the startup mode from settings.
+  // Hermetic HOME: the extension reads settings from the home directory.
   home = mkdtempSync(join(tmpdir(), "pi-namespaces-home-"));
   vi.stubEnv("HOME", home);
   const handlers = new Map<string, unknown>();

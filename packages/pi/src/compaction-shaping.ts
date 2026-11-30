@@ -10,7 +10,7 @@ import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
 import { rememberPiCheckpointMapping } from "./checkpoint-map.ts";
 import { compilePiCompaction, resolvePiCompilerConfig } from "./compaction-compiler.ts";
-import { isFullPiContextMode, type PiContextManagementConfig } from "./context-config.ts";
+import { type PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piAgentDir, piStateRoots } from "./context-handler.ts";
 import { markPiRefreshPending } from "./refresh.ts";
 import {
@@ -143,13 +143,8 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
     if (isPiTuckPresent(undefined)) {
       return;
     }
-    if (!isFullPiContextMode(config)) {
-      // "vcc" mode: an external engine owns shaping and same-session
-      // recall. Our override would race its checkpoint and our pointers
-      // would describe a summary we did not write, so the seam stays
-      // holstered exactly like the pi-tuck deferral above.
-      return;
-    }
+    // The legacy "vcc" mode value is accepted by the config parser but
+    // ignored here: pi-tuck detection above is the only ownership signal.
     const sessionID = piSessionID(context);
     if (sessionID === null) {
       return;

@@ -1,7 +1,7 @@
 # Pi Tier-1 Architecture Review and Remediation
 
 Date: 2026-11-30
-Status: Review and design decisions complete; implementation awaiting final approval
+Status: Remediation complete (Phases 1–5); `vcc` mode retired 2026-11-30 — parsed but behaviorally ignored, pi-tuck detection is the only ownership signal
 Scope: `packages/pi`, its shared Core dependencies, and the Pi/Shared Helper cross-session recall paths used by the adapter.
 
 ### Review method
@@ -133,7 +133,7 @@ Required correction if the mode remains supported:
 - Leave shaping and same-session recall to the external engine.
 - Add runtime behavior tests for both modes.
 
-The selected mode behavior is specified in Q2.
+The selected mode behavior is specified in Q2. Resolved 2026-11-30 by retiring the mode: parsed but behaviorally ignored (harmless), pi-tuck detection is the only ownership signal — so "no behavioral effect" is now the documented intent, not a defect.
 
 ### H2. Trim and compaction do not form a post-trim threshold pipeline
 
@@ -498,7 +498,7 @@ Options:
 
 ### Q2. Should `contextManagement.mode: "vcc"` be implemented or removed?
 
-Status: decided — implement the OpenCode-style mode.
+Status: superseded 2026-11-30 — the mode was implemented, then retired: pi-tuck detection already answers the ownership question, so a second source of truth could only disagree. The value is still parsed (existing configs keep working) but behaviorally ignored; Pi always behaves as `full`.
 
 No Pi harness limitation prevents the established split. In `vcc` mode, retain trim, threshold requests, receipts, omission recovery, and cross-session tools; disable VCC's compaction override and same-session recall/search ownership.
 
@@ -534,7 +534,7 @@ Options:
 
 - 2026-11-30 standing rule: follow OpenCode V2 or DSH behavior whenever portable; require a concrete Pi harness architectural limitation for a deviation.
 - 2026-11-30 Q1: use Pi-native append-only session entries as canonical recall content and adapter-owned checkpoint-to-source pointer metadata. Remove full-content snapshot replacement rather than migrating it to another duplicate store.
-- 2026-11-30 Q2: implement OpenCode-style `contextManagement.mode: "vcc"`; external VCC owns shaping and same-session recall while Pi retains trim, triggers, receipts, omission recovery, and cross-session tools.
+- 2026-11-30 Q2: implement OpenCode-style `contextManagement.mode: "vcc"`; external VCC owns shaping and same-session recall while Pi retains trim, triggers, receipts, omission recovery, and cross-session tools. Superseded same day: `vcc` mode retired — parsed but ignored (harmless), pi-tuck detection is the only ownership signal.
 - 2026-11-30 Q3: use bounded seq ranges for long cross-session recalls. Default to the first 200 turns, report returned/total ranges and the next `fromSeq`, and permit explicit ranges; no opaque cursor state or unbounded output.
 - 2026-11-30 Q4: include shared Helper correctness fixes in this remediation, separated into focused commits with sibling regression coverage where applicable.
 - 2026-11-30 Phase 1 complete: generation-aware session runtime, Brain gates with exactly-once refusal receipts, per-session write serialization, stale-render guards. Review fixes folded in (canonical empty-activity state, best-effort refusal, fail-closed refresh construction, initialized threading, availability clearing on proven-unloaded renders). Full workspace gate green (85 files, 768 tests).

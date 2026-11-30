@@ -9,7 +9,7 @@ import {
 import { DEFAULT_BRAIN_PATHS } from "@jwitmann/vcc-brain-core/memory/roots";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { isFullPiContextMode, type PiContextManagementConfig } from "./context-config.ts";
+import { type PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
 import {
   ensurePiBrainRefusal,
@@ -112,16 +112,12 @@ export async function maybeRequestCompaction(
     // estimate that never dispatched.
     return { requested: false };
   }
-  // In "vcc" mode the external engine owns shaping: the request itself is
-  // still ours (the engine never schedules), but it rides without our
-  // custom instructions so the owning hook shapes the summary.
-  // `compact` takes all-optional options, so explicit undefined selects
-  // the unshaped path with one call shape.
-  const shaped = isFullPiContextMode(config)
-    ? { customInstructions: buildPiTriggerInstructions() }
-    : undefined;
+  // Shaping always rides the self-requested compaction: the legacy "vcc"
+  // mode value is ignored (pi-tuck detection governs override ownership),
+  // so the request always carries our custom instructions.
+  // `compact` takes all-optional options, so one call shape covers it.
   try {
-    context.compact(shaped);
+    context.compact({ customInstructions: buildPiTriggerInstructions() });
   } catch {
     // Dispatch failed: leave the fired marker uninstalled so the next
     // event can retry instead of waiting for fresh growth.

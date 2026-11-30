@@ -160,7 +160,7 @@ describe("maybeRequestCompaction", () => {
     expect(retry.compact).toHaveBeenCalledOnce();
   });
 
-  test("vcc mode requests without shaping instructions", async () => {
+  test("legacy vcc mode is ignored: requests still carry shaping instructions", async () => {
     await enable({ mode: "vcc" });
     withBrain();
     const context = triggerContext(95000);
@@ -168,7 +168,7 @@ describe("maybeRequestCompaction", () => {
       requested: true,
     });
     expect(context.compact).toHaveBeenCalledOnce();
-    expect(context.compact.mock.calls[0]).toEqual([undefined]);
+    expect(context.compact.mock.calls[0]?.[0]).toHaveProperty("customInstructions");
   });
 });
 

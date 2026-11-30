@@ -433,7 +433,7 @@ describe("verbatim override receipts", () => {
     ]);
   });
 
-  test("vcc mode holsters the override for the external engine", async () => {
+  test("legacy vcc mode is ignored: the override still fires", async () => {
     await enable();
     const { writeFile } = await import("node:fs/promises");
     await writeFile(
@@ -441,14 +441,48 @@ describe("verbatim override receipts", () => {
       JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true, mode: "vcc" } } }),
     );
     withBrain();
+    const userMsg = { role: "user", content: "summarize the build output", timestamp: 1 };
+    const toolMsg = {
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "read",
+      content: [{ type: "text", text: bulkyLog }],
+      isError: false,
+      timestamp: 2,
+    };
+    const keptMsg = { role: "user", content: "kept tail", timestamp: 3 };
     const handlers = extension();
     const before = handlers.get("session_before_compact") as (
       event: unknown,
       context: unknown,
     ) => Promise<unknown>;
-    expect(await before(beforeEvent(), shapeContext())).toBe(undefined);
+    const result = (await before(
+      {
+        type: "session_before_compact",
+        preparation: {
+          firstKeptEntryId: "entry-9",
+          tokensBefore: 10_000,
+          messagesToSummarize: [userMsg, toolMsg],
+          turnPrefixMessages: [],
+          isSplitTurn: false,
+          previousSummary: undefined,
+        },
+        branchEntries: [
+          { type: "message", id: "e1", timestamp: 1, message: userMsg },
+          { type: "message", id: "e2", timestamp: 2, message: toolMsg },
+          { type: "message", id: "entry-9", timestamp: 3, message: keptMsg },
+        ],
+        reason: "threshold",
+        willRetry: false,
+        signal: new AbortController().signal,
+      },
+      shapeContext(),
+    )) as {
+      readonly compaction?: { readonly summary?: unknown };
+    };
+    expect(result?.compaction?.summary).toContain("[vcc-compaction");
     expect(existsSync(join(dir, "vcc-brain", "checkpoint-maps", "verbatim-session.json"))).toBe(
-      false,
+      true,
     );
   });
 

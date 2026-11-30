@@ -425,39 +425,23 @@ describe("checkpoint ordinals and the unmapped-cut guard", () => {
   });
 });
 
-describe("tool registration modes", () => {
+describe("tool registration", () => {
   function registeredTools(): string[] {
     const tools = new Map<string, unknown>();
-    registerPiContextManagement(
-      {
-        registerTool: (definition: { readonly name: string }) => {
-          tools.set(definition.name, definition);
-        },
-      } as never,
-      { mode: "full" as const },
-    );
+    registerPiContextManagement({
+      registerTool: (definition: { readonly name: string }) => {
+        tools.set(definition.name, definition);
+      },
+    } as never);
     return [...tools.keys()];
   }
 
-  test("full mode registers recall and search alongside read_omitted", () => {
+  test("registers recall and search alongside read_omitted", () => {
     expect(registeredTools()).toEqual([
       "vcc-brain-read_omitted",
       "vcc-brain-recall",
       "vcc-brain-search",
     ]);
-  });
-
-  test("vcc mode registers only read_omitted for the external engine", () => {
-    const tools = new Map<string, unknown>();
-    registerPiContextManagement(
-      {
-        registerTool: (definition: { readonly name: string }) => {
-          tools.set(definition.name, definition);
-        },
-      } as never,
-      { mode: "vcc" as const },
-    );
-    expect([...tools.keys()]).toEqual(["vcc-brain-read_omitted"]);
   });
 });
 
@@ -485,14 +469,11 @@ describe("recall tool wiring", () => {
         ],
       });
       const tools = new Map<string, (...args: never[]) => Promise<unknown>>();
-      registerPiContextManagement(
-        {
-          registerTool: (definition: { readonly name: string }) => {
-            tools.set(definition.name, definition as never);
-          },
-        } as never,
-        { mode: "full" as const },
-      );
+      registerPiContextManagement({
+        registerTool: (definition: { readonly name: string }) => {
+          tools.set(definition.name, definition as never);
+        },
+      } as never);
       const recall = tools.get("vcc-brain-recall") as unknown as {
         execute: (
           toolCallId: string,
@@ -526,14 +507,11 @@ describe("recall tool wiring", () => {
         compactionEntry("c1", framedSummary("first body"), "k"),
       ];
       const tools = new Map<string, (...args: never[]) => Promise<unknown>>();
-      registerPiContextManagement(
-        {
-          registerTool: (definition: { readonly name: string }) => {
-            tools.set(definition.name, definition as never);
-          },
-        } as never,
-        { mode: "full" as const },
-      );
+      registerPiContextManagement({
+        registerTool: (definition: { readonly name: string }) => {
+          tools.set(definition.name, definition as never);
+        },
+      } as never);
       const recall = tools.get("vcc-brain-recall") as unknown as {
         execute: (
           toolCallId: string,
@@ -566,14 +544,11 @@ describe("recall tool wiring", () => {
         compactionEntry("c1", framedSummary("orphaned body"), "k"),
       ];
       const tools = new Map<string, (...args: never[]) => Promise<unknown>>();
-      registerPiContextManagement(
-        {
-          registerTool: (definition: { readonly name: string }) => {
-            tools.set(definition.name, definition as never);
-          },
-        } as never,
-        { mode: "full" as const },
-      );
+      registerPiContextManagement({
+        registerTool: (definition: { readonly name: string }) => {
+          tools.set(definition.name, definition as never);
+        },
+      } as never);
       const recall = tools.get("vcc-brain-recall") as unknown as {
         execute: (
           toolCallId: string,
