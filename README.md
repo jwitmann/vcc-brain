@@ -53,12 +53,12 @@ Then install the VCC Brain adapter for your harness. Click each link for harness
 | [DeepSeek Harness](docs/harnesses/deepseek.md)               | 🟢 Fully Supported                                 | `vcc-brain-helper install deepseek`    |
 | [Claude Code (CLI + Desktop)](docs/harnesses/claude-code.md) | 🟡 Memory only — no compaction, recall, or status  | `vcc-brain-helper install claude-code` |
 | [Codex (CLI + Desktop)](docs/harnesses/codex.md)             | 🟡 Memory only — no compaction, recall, or status  | `vcc-brain-helper install codex`       |
-| [Pi](docs/harnesses/pi.md)                                   | 🟡 Memory only — no compaction or recall             | `vcc-brain-helper install pi`          |
+| [Pi](docs/harnesses/pi.md)                                   | 🟢 Fully Supported                               | `vcc-brain-helper install pi`          |
 
 - Tier 1 (🟢) is the full system: memory, deterministic compaction, cross-session recall, and status.
-- Tier 2 (🟡) injects memory plus the setup commands only — no deterministic compaction or cross-session recall (status UI varies by adapter: Pi has a footer, Codex and Claude Code have none).
+- Tier 2 (🟡) injects memory plus the setup commands only — no deterministic compaction or cross-session recall (Codex and Claude Code have no status UI).
 
-> **Note:** Tier 2 is not on a path to Tier 1. On Codex and Claude Code the ceiling is structural: compaction stays model-owned with no substitute seam, so deterministic compaction — the VCC proposition — cannot be built there; memory injection is all these adapters will ever do. On Pi the seams exist, but the maintainer does not run it, so no upgrade is planned.
+> **Note:** Tier 2 is not on a path to Tier 1. On Codex and Claude Code the ceiling is structural: compaction stays model-owned with no substitute seam, so deterministic compaction — the VCC proposition — cannot be built there; memory injection is all these adapters will ever do.
 
 #### Direct harness installs (no Helper)
 

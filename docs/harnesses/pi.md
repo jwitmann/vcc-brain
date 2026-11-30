@@ -40,13 +40,9 @@ pi update --extensions
 
 ### Compaction
 
-VCC Brain on Pi is memory only: it ships no deterministic compaction of its own. For long sessions, pair it with the third-party [pi-tuck](https://github.com/galyavin/pi-tuck) extension, which compacts deterministically without a model call and can recall exact pre-cut content:
+VCC Brain on Pi ships deterministic verbatim compaction: when context pressure trips a threshold (or on `/compact` and overflow recovery), the adapter compiles the discarded range with the VCC region compiler and persists the checkpoint with no model call, exactly like the OpenCode adapter. Shaped model summaries remain the fallback whenever the checkpoint would not shrink the request. This is opt-in context management (`"vcc-brain": { "contextManagement": { "enabled": true } }` in `~/.pi/agent/settings.json`); disabled, the adapter stays fully silent.
 
-```sh
-pi install npm:pi-tuck
-```
-
-pi-tuck is maintained outside this project. No adapter wires the two together yet — VCC Brain leaves `/compact` and automatic cuts to it, but the integration is unwritten and needs someone who runs Pi.
+Coexistence with the third-party [pi-tuck](https://github.com/galyavin/pi-tuck) extension (deterministic cuts plus `tuck_recall`) is automatic: when pi-tuck is installed, VCC Brain holsters its own override and defers to it, logging receipts only. Standalone, VCC Brain compacts on its own. Either way the per-session `vcc-brain-recall` / `vcc-brain-search` tools recover pre-cut content, and `vcc-brain-search-sessions` / `vcc-brain-recall-session` search across sessions.
 
 ### Troubleshooting
 
