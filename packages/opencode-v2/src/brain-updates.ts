@@ -1,4 +1,5 @@
 import {
+  brainUpdateReminderText,
   countCompletedToolCalls,
   evaluateBrainUpdateActivity,
 } from "@jwitmann/vcc-brain-core/brain-updates";
@@ -79,14 +80,5 @@ export async function maybeAppendBrainUpdateReminder(
   // Best-effort audit trail: a lost receipt never fails the request.
   await appendReceipt(join(deps.stateDirectory, "context-log"), sessionID, receipt);
 
-  return `${content}\n\n${brainUpdateReminder(deps.config.toolCallThreshold)}`;
-}
-
-function brainUpdateReminder(toolCallThreshold: number): string {
-  return `<vcc-brain-brain-update-reminder>
-You have completed ${toolCallThreshold} tool calls without a Brain change.
-Before continuing, record any durable decisions, contracts, or lessons in the
-appropriate Brain partition. Do not write transient task progress or restate
-implementation. If nothing durable has emerged, make no Brain edits.
-</vcc-brain-brain-update-reminder>`;
+  return `${content}\n\n${brainUpdateReminderText(deps.config.toolCallThreshold)}`;
 }

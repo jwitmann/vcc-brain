@@ -24,8 +24,8 @@ export type PiConfigError = {
   readonly message: string;
 };
 
-export type PiConfigResult =
-  | { readonly ok: true; readonly value: PiContextManagementConfig }
+export type PiConfigResult<T = PiContextManagementConfig> =
+  | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: PiConfigError };
 
 // Fail-loud like packages/opencode-v2/src/context-config.ts: a present block

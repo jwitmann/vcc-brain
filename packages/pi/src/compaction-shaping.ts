@@ -6,6 +6,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import type { PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
+import { markPiRefreshPending } from "./refresh.ts";
 
 // Pi compaction observation: the `session_before_compact` seam on this Pi
 // version (0.85.1) returns only `{ cancel?, compaction? }` — there is no
@@ -60,5 +61,8 @@ export function registerPiCompactionShaping(pi: ExtensionAPI): void {
       engine: "unknown",
       summaryTokens: null,
     });
+    // The cache flushed by construction: arm the one-shot refresh bypass
+    // so the next preamble evaluation re-renders past the estimate floor.
+    markPiRefreshPending(sessionID);
   });
 }

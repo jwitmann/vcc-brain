@@ -112,7 +112,7 @@ describe("snapshot persistence", () => {
     const written = await writePiSnapshot(dir, "s2", piConversation(), "t0");
     expect(written.ok).toBe(true);
     const read = await readPiSnapshot(dir, "s2");
-    expect(read.ok && read.value !== null && read.value.count).toBe(3);
+    expect(read.ok && read.value?.count).toBe(3);
   });
 });
 

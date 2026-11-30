@@ -88,6 +88,18 @@ export function evaluateBrainUpdateActivity(
   return { state: next, completedSinceBaseline: sinceBaseline, crossed };
 }
 
+// The static reminder appended when tool work crosses the threshold
+// without a Brain move. One copy lives here so every harness nudges
+// with byte-identical wording; the threshold interpolates.
+export function brainUpdateReminderText(toolCallThreshold: number): string {
+  return `<vcc-brain-brain-update-reminder>
+You have completed ${toolCallThreshold} tool calls without a Brain change.
+Before continuing, record any durable decisions, contracts, or lessons in the
+appropriate Brain partition. Do not write transient task progress or restate
+implementation. If nothing durable has emerged, make no Brain edits.
+</vcc-brain-brain-update-reminder>`;
+}
+
 function isHelperTool(part: { readonly namespace?: unknown }): boolean {
   return part.namespace === "vcc-brain" || part.namespace === "operator";
 }

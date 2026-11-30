@@ -13,11 +13,7 @@ import {
   storeOmissions,
 } from "@jwitmann/vcc-brain-core/context/store";
 
-import {
-  DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG,
-  parsePiContextManagementBlock,
-  type PiContextManagementConfig,
-} from "./context-config.ts";
+import { parsePiContextManagementBlock, type PiContextManagementConfig } from "./context-config.ts";
 import {
   classifyPiSnapshotStore,
   formatPiRecallReply,
@@ -52,14 +48,17 @@ import { buildPiTrimNotices, planPiTrim, type PiTrimMessage } from "./context-tr
 
 const SETTINGS_FILE = join(".pi", "agent", "settings.json");
 
-export async function loadPiContextConfig(
-  home: string = homedir(),
-): Promise<PiContextManagementConfig> {
+// Single settings-file reader for the `vcc-brain` object. Both the
+// context-management loader below and the brain-config loader share it so
+// one `context` event never reads and parses the file twice through
+// independent fail-loud paths. Absent file or absent object means
+// undefined (callers fall back to defaults); unparseable JSON throws.
+export async function readPiVccBrainBlock(home: string): Promise<unknown> {
   let raw: string;
   try {
     raw = await readFile(join(home, SETTINGS_FILE), "utf8");
   } catch {
-    return DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG;
+    return undefined;
   }
   let parsed: unknown;
   try {
@@ -69,10 +68,16 @@ export async function loadPiContextConfig(
       `VCC Brain: Pi settings file is not valid JSON (${SETTINGS_FILE}): ${cause instanceof Error ? cause.message : String(cause)}`,
     );
   }
-  const block =
-    typeof parsed === "object" && parsed !== null && "vcc-brain" in parsed
-      ? (parsed as { readonly "vcc-brain"?: unknown })["vcc-brain"]
-      : undefined;
+  if (typeof parsed !== "object" || parsed === null || !("vcc-brain" in parsed)) {
+    return undefined;
+  }
+  return (parsed as { readonly "vcc-brain"?: unknown })["vcc-brain"];
+}
+
+export async function loadPiContextConfig(
+  home: string = homedir(),
+): Promise<PiContextManagementConfig> {
+  const block = await readPiVccBrainBlock(home);
   const management =
     typeof block === "object" && block !== null && "contextManagement" in block
       ? (block as { readonly contextManagement?: unknown }).contextManagement

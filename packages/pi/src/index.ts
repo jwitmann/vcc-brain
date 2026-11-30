@@ -10,12 +10,14 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import packageJson from "../package.json" with { type: "json" };
 import { registerCommands } from "./commands.ts";
 import { registerPiCompactionShaping } from "./compaction-shaping.ts";
-import { registerPiTriggers, resetPiTriggerState } from "./triggers.ts";
 import {
   maybeTrimPiContext,
+  piStateRoots,
   registerPiContextManagement,
   resetPiSnapshotSeen,
 } from "./context-handler.ts";
+import { maybeRefreshPiPreambleAndRemind, resetPiRefreshState } from "./refresh.ts";
+import { registerPiTriggers, resetPiTriggerState } from "./triggers.ts";
 
 export default function operatorPi(pi: ExtensionAPI): void {
   let message: Awaited<ReturnType<typeof renderMessage>> | null = null;
@@ -50,7 +52,49 @@ export default function operatorPi(pi: ExtensionAPI): void {
         // Trim is best-effort: a failed pass leaves the messages intact and
         // the preamble below still applies.
       }
-      return { messages: [message.value, ...event.messages] };
+      // Refresh-then-remind runs best-effort after trim. Only a
+      // successful fresh render replaces the cached preamble (and flips a
+      // failed base to loaded): a reminder-only append rides out on an
+      // ephemeral message so the cache keeps its loaded flag.
+      let prepend = message.value;
+      try {
+        const composed = await maybeRefreshPiPreambleAndRemind({
+          sessionID: context.sessionManager.getSessionId(),
+          receiptRoot: piStateRoots(context.sessionManager.getSessionDir()).receiptRoot,
+          projectDirectory: context.cwd,
+          homeDirectory: homedir(),
+          messages: event.messages,
+          usageTokens: context.getContextUsage()?.tokens ?? null,
+          baseContent: message.text,
+          renderFresh: async () => {
+            const fresh = await renderMessage(context.cwd);
+            return { loaded: fresh.loaded, text: fresh.text };
+          },
+        });
+        if (composed.refreshed) {
+          message = {
+            loaded: true,
+            text: composed.content,
+            value: {
+              role: "user" as const,
+              content: [{ type: "text" as const, text: composed.content }],
+              timestamp: Date.now(),
+            },
+          };
+          pending = Promise.resolve(message);
+          prepend = message.value;
+        } else if (composed.content !== message.text) {
+          prepend = {
+            role: "user" as const,
+            content: [{ type: "text" as const, text: composed.content }],
+            timestamp: Date.now(),
+          };
+        }
+      } catch {
+        // Refresh and reminders are best-effort: the cached preamble below
+        // still applies.
+      }
+      return { messages: [prepend, ...event.messages] };
     } catch (cause) {
       context.abort();
       if (context.hasUI && !failureNoticeShown) {
@@ -81,9 +125,11 @@ export default function operatorPi(pi: ExtensionAPI): void {
     try {
       resetPiSnapshotSeen(context.sessionManager.getSessionId());
       resetPiTriggerState(context.sessionManager.getSessionId());
+      resetPiRefreshState(context.sessionManager.getSessionId());
     } catch {
       resetPiSnapshotSeen();
       resetPiTriggerState();
+      resetPiRefreshState();
     }
   });
 }
@@ -112,6 +158,7 @@ async function renderMessage(projectDirectory: string) {
   });
   return {
     loaded: preamble.loaded,
+    text: preamble.content,
     value: {
       role: "user" as const,
       content: [{ type: "text" as const, text: preamble.content }],

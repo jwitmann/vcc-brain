@@ -44,7 +44,7 @@ describe("registerPiCompactionShaping", () => {
         getSessionId: () => "shape-session",
         getSessionDir: () => dir,
       },
-      ui: { setStatus: vi.fn(), notify: vi.fn(), theme: { fg: (c: string, t: string) => t } },
+      ui: { setStatus: vi.fn(), notify: vi.fn(), theme: { fg: (_c: string, t: string) => t } },
     };
   }
 

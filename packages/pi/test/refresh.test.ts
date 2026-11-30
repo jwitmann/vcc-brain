@@ -1,0 +1,194 @@
+import { mkdtemp, rm, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+import {
+  countPiCompletedToolCalls,
+  markPiRefreshPending,
+  maybeRefreshPiPreambleAndRemind,
+  resetPiRefreshState,
+  type PiRefreshOptions,
+} from "../src/refresh.ts";
+
+let home = "";
+let project = "";
+let sessionDir = "";
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "pi-refresh-home-"));
+  project = await mkdtemp(join(tmpdir(), "pi-refresh-proj-"));
+  sessionDir = await mkdtemp(join(tmpdir(), "pi-refresh-session-"));
+  resetPiRefreshState();
+});
+
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+  await rm(project, { recursive: true, force: true });
+  await rm(sessionDir, { recursive: true, force: true });
+  resetPiRefreshState();
+});
+
+function toolCall(id: string, name = "read") {
+  return {
+    role: "assistant",
+    content: [{ type: "toolCall", id, name, arguments: {} }],
+  };
+}
+
+function toolResult(toolCallId: string, isError = false) {
+  return {
+    role: "toolResult",
+    toolCallId,
+    isError,
+    content: [{ type: "text", text: "output" }],
+  };
+}
+
+async function enableSettings(value: unknown) {
+  const { writeFile, mkdir } = await import("node:fs/promises");
+  await mkdir(join(home, ".pi", "agent"), { recursive: true });
+  await writeFile(join(home, ".pi", "agent", "settings.json"), JSON.stringify(value));
+}
+
+function options(overrides: Partial<PiRefreshOptions> = {}): PiRefreshOptions {
+  return {
+    sessionID: "refresh-session",
+    receiptRoot: join(sessionDir, "receipts"),
+    projectDirectory: project,
+    homeDirectory: home,
+    messages: [],
+    usageTokens: 50000,
+    baseContent: "base preamble",
+    renderFresh: async () => ({ loaded: true, text: "fresh preamble" }),
+    ...overrides,
+  };
+}
+
+// Moves the preamble fingerprint by touching a fingerprinted Brain file.
+async function moveBrain() {
+  const { writeFile, mkdir } = await import("node:fs/promises");
+  await mkdir(join(project, ".vcc-brain-shared"), { recursive: true });
+  const file = join(project, ".vcc-brain-shared", "vcc-brain.md");
+  await writeFile(file, `# brain ${Date.now()}\n`);
+  const future = new Date(Date.now() + 60000);
+  await utimes(file, future, future);
+}
+
+describe("countPiCompletedToolCalls", () => {
+  test("pairs assistant calls with their results", () => {
+    const messages = [toolCall("a"), toolCall("b"), toolResult("a"), toolResult("b")];
+    expect(countPiCompletedToolCalls(messages)).toBe(2);
+  });
+
+  test("error results still count; unpaired calls do not", () => {
+    const messages = [toolCall("a"), toolCall("orphan"), toolResult("a", true)];
+    expect(countPiCompletedToolCalls(messages)).toBe(1);
+  });
+
+  test("the adapter's own vcc-brain tools are excluded", () => {
+    const messages = [
+      toolCall("a", "vcc-brain-recall"),
+      toolResult("a"),
+      toolCall("b", "read"),
+      toolResult("b"),
+    ];
+    expect(countPiCompletedToolCalls(messages)).toBe(1);
+  });
+
+  test("a result belonging to an own-tool call never pairs a foreign call", () => {
+    const messages = [toolCall("x", "vcc-brain-recall"), toolCall("x", "read"), toolResult("x")];
+    expect(countPiCompletedToolCalls(messages)).toBe(0);
+  });
+
+  test("empty history counts zero", () => {
+    expect(countPiCompletedToolCalls([])).toBe(0);
+  });
+});
+
+describe("maybeRefreshPiPreambleAndRemind", () => {
+  test("both disabled keeps the base content without rendering", async () => {
+    const renderFresh = vi.fn(async () => ({ loaded: true, text: "fresh" }));
+    const result = await maybeRefreshPiPreambleAndRemind(options({ renderFresh }));
+    expect(result).toEqual({ content: "base preamble", refreshed: false });
+    expect(renderFresh).not.toHaveBeenCalled();
+  });
+
+  test("first evaluation seeds the baseline without refreshing", async () => {
+    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    const renderFresh = vi.fn(async () => ({ loaded: true, text: "fresh preamble" }));
+    const result = await maybeRefreshPiPreambleAndRemind(options({ renderFresh }));
+    expect(result).toEqual({ content: "base preamble", refreshed: false });
+    expect(renderFresh).not.toHaveBeenCalled();
+  });
+
+  test("a Brain move above the floor re-renders", async () => {
+    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await maybeRefreshPiPreambleAndRemind(options());
+    await moveBrain();
+    const result = await maybeRefreshPiPreambleAndRemind(options());
+    expect(result).toEqual({ content: "fresh preamble", refreshed: true });
+  });
+
+  test("a Brain move below the floor stays cached", async () => {
+    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await maybeRefreshPiPreambleAndRemind(options());
+    await moveBrain();
+    const result = await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }));
+    expect(result).toEqual({ content: "base preamble", refreshed: false });
+  });
+
+  test("post-compaction bypasses the floor exactly once", async () => {
+    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await maybeRefreshPiPreambleAndRemind(options());
+    await moveBrain();
+    markPiRefreshPending("refresh-session");
+    const first = await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }));
+    expect(first).toEqual({ content: "fresh preamble", refreshed: true });
+    await moveBrain();
+    const second = await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }));
+    expect(second).toEqual({ content: "base preamble", refreshed: false });
+  });
+
+  test("a stale pending flag never grants a later opt-in a bypass", async () => {
+    await enableSettings({ "vcc-brain": {} });
+    markPiRefreshPending("refresh-session");
+    await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }));
+    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    // Baseline seeds on this first enabled evaluation.
+    await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }));
+    await moveBrain();
+    // The long-ago compaction must not bypass the floor now.
+    const result = await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }));
+    expect(result).toEqual({ content: "base preamble", refreshed: false });
+  });
+
+  test("crossing the tool-call threshold appends the reminder once per era", async () => {
+    await enableSettings({
+      "vcc-brain": { brainUpdates: { enabled: true, toolCallThreshold: 2 } },
+    });
+    const pair = (id: string) => [toolCall(id), toolResult(id)];
+    const two = [...pair("a"), ...pair("b")];
+    // First observation seeds the baseline; nothing new yet.
+    const seeded = await maybeRefreshPiPreambleAndRemind(options({ messages: two }));
+    expect(seeded).toEqual({ content: "base preamble", refreshed: false });
+    const four = [...two, ...pair("c"), ...pair("d")];
+    const reminded = await maybeRefreshPiPreambleAndRemind(options({ messages: four }));
+    expect(reminded.content).toContain("<vcc-brain-brain-update-reminder>");
+    // Reminder-only appends never claim a fresh render.
+    expect(reminded.refreshed).toBe(false);
+    // Same era stays quiet after reminding once.
+    const again = await maybeRefreshPiPreambleAndRemind(options({ messages: four }));
+    expect(again.content).not.toContain("<vcc-brain-brain-update-reminder>");
+  });
+
+  test("a failed fresh render keeps the base content", async () => {
+    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await maybeRefreshPiPreambleAndRemind(options());
+    await moveBrain();
+    const result = await maybeRefreshPiPreambleAndRemind(
+      options({ renderFresh: async () => ({ loaded: false, text: "" }) }),
+    );
+    expect(result).toEqual({ content: "base preamble", refreshed: false });
+  });
+});
