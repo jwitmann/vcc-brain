@@ -27,7 +27,6 @@ test("parses a full block", () => {
 
   expect(result.ok && result.value).toEqual({
     enabled: true,
-    mode: "full",
     ratio: 0.7,
     hardCapTokens: 200000,
     keepRecentTurns: 5,
@@ -58,24 +57,18 @@ test("rejects wrong-typed values instead of falling back", () => {
     "vcc-brain": { contextManagement: { enabled: "yes" } },
   });
   expect(enabled.ok).toBe(false);
-
-  const mode = parseContextManagementConfig({
-    "vcc-brain": { contextManagement: { enabled: true, mode: "sometimes" } },
-  });
-  expect(mode.ok).toBe(false);
 });
 
-test("accepts vcc mode for backward compatibility but ignores it behaviorally", () => {
+test("a stale mode key is ignored as an unknown key", () => {
   const result = parseContextManagementConfig({
     "vcc-brain": { contextManagement: { enabled: true, mode: "vcc" } },
   });
-  expect(result.ok && result.value.mode).toBe("vcc");
-
-  const absent = parseContextManagementConfig({
-    "vcc-brain": { contextManagement: { enabled: true } },
+  expect(result.ok).toBe(true);
+  expect(result.ok && result.value).toEqual({
+    ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
+    enabled: true,
   });
-  expect(absent.ok && absent.value.mode).toBe("full");
-  expect(DEFAULT_CONTEXT_MANAGEMENT_CONFIG.mode).toBe("full");
+  expect("mode" in (result.ok ? result.value : {})).toBe(false);
 });
 
 test("rejects non-object blocks", () => {

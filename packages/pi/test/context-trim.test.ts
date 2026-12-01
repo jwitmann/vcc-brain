@@ -75,11 +75,10 @@ describe("parsePiContextManagementBlock", () => {
 
   test("wrong types fail loud instead of silently falling back", () => {
     expect(parsePiContextManagementBlock({ enabled: "yes" }).ok).toBe(false);
-    expect(parsePiContextManagementBlock({ mode: "everything" }).ok).toBe(false);
     expect(parsePiContextManagementBlock({ keepRecentTurns: -1 }).ok).toBe(false);
   });
 
-  test("accepts a well-formed block", () => {
+  test("a stale mode key is ignored as an unknown key", () => {
     const parsed = parsePiContextManagementBlock({
       enabled: true,
       mode: "vcc",
@@ -90,10 +89,10 @@ describe("parsePiContextManagementBlock", () => {
       value: {
         ...DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG,
         enabled: true,
-        mode: "vcc",
         keepRecentTurns: 2,
       },
     });
+    expect("mode" in (parsed.ok ? parsed.value : {})).toBe(false);
   });
 
   test("wrong-typed trigger options fail loud", () => {

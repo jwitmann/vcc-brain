@@ -6,7 +6,7 @@ How adapters share the compaction seam with a foreign View-oriented Conversation
 
 ## Detection Over Declaration
 
-No adapter takes a mode value, flag, or option naming the foreign engine. The legacy `contextManagement.mode: "vcc"` value is parsed for backward compatibility and behaviorally ignored everywhere (harmless): it changes nothing, and detection alone governs ownership. Existing configs keep parsing and behave as full mode.
+No adapter takes a mode value, flag, or option naming the foreign engine. There is no `contextManagement.mode` key on any adapter: detection alone governs ownership, so there is nothing to declare. A stale `mode` key left in an existing config is an unknown key and is ignored.
 
 Each adapter detects the foreign engine through that engine's own artifacts:
 

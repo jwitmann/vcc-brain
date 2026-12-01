@@ -188,31 +188,26 @@ test("toasts on invalid context management options", async () => {
   );
 });
 
-test("an invalid mode toasts and disables context management", async () => {
-  const sessionHook = vi.fn();
-  const context = {
-    location: { directory: "/project" },
-    options: { "vcc-brain": { contextManagement: { enabled: true, mode: "sometimes" } } },
-    command: {
-      list: () => Promise.resolve({ data: [], location: { directory: "/project" } }),
-      transform: vi.fn(),
-    },
-    rpc: { register: vi.fn(() => Promise.resolve({ events: { emit: emitToast } })) },
-    session: { hook: sessionHook },
-  } as unknown as Context;
+test("a stale mode key is ignored and context management stays on", async () => {
+  const { context, sessionHook, subscribe, toolTransform } = enabledContext({
+    enabled: true,
+    mode: "sometimes",
+  });
   emitToast.mockClear();
 
   await VccBrainPlugin.setup(context);
 
-  // Preamble hook only: the feature is off, never half-enabled.
-  expect(sessionHook).toHaveBeenCalledOnce();
-  expect(emitToast).toHaveBeenCalledWith(
+  // Unknown key ignored: full stack registers, no error toast.
+  expect(sessionHook.mock.calls.map(([name]) => name)).toEqual([
+    "context",
+    "context",
+    "compaction",
+  ]);
+  expect(subscribe).toHaveBeenCalled();
+  expect(toolTransform).toHaveBeenCalledTimes(7);
+  expect(emitToast).not.toHaveBeenCalledWith(
     "toast",
-    expect.objectContaining({
-      title: "VCC Brain Error",
-      variant: "error",
-      message: expect.stringContaining('"vcc-brain.contextManagement.mode"'),
-    }),
+    expect.objectContaining({ title: "VCC Brain Error", variant: "error" }),
   );
 });
 
@@ -491,10 +486,9 @@ test("stands down on first activity when the engine loads late", async () => {
   expect(emitToast).not.toHaveBeenCalled();
 });
 
-test("vcc mode is ignored: a listed engine still stands down at setup", async () => {
-  // The legacy mode value changes nothing: detection alone governs
-  // ownership, so a listed engine stands the full stack down exactly as
-  // in full mode — no partitioning, no skip.
+test("a stale mode key is ignored: a listed engine still stands down at setup", async () => {
+  // No mode key exists: detection alone governs ownership, so a listed
+  // engine stands the full stack down — a stale mode key changes nothing.
   const { context, sessionHook, toolTransform } = engineAwareContext(
     [{ name: "vcc-recall", description: "external recall" }],
     [{ id: "opencode-vcc-port", source: { type: "local", path: "/x/opencode-vcc-port" } }],

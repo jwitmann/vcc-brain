@@ -160,7 +160,7 @@ describe("maybeRequestCompaction", () => {
     expect(retry.compact).toHaveBeenCalledOnce();
   });
 
-  test("legacy vcc mode is ignored: requests still carry shaping instructions", async () => {
+  test("a stale mode key is ignored: requests still carry shaping instructions", async () => {
     await enable({ mode: "vcc" });
     withBrain();
     const context = triggerContext(95000);

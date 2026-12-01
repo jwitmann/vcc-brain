@@ -42,9 +42,7 @@ pi update --extensions
 
 VCC Brain on Pi ships deterministic verbatim compaction: when context pressure trips a threshold (or on `/compact` and overflow recovery), the adapter compiles the discarded range with the VCC region compiler and persists the checkpoint with no model call, exactly like the OpenCode adapter. Shaped model summaries remain the fallback whenever the checkpoint would not shrink the request. This is opt-in context management (`"vcc-brain": { "contextManagement": { "enabled": true } }` in `~/.pi/agent/settings.json`); disabled, the adapter stays fully silent.
 
-Coexistence with the third-party [pi-tuck](https://github.com/galyavin/pi-tuck) extension (deterministic cuts plus `tuck_recall`) is automatic: when pi-tuck is installed, VCC Brain holsters its own override and defers to it, logging receipts only. Standalone, VCC Brain compacts on its own. Either way the per-session `vcc-brain-recall` / `vcc-brain-search` tools recover pre-cut content, and `vcc-brain-search-sessions` / `vcc-brain-recall-session` search across sessions.
-
-The legacy `"mode": "vcc"` value (`"vcc-brain": { "contextManagement": { "enabled": true, "mode": "vcc" } }`) is accepted by the config parser but behaviorally ignored (harmless): pi-tuck detection above is the only ownership signal, so the override stays armed and `vcc-brain-recall` / `vcc-brain-search` stay registered regardless of the value. Existing configs keep parsing; nothing needs to change.
+Coexistence with the third-party [pi-tuck](https://github.com/galyavin/pi-tuck) extension (deterministic cuts plus `tuck_recall`) is automatic: when pi-tuck is installed, VCC Brain holsters its own override and defers to it, logging receipts only. Standalone, VCC Brain compacts on its own. Either way the per-session `vcc-brain-recall` / `vcc-brain-search` tools recover pre-cut content, and `vcc-brain-search-sessions` / `vcc-brain-recall-session` search across sessions. There is no mode key: pi-tuck detection above is the only ownership signal, and a stale `mode` key in a config is ignored.
 
 ### Troubleshooting
 

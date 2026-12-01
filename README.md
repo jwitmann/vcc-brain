@@ -141,7 +141,7 @@ dsh plugin --profile <profile-name> add dsh-compaction-vcc
 opencode plugin add opencode-vcc-compaction
 ```
 
-Then stand our own context management down: either disable it entirely (`vcc-brain.contextManagement.enabled: false`) or switch it to `"mode": "vcc"` (`vcc-brain.contextManagement` — trim, triggers, and omission recovery stay ours; the engine summarizes and recalls). Exactly one compaction provider may own a session — two active stacks register competing recall tools with incompatible checkpoint shapes.
+Then stand our own context management down by disabling it entirely (`vcc-brain.contextManagement.enabled: false`). Exactly one compaction provider may own a session — two active stacks register competing recall tools with incompatible checkpoint shapes. Our plugin detects the foreign engine and stands down automatically; disabling ours makes the intent explicit.
 
 - On Pi, pair VCC Brain with the third-party deterministic compactor [pi-tuck](https://github.com/galyavin/pi-tuck) — the same no-model-call idea (transcript-preserving cuts plus exact post-cut recall), maintained outside this project. Coexistence is automatic: when pi-tuck is installed, the adapter holsters its own override and defers to it, logging receipts only (see [Pi](docs/harnesses/pi.md#compaction)):
 

@@ -1,11 +1,10 @@
-// `mode` is accepted for backward compatibility but behaviorally ignored
-// (harmless): pi-tuck detection alone governs override ownership, so "vcc"
-// changes nothing. Unknown values still fail loud.
-export type PiContextManagementMode = "full" | "vcc";
+// No mode key: pi-tuck detection alone governs override ownership
+// (contract: reference/coexistence.md), so there is nothing to declare.
+// A stale `mode` key in an existing config is simply an unknown key and
+// is ignored; nothing reads it.
 
 export type PiContextManagementConfig = {
   readonly enabled: boolean;
-  readonly mode: PiContextManagementMode;
   readonly keepRecentTurns: number;
   readonly ratio: number;
   readonly hardCapTokens: number;
@@ -15,7 +14,6 @@ export type PiContextManagementConfig = {
 
 export const DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG: PiContextManagementConfig = {
   enabled: false,
-  mode: "full",
   keepRecentTurns: 3,
   ratio: 0.8,
   hardCapTokens: 250000,
@@ -47,7 +45,6 @@ export function parsePiContextManagementBlock(
   }
   const record = block as {
     readonly enabled?: unknown;
-    readonly mode?: unknown;
     readonly keepRecentTurns?: unknown;
     readonly ratio?: unknown;
     readonly hardCapTokens?: unknown;
@@ -58,12 +55,6 @@ export function parsePiContextManagementBlock(
     return {
       ok: false,
       error: { message: 'The "vcc-brain.contextManagement.enabled" option must be a boolean.' },
-    };
-  }
-  if (record.mode !== undefined && record.mode !== "full" && record.mode !== "vcc") {
-    return {
-      ok: false,
-      error: { message: 'The "vcc-brain.contextManagement.mode" option must be "full" or "vcc".' },
     };
   }
   if (
@@ -133,7 +124,6 @@ export function parsePiContextManagementBlock(
     ok: true,
     value: {
       enabled: typeof record.enabled === "boolean" ? record.enabled : base.enabled,
-      mode: record.mode === "full" || record.mode === "vcc" ? record.mode : base.mode,
       keepRecentTurns:
         typeof record.keepRecentTurns === "number"
           ? Math.floor(record.keepRecentTurns)

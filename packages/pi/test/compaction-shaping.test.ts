@@ -433,7 +433,7 @@ describe("verbatim override receipts", () => {
     ]);
   });
 
-  test("legacy vcc mode is ignored: the override still fires", async () => {
+  test("a stale mode key is ignored: the override still fires", async () => {
     await enable();
     const { writeFile } = await import("node:fs/promises");
     await writeFile(
