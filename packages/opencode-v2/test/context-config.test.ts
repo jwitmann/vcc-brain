@@ -65,7 +65,7 @@ test("rejects wrong-typed values instead of falling back", () => {
   expect(mode.ok).toBe(false);
 });
 
-test("accepts vcc mode, defaulting to full", () => {
+test("accepts vcc mode for backward compatibility but ignores it behaviorally", () => {
   const result = parseContextManagementConfig({
     "vcc-brain": { contextManagement: { enabled: true, mode: "vcc" } },
   });

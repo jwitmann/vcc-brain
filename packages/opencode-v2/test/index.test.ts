@@ -491,11 +491,10 @@ test("stands down on first activity when the engine loads late", async () => {
   expect(emitToast).not.toHaveBeenCalled();
 });
 
-test("vcc mode partitions ownership with the external engine", async () => {
-  // An engine is listed, yet nothing stands down: coexistence is the
-  // point of the mode. Trim + completion trigger + omission tools stay;
-  // the compaction hook and per-session recall/search never register.
-  const added: string[] = [];
+test("vcc mode is ignored: a listed engine still stands down at setup", async () => {
+  // The legacy mode value changes nothing: detection alone governs
+  // ownership, so a listed engine stands the full stack down exactly as
+  // in full mode — no partitioning, no skip.
   const { context, sessionHook, toolTransform } = engineAwareContext(
     [{ name: "vcc-recall", description: "external recall" }],
     [{ id: "opencode-vcc-port", source: { type: "local", path: "/x/opencode-vcc-port" } }],
@@ -503,26 +502,15 @@ test("vcc mode partitions ownership with the external engine", async () => {
   (context.options as { "vcc-brain": { contextManagement: Record<string, unknown> } })[
     "vcc-brain"
   ].contextManagement = { enabled: true, mode: "vcc" };
-  toolTransform.mockImplementation(async callback =>
-    callback({
-      namespace: vi.fn(),
-      add: (tool: { name: string }) => added.push(tool.name),
-      remove: vi.fn(),
-    }),
-  );
   emitToast.mockClear();
 
   await VccBrainPlugin.setup(context);
 
-  // Preamble + our trim context hook only; no compaction hook.
-  expect(sessionHook.mock.calls.map(([name]) => name)).toEqual(["context", "context"]);
-  // Omission tools + cross-session recall only; no per-session recall/search.
-  expect(added).toEqual([
-    "vcc-brain-read_omitted",
-    "vcc-brain-prune",
-    "vcc-brain-search-sessions",
-    "vcc-brain-recall-session",
-  ]);
-  // No stand-down toast: the engine is expected here.
-  expect(emitToast).not.toHaveBeenCalled();
+  // Preamble hook only: no trim, compaction, completion, or tool wiring.
+  expect(sessionHook.mock.calls.map(([name]) => name)).toEqual(["context"]);
+  expect(toolTransform).not.toHaveBeenCalled();
+  expect(emitToast).toHaveBeenCalledWith(
+    "toast",
+    expect.objectContaining({ title: "VCC Brain", variant: "warning" }),
+  );
 });

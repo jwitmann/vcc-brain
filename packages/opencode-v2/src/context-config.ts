@@ -14,13 +14,10 @@ import type { TriggerConfig } from "@jwitmann/vcc-brain-core/context/triggers";
 
 export type ContextManagementMode = "full" | "vcc";
 
-// True when context management runs the full stack (trim handling plus
-// compaction handling and per-session recall). "vcc" mode partitions
-// ownership with an external engine instead. Single predicate for every
-// mode branch so a future mode value changes behavior in one place.
-export function isFullContextMode(config: { readonly mode: ContextManagementMode }): boolean {
-  return config.mode === "full";
-}
+// The legacy "vcc" value is accepted by the parser but behaviorally ignored
+// (harmless): foreign-engine detection alone governs seam ownership, so no
+// mode branch reads this field. Kept in the type so existing configs keep
+// parsing; an unknown value is still a parse failure.
 
 export type ContextManagementConfig = {
   readonly enabled: boolean;

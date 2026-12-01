@@ -16,7 +16,6 @@ import { DEFAULT_BRAIN_PATHS, registerCompactionHook } from "./compaction.ts";
 import { registerContextHook } from "./context.ts";
 import {
   DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
-  isFullContextMode,
   parseContextManagementConfig,
 } from "./context-config.ts";
 import {
@@ -140,9 +139,9 @@ const VccBrainPlugin = Plugin.define({
     // external engine turns our context management off at setup (preamble,
     // refresh, and brain updates stay on). Engines that load after us are
     // caught by the deferred re-check on first session activity below.
-    // "vcc" mode skips both: coexistence with an external VCC engine is
-    // the point of the mode, not a conflict to resolve.
-    if (contextManagementEnabled && isFullContextMode(effectiveContextManagement)) {
+    // Detection alone governs ownership: the legacy "vcc" mode value is
+    // parsed but ignored.
+    if (contextManagementEnabled) {
       const external = await findExternalCompactionProvider(context);
       if (external !== null) {
         contextManagementEnabled = false;
@@ -163,12 +162,7 @@ const VccBrainPlugin = Plugin.define({
     const isActive = () => isCurrent() && !standDown.stoodDown;
     let providerRecheckDone = false;
     const maybeStandDownForExternalProvider = async (): Promise<void> => {
-      if (
-        !contextManagementEnabled
-        || !isFullContextMode(effectiveContextManagement)
-        || providerRecheckDone
-        || !isCurrent()
-      ) {
+      if (!contextManagementEnabled || providerRecheckDone || !isCurrent()) {
         return;
       }
       providerRecheckDone = true;
@@ -309,11 +303,9 @@ const VccBrainPlugin = Plugin.define({
       };
       const controller = new AbortController();
       if (contextManagementEnabled) {
-        // "vcc" mode (an external VCC engine owns compaction and recall):
-        // we trim, trigger, and serve omissions; the engine summarizes
-        // and recalls. Full mode additionally handles compactions and
-        // serves per-session recall/search.
-        const fullMode = isFullContextMode(config);
+        // No mode branch: foreign-engine detection alone governs seam
+        // ownership, so the full stack always registers here and detection
+        // stands it down instead.
         const requestCompaction = (sessionID: string, cause: TriggerKind) => {
           if (!isActive()) {
             return;
@@ -329,32 +321,28 @@ const VccBrainPlugin = Plugin.define({
           isCurrent: isActive,
         };
         registerContextHook(context, deps, runtime);
-        if (fullMode) {
-          registerCompactionHook(
-            context,
-            {
-              config,
-              stateDirectory,
-              brainPaths: DEFAULT_BRAIN_PATHS,
-              isBrainAvailable,
-              reportReceiptFailure,
-              refreshEnabled: refreshConfig.enabled,
-              isCurrent: isActive,
-              onAnchorWritten: sessionID => {
-                cache.delete(sessionID);
-              },
+        registerCompactionHook(
+          context,
+          {
+            config,
+            stateDirectory,
+            brainPaths: DEFAULT_BRAIN_PATHS,
+            isBrainAvailable,
+            reportReceiptFailure,
+            refreshEnabled: refreshConfig.enabled,
+            isCurrent: isActive,
+            onAnchorWritten: sessionID => {
+              cache.delete(sessionID);
             },
-            runtime,
-          );
-        }
+          },
+          runtime,
+        );
         registerCompletionTrigger(context, deps, runtime, { signal: controller.signal });
         await registerReadOmittedTool(context, { stateDirectory });
         await registerPruneTool(context, { stateDirectory });
-        if (fullMode) {
-          await registerRecallTool(context, { stateDirectory });
-          await registerSearchTool(context, { stateDirectory });
-          await registerAnchorTool(context, { stateDirectory, runtime });
-        }
+        await registerRecallTool(context, { stateDirectory });
+        await registerSearchTool(context, { stateDirectory });
+        await registerAnchorTool(context, { stateDirectory, runtime });
         await registerSearchSessionsTool(context, {
           projectDirectory: context.location.directory,
         });

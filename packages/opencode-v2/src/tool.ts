@@ -29,13 +29,11 @@ export type ReadOmittedDeps = {
 
 const OMISSION_ID_PATTERN = /^omitted-\d+$/;
 
-// Session-scoped tools owned by context management in full mode. A
-// deferred stand-down (external compaction engine loaded after our setup)
-// removes these again so the agent sees exactly one recall/search
-// surface. "vcc" mode registers a documented subset (read_omitted +
-// prune; per-session recall/search stay with the engine) — removing a
-// never-registered name is a no-op, so this set stays the removal source
-// of truth in both modes. Cross-session tools stay: they read host
+// Session-scoped tools owned by context management. A deferred
+// stand-down (external compaction engine loaded after our setup) removes
+// these again so the agent sees exactly one recall/search surface. The
+// legacy "vcc" mode value is parsed but ignored, so this set is always the
+// removal source of truth. Cross-session tools stay: they read host
 // history through the helper, independent of engine.
 export const CONTEXT_MANAGEMENT_TOOL_NAMES: readonly string[] = [
   "vcc-brain-read_omitted",

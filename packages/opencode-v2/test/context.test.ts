@@ -323,7 +323,7 @@ test("requests compaction when the estimate stays over threshold after trim", as
   expect(requestCompaction).toHaveBeenCalledWith(SESSION, "ratio");
 });
 
-test("vcc mode trims without snapshots but still requests threshold compaction", async () => {
+test("vcc mode is ignored: snapshots, trim, and compaction requests behave as full", async () => {
   const { context, sessionHook } = contextHookFake(100000);
   const requestCompaction = vi.fn();
   registerContextHook(
@@ -340,8 +340,9 @@ test("vcc mode trims without snapshots but still requests threshold compaction",
   const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
 
   // Untrimmable bulk text keeps the post-trim estimate over threshold, so
-  // vcc mode requests a threshold compaction for the external engine to
-  // shape — alongside the trim of the tool result below.
+  // the hook requests a threshold compaction — alongside the trim of the
+  // tool result below. The legacy mode value changes nothing: snapshot
+  // maintenance runs exactly as in full mode.
   const event = fakeEvent(
     [[{ type: "text", text: "word ".repeat(40000) }], ...readCall()],
     ["user", ...CALL_ROLES],
@@ -353,7 +354,7 @@ test("vcc mode trims without snapshots but still requests threshold compaction",
   };
   expect(resultPart.result.value).toContain("<tool-output-omission-notice>");
   expect(requestCompaction).toHaveBeenCalledWith(SESSION, "ratio");
-  expect(fs.existsSync(`${STATE}/context-snapshot/${SESSION}.json`)).toBe(false);
+  expect(fs.existsSync(`${STATE}/context-snapshot/${SESSION}.json`)).toBe(true);
   const receipts = await readReceipts(`${STATE}/context-log`, SESSION);
   expect(receipts.ok && receipts.value).toHaveLength(1);
   expect(receipts.ok ? receipts.value[0] : null).toMatchObject({ kind: "trim" });

@@ -13,7 +13,7 @@ import {
 import type { Context } from "@opencode/plugin/promise/plugin";
 import { join } from "node:path";
 
-import { isFullContextMode, toTriggerConfig } from "./context-config.ts";
+import { toTriggerConfig } from "./context-config.ts";
 import { rememberSnapshot } from "./compaction-snapshot.ts";
 import {
   ensureRefusalReceipt,
@@ -44,12 +44,6 @@ export function registerContextHook(
     }
     const sessionID = event.sessionID;
     const config = deps.config;
-    // "vcc" mode (an external VCC engine owns shaping and recall):
-    // trim, receipts, omission recovery, and threshold compaction
-    // requests stay on — the request is ours, shaping is the engine's;
-    // snapshot maintenance stays off, while end-of-run
-    // compaction calls remain ours.
-    const fullMode = isFullContextMode(config);
 
     await ensureSessionHydrated(deps.stateDirectory, runtime, sessionID);
     if (!deps.isBrainAvailable(sessionID)) {
@@ -66,24 +60,24 @@ export function registerContextHook(
     // previous snapshot in place. A reload may have landed during
     // hydration above: re-check before the disk write, and again before
     // touching shared state, so a superseded generation neither
-    // regresses the file nor the guard. Skipped in "vcc" mode: the
-    // external engine owns the snapshot and recall.
-    if (fullMode) {
-      if (isContextStale(deps)) {
-        return;
-      }
-      const remembered = await rememberSnapshot(
-        join(deps.stateDirectory, "context-snapshot"),
-        sessionID,
-        event.messages as readonly unknown[],
-        new Date().toISOString(),
-        session.snapshotSeen,
-      );
-      if (isContextStale(deps)) {
-        return;
-      }
-      session.snapshotSeen = remembered.seen;
+    // regresses the file nor the guard. Snapshot maintenance has no mode
+    // branch: foreign-engine detection alone governs seam ownership, so the
+    // external engine's presence stands the whole feature down instead of
+    // skipping parts of it.
+    if (isContextStale(deps)) {
+      return;
     }
+    const remembered = await rememberSnapshot(
+      join(deps.stateDirectory, "context-snapshot"),
+      sessionID,
+      event.messages as readonly unknown[],
+      new Date().toISOString(),
+      session.snapshotSeen,
+    );
+    if (isContextStale(deps)) {
+      return;
+    }
+    session.snapshotSeen = remembered.seen;
 
     const estimatedTokens = estimateContextTokens(session.estimator, event.messages);
     const windowTokens = await resolveWindowTokens(context, session, event.model);
@@ -147,10 +141,10 @@ export function registerContextHook(
     if (!exceedsThresholds(estimateAfterTrim, windowTokens ?? 0, config)) {
       return;
     }
-    // Threshold compaction requests run in both modes: "vcc" mode leaves
-    // shaping to the external engine (no compaction hook, no recall/search
-    // tools here), but the request itself is still ours — the engine only
-    // shapes compactions the host runs, it never schedules them.
+    // Threshold compaction requests run whenever the feature is active:
+    // detection-based stand-down handles the foreign-engine case, so no
+    // mode branch is needed here — the request itself is still ours, an
+    // external engine only shapes compactions the host runs.
     if (shouldSuppressCompactionRequest(session, estimatedTokens, windowTokens ?? 0, Date.now())) {
       // The host already failed a compaction at this estimate: the trim
       // above still applies and stays receipted, but re-requesting would

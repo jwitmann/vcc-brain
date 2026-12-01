@@ -25,6 +25,9 @@ Repository-wide VCC Brain product knowledge published with the project.
 - `reference/release.md`
   - Description: Contributor checklist for shipping an adapter package — package shape, Helper integration, documentation, and release automation. Maintainer release duties live in the private partition.
   - Read If: Shipping an adapter package or cutting a first release.
+- `reference/coexistence.md`
+  - Description: Foreign compaction-engine coexistence contract — detection over declaration, per-harness signals, holster rule, and receipt attribution for the compaction seam.
+  - Read If: Changing engine ownership, stand-down, mode handling, or compaction receipts on any adapter.
 - `preamble.md`
   - Description: Preamble composition, injection order, instruction authority, catalogs and index injection, all-or-nothing diagnostics, and conditional warnings.
   - Read If: Changing preamble composition, authority, warnings, or diagnostics.
