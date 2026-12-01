@@ -1,6 +1,6 @@
 {
   "name": "@jwitmann/vcc-brain-pi",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "description": "VCC Brain adapter for Pi.",
   "license": "BSD-3-Clause",
   "author": "jwitmann",

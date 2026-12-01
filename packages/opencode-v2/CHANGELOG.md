@@ -5,6 +5,17 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v2.10.0] - 2026-12-01
+
+### Features
+
+- retire mode vcc to parsed-but-ignored, add coexistence contract ([`aa009a4`](https://github.com/jwitmann/vcc-brain/commit/aa009a41ac95ada1362c3b10d806b361c966d90b))
+- remove mode key, detection alone governs seam ownership ([`3944fbf`](https://github.com/jwitmann/vcc-brain/commit/3944fbfd69f27ffd2c45e0440903bb9c13848e03))
+
+### Other
+
+- purge stale mode language, no-mode-key review ([`831fff1`](https://github.com/jwitmann/vcc-brain/commit/831fff1aae9755618f5e8b8deeff2bad46b33a27))
+
 ## [v2.9.2] - 2026-11-30
 
 ### Features
