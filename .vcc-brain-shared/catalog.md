@@ -55,6 +55,9 @@ Repository-wide VCC Brain product knowledge published with the project.
 - `claude-code/implementation.md`
   - Description: Claude Code binding (Tier 2, memory only) — Helper-subprocess compose injection, spawn rewriting, command skills, and marketplace installation.
   - Read If: Implementing or changing the Claude Code adapter.
+- `claude-code/upstream-vcc.md`
+  - Description: Tier-1 path when upstream VCC is installed alongside the Claude Code adapter — detection signal, VCC-aware preamble behavior, Codex transfer status, and open questions. No implementation scheduled.
+  - Read If: Promoting Claude to Tier 1, changing VCC detection or coexistence behavior, or porting the pattern to Codex.
 
 ### `guides/`
 
