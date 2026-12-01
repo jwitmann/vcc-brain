@@ -257,10 +257,9 @@ export async function planAndStorePiTrim(
 }
 
 export function registerPiContextManagement(pi: ExtensionAPI): void {
-  // read_omitted, recall, and search always register together. The legacy
-  // "vcc" mode value is accepted by the config parser but ignored: pi-tuck
-  // detection alone governs override ownership, so no second pointer model
-  // can compete with ours.
+  // read_omitted, recall, and search always register together. There is
+  // no mode key: pi-tuck detection alone governs override ownership, so no
+  // second pointer model can compete with ours.
   pi.registerTool({
     name: "vcc-brain-read_omitted",
     label: "VCC Brain Read Omitted",

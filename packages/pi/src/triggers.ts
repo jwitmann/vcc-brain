@@ -112,9 +112,9 @@ export async function maybeRequestCompaction(
     // estimate that never dispatched.
     return { requested: false };
   }
-  // Shaping always rides the self-requested compaction: the legacy "vcc"
-  // mode value is ignored (pi-tuck detection governs override ownership),
-  // so the request always carries our custom instructions.
+  // Shaping always rides the self-requested compaction: there is no mode
+  // key (pi-tuck detection governs override ownership), so the request
+  // always carries our custom instructions.
   // `compact` takes all-optional options, so one call shape covers it.
   try {
     context.compact({ customInstructions: buildPiTriggerInstructions() });

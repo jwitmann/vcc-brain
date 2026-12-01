@@ -143,8 +143,8 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
     if (isPiTuckPresent(undefined)) {
       return;
     }
-    // The legacy "vcc" mode value is accepted by the config parser but
-    // ignored here: pi-tuck detection above is the only ownership signal.
+    // There is no mode key: pi-tuck detection above is the only
+    // ownership signal.
     const sessionID = piSessionID(context);
     if (sessionID === null) {
       return;

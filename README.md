@@ -22,7 +22,7 @@ Originally forked from [aerovato/operator-memory](https://github.com/aerovato/op
 - **Sharable Knowledge** — Track documents with Git and share knowledge with your team.
 - **Zero Infrastructure** — No background agents, no embeddings, no vector database, no model configuration.
 - **Deterministic Compaction (Recommended)** — No-model-call compaction through the standalone VCC engine: transcript-preserving cuts with exact post-cut recall, stamped and tunable. Install the engine for your harness; it owns compaction. See [Pair VCC Brain with deterministic compaction](#pair-vcc-brain-with-deterministic-compaction-recommended).
-- **Context Management (with built-in fallback)** — Trim bulky tool output by token arithmetic and shape compactions so your rules survive them: summaries must reference Brain paths instead of paraphrasing them. Off by default. On OpenCode, who compacts depends on the setting: `enabled: true` alone means we do everything — trim, trigger, summarize via the in-tree port, recall — and requires no standalone engine installed; `enabled: true` with `"mode": "vcc"` means we trim and trigger while the standalone VCC engine summarizes and recalls. Never run full mode alongside the engine. [OpenCode](docs/harnesses/opencode-v2.md#context-management) · [DeepSeek](docs/harnesses/deepseek.md#context-management).
+- **Context Management (with built-in fallback)** — Trim bulky tool output by token arithmetic and shape compactions so your rules survive them: summaries reference Brain paths instead of paraphrasing them. Off by default. On OpenCode, `enabled: true` means we do everything — trim, trigger, summarize via the in-tree port, recall — with no standalone engine required. Where a foreign compaction engine runs in the same sessions, leave ours disabled instead: exactly one provider may own a session. [OpenCode](docs/harnesses/opencode-v2.md#context-management) · [DeepSeek](docs/harnesses/deepseek.md#context-management).
 - **Cache-Aware Preamble Refresh** — Re-render the preamble mid-session when the Brain changes, timed to cold prompt-cache moments so it costs nothing. [How it works](docs/harnesses/opencode-v2.md#preamble-refresh).
 - **Brain-Update Nudges** — A quiet reminder to record durable knowledge during long sessions; never an automatic writer. [How it works](docs/harnesses/opencode-v2.md#brain-updates).
 - **Cross-Session Recall** — Search past sessions by keyword and restore full turns, scoped to the current project plus mutual peers (declare peers in `.vcc-brain/config.json`; sharing applies only where both sides list each other). The index is local-only with 30-day retention; title a session `[no-recall]` to opt out. [OpenCode](docs/harnesses/opencode-v2.md#cross-session-recall) · [DeepSeek](docs/harnesses/deepseek.md#cross-session-recall).
@@ -51,9 +51,9 @@ Then install the VCC Brain adapter for your harness. Click each link for harness
 | ------------------------------------------------------------ | -------------------------------------------------- | -------------------------------------- |
 | [OpenCode](docs/harnesses/opencode-v2.md)                    | 🟢 Fully Supported (V2)                            | `vcc-brain-helper install opencode`    |
 | [DeepSeek Harness](docs/harnesses/deepseek.md)               | 🟢 Fully Supported                                 | `vcc-brain-helper install deepseek`    |
+| [Pi](docs/harnesses/pi.md)                                   | 🟢 Fully Supported                                 | `vcc-brain-helper install pi`          |
 | [Claude Code (CLI + Desktop)](docs/harnesses/claude-code.md) | 🟡 Memory only — no compaction, recall, or status  | `vcc-brain-helper install claude-code` |
 | [Codex (CLI + Desktop)](docs/harnesses/codex.md)             | 🟡 Memory only — no compaction, recall, or status  | `vcc-brain-helper install codex`       |
-| [Pi](docs/harnesses/pi.md)                                   | 🟢 Fully Supported                               | `vcc-brain-helper install pi`          |
 
 - Tier 1 (🟢) is the full system: memory, deterministic compaction, cross-session recall, and status.
 - Tier 2 (🟡) injects memory plus the setup commands only — no deterministic compaction or cross-session recall (Codex and Claude Code have no status UI).
@@ -89,10 +89,10 @@ With options (all optional; per-project `.vcc-brain/config.json` overrides them)
   "plugins": [
     {
       "package": "@jwitmann/vcc-brain-opencode-v2",
-      // All features are opt-in (off by default). Run full
+      // All features are opt-in (off by default). Enable
       // contextManagement only where no other compaction engine runs
-      // in the same session — alongside an engine, use "mode":
-      // "vcc" instead (see docs/harnesses/opencode-v2.md).
+      // in the same session — alongside an engine, leave it disabled
+      // (see docs/harnesses/opencode-v2.md).
       "options": { "vcc-brain": { "contextManagement": { "enabled": false, "ratio": 0.8 } } }
     }
   ]
@@ -141,7 +141,7 @@ dsh plugin --profile <profile-name> add dsh-compaction-vcc
 opencode plugin add opencode-vcc-compaction
 ```
 
-Then stand our own context management down by disabling it entirely (`vcc-brain.contextManagement.enabled: false`). Exactly one compaction provider may own a session — two active stacks register competing recall tools with incompatible checkpoint shapes. Our plugin detects the foreign engine and stands down automatically; disabling ours makes the intent explicit.
+Then leave our own context management disabled (`vcc-brain.contextManagement.enabled: false`; it is off by default). Exactly one compaction provider may own a session — two active stacks register competing recall tools with incompatible checkpoint shapes. The plugin also detects the foreign engine and stands down automatically; leaving ours off makes the intent explicit.
 
 - On Pi, pair VCC Brain with the third-party deterministic compactor [pi-tuck](https://github.com/galyavin/pi-tuck) — the same no-model-call idea (transcript-preserving cuts plus exact post-cut recall), maintained outside this project. Coexistence is automatic: when pi-tuck is installed, the adapter holsters its own override and defers to it, logging receipts only (see [Pi](docs/harnesses/pi.md#compaction)):
 

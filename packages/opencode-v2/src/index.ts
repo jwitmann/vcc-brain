@@ -139,8 +139,8 @@ const VccBrainPlugin = Plugin.define({
     // external engine turns our context management off at setup (preamble,
     // refresh, and brain updates stay on). Engines that load after us are
     // caught by the deferred re-check on first session activity below.
-    // Detection alone governs ownership: the legacy "vcc" mode value is
-    // parsed but ignored.
+    // Detection alone governs ownership: there is no mode key, and a
+    // stale `mode` key in a config is an unknown key and is ignored.
     if (contextManagementEnabled) {
       const external = await findExternalCompactionProvider(context);
       if (external !== null) {

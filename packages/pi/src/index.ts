@@ -38,9 +38,9 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
   const detail = installationDetail(import.meta.url);
 
   registerCommands(pi);
-  // Same-session recall/search always register: the legacy "vcc" mode
-  // value is parsed but ignored (pi-tuck detection governs ownership),
-  // so no startup settings read is needed here.
+  // Same-session recall/search always register: there is no mode key
+  // (pi-tuck detection governs ownership), so no startup settings read
+  // is needed here.
   registerPiContextManagement(pi);
   registerPiCrossSessionRecall(pi);
   registerPiCompactionShaping(pi, runtime);

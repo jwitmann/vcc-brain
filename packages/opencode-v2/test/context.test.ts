@@ -29,7 +29,6 @@ const STATE = "/home/.vcc-brain/state";
 
 const CONFIG: ContextManagementConfig = {
   enabled: true,
-  mode: "full",
   ratio: 0.01,
   hardCapTokens: 250000,
   keepRecentTurns: 0,
@@ -323,13 +322,13 @@ test("requests compaction when the estimate stays over threshold after trim", as
   expect(requestCompaction).toHaveBeenCalledWith(SESSION, "ratio");
 });
 
-test("vcc mode is ignored: snapshots, trim, and compaction requests behave as full", async () => {
+test("a stale mode key is ignored: snapshots, trim, and compaction requests still run", async () => {
   const { context, sessionHook } = contextHookFake(100000);
   const requestCompaction = vi.fn();
   registerContextHook(
     context,
     {
-      config: { ...CONFIG, mode: "vcc" },
+      config: { ...CONFIG, mode: "vcc" } as unknown as ContextManagementConfig,
       stateDirectory: STATE,
       isBrainAvailable: () => true,
       reportReceiptFailure: () => undefined,
@@ -341,8 +340,8 @@ test("vcc mode is ignored: snapshots, trim, and compaction requests behave as fu
 
   // Untrimmable bulk text keeps the post-trim estimate over threshold, so
   // the hook requests a threshold compaction — alongside the trim of the
-  // tool result below. The legacy mode value changes nothing: snapshot
-  // maintenance runs exactly as in full mode.
+  // tool result below. The stale mode key is not part of the config type
+  // and changes nothing: snapshot maintenance runs as normal.
   const event = fakeEvent(
     [[{ type: "text", text: "word ".repeat(40000) }], ...readCall()],
     ["user", ...CALL_ROLES],
