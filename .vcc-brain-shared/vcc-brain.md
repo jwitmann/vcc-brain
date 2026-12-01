@@ -2,15 +2,17 @@
 
 ## Overview
 
-You are working directly on the VCC Brain project. VCC Brain turns agent work into lasting project knowledge. The MVP supports OpenCode and Pi and injects durable project and user context from markdown files agents own and maintain.
+You are working directly on the VCC Brain project. VCC Brain turns agent work into lasting project knowledge. Tier 1 adapters (OpenCode V2, Pi, DeepSeek Harness) carry the full system; Codex and Claude Code are Tier 2 memory-only bindings.
 
-The Bun/TypeScript monorepo has five TypeScript adapter/runtime packages plus the JavaScript Codex package:
+The Bun/TypeScript monorepo has seven workspace packages:
 
 - `@jwitmann/vcc-brain-core` — private, harness-agnostic runtime loading and preamble generation
 - `@jwitmann/vcc-brain-helper` — published setup, filesystem, Git, status, guide, and lint CLI
 - `@jwitmann/vcc-brain-opencode-v2` — OpenCode server, RPC, and TUI plugin adapter
 - `@jwitmann/vcc-brain-pi` — published Pi extension adapter
 - `@jwitmann/vcc-brain-deepseek` — published DeepSeek Harness Host plugin and bundle adapter
+- `@jwitmann/vcc-brain-codex` — Codex CLI and Desktop plugin package
+- `@jwitmann/vcc-brain-claude-code` — Claude Code mod package
 
 Runtime code uses portable Node APIs. Bun owns workspace management, dependency installation, building, and tests.
 
