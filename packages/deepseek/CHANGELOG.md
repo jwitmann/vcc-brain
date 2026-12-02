@@ -5,6 +5,12 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v0.8.3] - 2026-12-02
+
+### Fixes
+
+- disambiguate current vs other-session recall tools ([`427890f`](https://github.com/jwitmann/vcc-brain/commit/427890f042741d2430f03bd81b410ea3115b1c27))
+
 ## [v0.8.2] - 2026-11-30
 
 ### Features
