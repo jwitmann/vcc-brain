@@ -32,6 +32,18 @@ Runtime code uses portable Node APIs. Bun owns workspace management, dependency 
 - Use `<type>(<area>): <summary>` for development commit messages, for example `feat(pi): add preamble injection`.
 - Name development branches `<type>/<short-kebab-description>` (for example `fix/opencode-v2-status`), matching the repository's PR branch convention. Use the relevant change type such as `fix`, `feat`, `docs`, or `chore`.
 
+### Verification and completion
+
+- Start from the current workspace and restate the user's original question before investigating or answering. Do not switch repositories based only on an earlier session reference.
+- Use `bun run test` or `bunx vitest run <files>` for this repository. Do not substitute `bun test`.
+- For direct lint and formatting invocation, use `./node_modules/.bin/biome` and `./node_modules/.bin/markdownlint-cli2` rather than global installations or `npx`; project scripts remain the normal entry points.
+- Iterate with the narrowest useful test files. Run the full `bun run check` once on the final tree, save its log, and read the exit code from the command itself rather than a pipeline.
+- Re-run the full check only after another product edit. A previous PASS does not cover later edits.
+- After the last product edit, rewrite `.dev-framework/review.md` to cover every changed file, then run `bun run lint:md` before attempting completion.
+- Do not overlap full-suite runs or announce completion while validation or the framework gate is still running.
+- Commit only after final verification and the review battery are green.
+- Before proposing installation or deployment, inspect the existing reference wiring. Local build output and npm-installed copies are different deployment paths.
+
 ## Code Style
 
 - Write extensible, maintainable, efficient, and strictly typed code.

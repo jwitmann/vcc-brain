@@ -4,7 +4,7 @@ commands:
   typecheck: "bun run typecheck"
   test: "bun run test"
   lint:
-    ".ts": "bun x biome lint {dir}"
+    ".ts": "./node_modules/.bin/biome lint {dir}"
 
 protect:
   - "dist/**"
