@@ -3,6 +3,7 @@
 ## Scope (this session)
 
 Stand-down narrowing (committed `55a5969`):
+
 - `packages/opencode-v2/src/index.ts` — setup/deferred stand-down flips a shaping cell instead of disabling context management; `requestCompaction` forwards through `forwardCompactionRequest`; enforcement + completion always register; recall/search/anchor register only while shaping is active; `let`→`const` cleanup.
 - `packages/opencode-v2/src/context.ts` — per-turn snapshot maintenance skipped while shaping stands down; trim and trigger evaluation unchanged.
 - `packages/opencode-v2/src/runtime.ts` — optional `isShapingActive` on `ContextManagementDeps`.
@@ -11,6 +12,7 @@ Stand-down narrowing (committed `55a5969`):
 - `.vcc-brain-shared/specs/opencode-v2/implementation.md` — "One Shaping Provider Per Session".
 
 Suite speedup (uncommitted, this batch):
+
 - `vitest.config.ts` — `recall-sqlite` project (6 fsync-heavy helper files, max 2 forks) + `unit` project (everything else, full parallelism).
 - `packages/helper/src/commands/recall-cross/store.ts` — index DB opens with `PRAGMA journal_mode=WAL` + `synchronous=NORMAL` (rebuildable cache: unreadable reads as cold and re-syncs); schema DDL in one transaction.
 - `packages/pi/test/search-sessions.test.ts` — missing-helper test uses a nonexistent bin path (instant ENOENT, hermetic, no real-index dependency).
