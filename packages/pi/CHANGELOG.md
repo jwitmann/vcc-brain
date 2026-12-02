@@ -5,6 +5,12 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.7.2] - 2026-12-02
+
+### Other
+
+- isolate fsync-heavy recall tests, WAL index, hermetic helper test ([`13afe98`](https://github.com/jwitmann/vcc-brain/commit/13afe984d8c4c26a1aeb56ad609c390480500014))
+
 ## [v1.7.1] - 2026-12-02
 
 ### Fixes

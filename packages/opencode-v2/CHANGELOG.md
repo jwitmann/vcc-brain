@@ -5,6 +5,16 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v2.10.2] - 2026-12-02
+
+### Fixes
+
+- stand down shaping and pressure only, keep trim and on-complete ([`55a5969`](https://github.com/jwitmann/vcc-brain/commit/55a5969fed1b4f84d53856a10500436469bf5d26))
+
+### Other
+
+- isolate fsync-heavy recall tests, WAL index, hermetic helper test ([`13afe98`](https://github.com/jwitmann/vcc-brain/commit/13afe984d8c4c26a1aeb56ad609c390480500014))
+
 ## [v2.10.1] - 2026-12-02
 
 ### Fixes
