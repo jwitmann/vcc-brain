@@ -134,7 +134,7 @@ const VccBrainPlugin = Plugin.define({
     const effectiveRefreshConfig = projectOverride.config.preambleRefresh;
     const effectiveBrainUpdatesConfig = projectOverride.config.brainUpdates;
     const effectiveContextManagement = projectOverride.config.contextManagement;
-    let contextManagementEnabled = parsed.ok && effectiveContextManagement.enabled;
+    const contextManagementEnabled = parsed.ok && effectiveContextManagement.enabled;
     // One shaping/recall provider per session: an already-loaded external
     // engine yields our checkpoint stack (no shaping, no snapshots, no
     // recall tools). Trim, compaction requests, preamble, refresh, and

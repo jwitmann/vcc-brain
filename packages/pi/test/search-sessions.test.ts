@@ -99,12 +99,22 @@ describe("vcc-brain-recall-session validation", () => {
   });
 
   test("runHelperBinary reports missing helper without throwing", async () => {
-    const result = await runHelperBinary(
-      ["recall-cross", "query", "zzz-no-match-implausible"],
-      null,
-    );
-    expect(typeof result.exitCode).toBe("number");
-    expect(typeof result.output).toBe("string");
+    // Deterministic missing-binary case: a nonexistent bin path fails fast
+    // with ENOENT instead of depending on whether (and how slowly) a real
+    // helper answers against the real recall index.
+    const previous = process.env.VCC_BRAIN_HELPER_BIN;
+    process.env.VCC_BRAIN_HELPER_BIN = join(tmpdir(), "vcc-brain-no-such-helper-bin", "missing");
+    try {
+      const result = await runHelperBinary(
+        ["recall-cross", "query", "zzz-no-match-implausible"],
+        null,
+      );
+      expect(typeof result.exitCode).toBe("number");
+      expect(typeof result.output).toBe("string");
+    } finally {
+      if (previous === undefined) delete process.env.VCC_BRAIN_HELPER_BIN;
+      else process.env.VCC_BRAIN_HELPER_BIN = previous;
+    }
   });
 });
 

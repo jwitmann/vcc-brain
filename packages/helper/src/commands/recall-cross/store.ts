@@ -41,7 +41,17 @@ export type SqliteDatabase = {
 
 export async function openDatabase(path: string): Promise<SqliteDatabase> {
   const sqlite = await import("node:sqlite");
-  return new sqlite.DatabaseSync(path) as unknown as SqliteDatabase;
+  const db = new sqlite.DatabaseSync(path) as unknown as SqliteDatabase;
+  // WAL: readers never block writers and commits append sequentially, so
+  // fsync latency stays flat under parallel load (rollback journal
+  // serializes whole-db fsyncs, which stalls the suite on rotating disks).
+  // `synchronous=NORMAL` with WAL fsyncs at checkpoints instead of every
+  // commit: an unclean shutdown may lose the last commits, but the index
+  // is a rebuildable cache (corrupt/unreadable still reads as cold and
+  // re-syncs), so durability beyond the checkpoint is not required.
+  db.exec("PRAGMA journal_mode=WAL");
+  db.exec("PRAGMA synchronous=NORMAL");
+  return db;
 }
 
 export const RECALL_INDEX_SCHEMA = `
@@ -71,7 +81,11 @@ export const ensureRecallIndexPaths = Effect.fn("ensureRecallIndexPaths")(functi
   if (fileKind === null) {
     const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
     try {
+      // One transaction: autocommit-per-statement fsyncs stall under
+      // suite load, and a crash mid-DDL must not leave partial tables.
+      db.exec("BEGIN");
       db.exec(RECALL_INDEX_SCHEMA);
+      db.exec("COMMIT");
     } finally {
       db.close();
     }
