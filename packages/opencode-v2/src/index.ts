@@ -37,7 +37,7 @@ import { refreshPreambleContent } from "./refresh.ts";
 import { DEFAULT_PREAMBLE_REFRESH_CONFIG, parsePreambleRefreshConfig } from "./refresh-config.ts";
 import { sharedContextRuntime } from "./runtime.ts";
 import {
-  CONTEXT_MANAGEMENT_TOOL_NAMES,
+  SHAPING_TOOL_NAMES,
   registerAnchorTool,
   registerPruneTool,
   registerReadOmittedTool,
@@ -135,31 +135,34 @@ const VccBrainPlugin = Plugin.define({
     const effectiveBrainUpdatesConfig = projectOverride.config.brainUpdates;
     const effectiveContextManagement = projectOverride.config.contextManagement;
     let contextManagementEnabled = parsed.ok && effectiveContextManagement.enabled;
-    // One compaction/recall provider per session: an already-loaded
-    // external engine turns our context management off at setup (preamble,
-    // refresh, and brain updates stay on). Engines that load after us are
-    // caught by the deferred re-check on first session activity below.
-    // Detection alone governs ownership: there is no mode key, and a
-    // stale `mode` key in a config is an unknown key and is ignored.
+    // One shaping/recall provider per session: an already-loaded external
+    // engine yields our checkpoint stack (no shaping, no snapshots, no
+    // recall tools). Trim, compaction requests, preamble, refresh, and
+    // brain updates stay on. Engines that load after us are caught by the
+    // deferred re-check on first session activity below. Detection alone
+    // governs ownership: there is no mode key, and a stale `mode` key in a
+    // config is an unknown key and is ignored.
+    // Deferred stand-down cell: flipped when a late-loading external
+    // engine is found on first session activity, or at setup when one is
+    // already listed. Enforcement hooks gate on isActive (generation
+    // staleness AND stand-down) only where shaping runs; trim, requests,
+    // and completion gate on generation-staleness only.
+    const standDown = { stoodDown: false };
+    const isActive = () => isCurrent() && !standDown.stoodDown;
+    const isShapingActive = () => !standDown.stoodDown;
     if (contextManagementEnabled) {
       const external = await findExternalCompactionProvider(context);
       if (external !== null) {
-        contextManagementEnabled = false;
+        standDown.stoodDown = true;
         await showToast({
           title: "VCC Brain",
           message:
-            `External compaction engine detected (${external.detail}); VCC Brain context management is off — `
-            + "one compaction/recall provider per session. Preamble, refresh, and brain updates stay on.",
+            `External compaction engine detected (${external.detail}); VCC Brain yields shaping to it — `
+            + "trim, compaction requests, preamble, refresh, and brain updates stay on.",
           variant: "warning",
         }).catch(() => undefined);
       }
     }
-    // Deferred stand-down cell: flipped when a late-loading external
-    // engine is found on first session activity. Enforcement hooks gate on
-    // isActive (generation-staleness AND stand-down); preamble, refresh,
-    // and brain updates keep gating on generation-staleness only.
-    const standDown = { stoodDown: false };
-    const isActive = () => isCurrent() && !standDown.stoodDown;
     let providerRecheckDone = false;
     const maybeStandDownForExternalProvider = async (): Promise<void> => {
       if (!contextManagementEnabled || providerRecheckDone || !isCurrent()) {
@@ -171,17 +174,17 @@ const VccBrainPlugin = Plugin.define({
       standDown.stoodDown = true;
       try {
         await context.tool.transform(editor => {
-          for (const name of CONTEXT_MANAGEMENT_TOOL_NAMES) editor.remove(name);
+          for (const name of SHAPING_TOOL_NAMES) editor.remove(name);
         });
       } catch {
-        // Best-effort: enforcement below already stopped; leftover tool
-        // registrations are a cosmetic remainder, never fatal.
+        // Best-effort: enforcement below already stopped shaping; leftover
+        // tool registrations are a cosmetic remainder, never fatal.
       }
       await showToast({
         title: "VCC Brain",
         message:
-          `External compaction engine detected (${hit.detail}); VCC Brain context management stood down — `
-          + "use the owning engine's recall/search tools.",
+          `External compaction engine detected (${hit.detail}); VCC Brain yields shaping to it — `
+          + "trim, compaction requests, preamble, refresh, and brain updates stay on.",
         variant: "warning",
       }).catch(() => undefined);
     };
@@ -304,10 +307,15 @@ const VccBrainPlugin = Plugin.define({
       const controller = new AbortController();
       if (contextManagementEnabled) {
         // No mode branch: foreign-engine detection alone governs seam
-        // ownership, so the full stack always registers here and detection
-        // stands it down instead.
+        // ownership. Stand-down yields shaping and pressure scheduling
+        // (compaction hook, snapshots, recall tools, ratio/hard-cap
+        // requests); trim and task-complete requests keep running so a
+        // present-but-idle engine never leaves the session unbounded.
         const requestCompaction = (sessionID: string, cause: TriggerKind) => {
-          if (!isActive()) {
+          if (!isCurrent()) {
+            return;
+          }
+          if (!forwardCompactionRequest(isShapingActive(), cause)) {
             return;
           }
           requestSessionCompaction(context, runtime, sessionID, cause);
@@ -318,7 +326,8 @@ const VccBrainPlugin = Plugin.define({
           requestCompaction,
           isBrainAvailable,
           reportReceiptFailure,
-          isCurrent: isActive,
+          isCurrent,
+          isShapingActive,
         };
         registerContextHook(context, deps, runtime);
         registerCompactionHook(
@@ -340,9 +349,11 @@ const VccBrainPlugin = Plugin.define({
         registerCompletionTrigger(context, deps, runtime, { signal: controller.signal });
         await registerReadOmittedTool(context, { stateDirectory });
         await registerPruneTool(context, { stateDirectory });
-        await registerRecallTool(context, { stateDirectory });
-        await registerSearchTool(context, { stateDirectory });
-        await registerAnchorTool(context, { stateDirectory, runtime });
+        if (isShapingActive()) {
+          await registerRecallTool(context, { stateDirectory });
+          await registerSearchTool(context, { stateDirectory });
+          await registerAnchorTool(context, { stateDirectory, runtime });
+        }
         await registerSearchSessionsTool(context, {
           projectDirectory: context.location.directory,
         });
@@ -372,6 +383,13 @@ const VccBrainPlugin = Plugin.define({
 });
 
 export default VccBrainPlugin;
+
+// Forwarding rule for compaction requests while an external engine owns
+// shaping: the owning engine schedules pressure compactions, so ours are
+// dropped; task-complete relief stays ours. Exported for tests.
+export function forwardCompactionRequest(shapingActive: boolean, cause: TriggerKind): boolean {
+  return shapingActive || cause === "task-complete";
+}
 
 async function loadStatus(projectDirectory: string): Promise<VccBrainStatus> {
   const snapshot = await loadMemorySnapshot(projectDirectory, homedir(), false);

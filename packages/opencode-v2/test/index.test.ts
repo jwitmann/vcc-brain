@@ -32,7 +32,7 @@ vi.mock("node:fs/promises", async () => {
   };
 });
 
-import VccBrainPlugin from "../src/index.ts";
+import VccBrainPlugin, { forwardCompactionRequest } from "../src/index.ts";
 
 beforeEach(() => {
   vol.reset();
@@ -403,9 +403,17 @@ function engineAwareContext(tools: readonly unknown[], plugins: readonly unknown
   async function* emptyStream(): AsyncGenerator<never> {
     // No events.
   }
+  const added: string[] = [];
   const sessionHook = vi.fn();
   const subscribe = vi.fn(() => emptyStream());
-  const toolTransform = vi.fn(async callback => callback({ namespace: vi.fn(), add: vi.fn() }));
+  const toolTransform = vi.fn(async callback =>
+    callback({
+      namespace: vi.fn(),
+      add: (tool: { name: string }) => {
+        added.push(tool.name);
+      },
+    }),
+  );
   const context = {
     location: { directory: "/project" },
     options: { "vcc-brain": { contextManagement: { enabled: true } } },
@@ -422,11 +430,11 @@ function engineAwareContext(tools: readonly unknown[], plugins: readonly unknown
       list: () => Promise.resolve({ location: { directory: "/project" }, data: [...plugins] }),
     },
   } as unknown as Context;
-  return { context, sessionHook, toolTransform };
+  return { context, sessionHook, toolTransform, subscribe, added };
 }
 
-test("stands down at setup when an external engine is already listed", async () => {
-  const { context, sessionHook, toolTransform } = engineAwareContext(
+test("stands down shaping at setup when an external engine is already listed", async () => {
+  const { context, sessionHook, subscribe, added } = engineAwareContext(
     [],
     [{ id: "opencode-vcc-port", source: { type: "local", path: "/x/opencode-vcc-port" } }],
   );
@@ -434,16 +442,30 @@ test("stands down at setup when an external engine is already listed", async () 
 
   await VccBrainPlugin.setup(context);
 
-  // Preamble hook only: no trim, compaction, completion, or tool wiring.
-  expect(sessionHook.mock.calls.map(([name]) => name)).toEqual(["context"]);
-  expect(toolTransform).not.toHaveBeenCalled();
+  // Enforcement stays registered: preamble + trim/request hooks and the
+  // (inert while stood down) compaction hook. Only shaping yields.
+  expect(sessionHook.mock.calls.map(([name]) => name)).toEqual([
+    "context",
+    "context",
+    "compaction",
+  ]);
+  // The completion trigger loop starts: task-complete compaction stays on.
+  expect(subscribe).toHaveBeenCalled();
+  // Trim support stays; our recall/search/anchor yield to the owning engine.
+  expect(added).toContain("vcc-brain-read_omitted");
+  expect(added).toContain("vcc-brain-prune");
+  expect(added).toContain("vcc-brain-search-sessions");
+  expect(added).toContain("vcc-brain-recall-session");
+  expect(added).not.toContain("vcc-brain-recall");
+  expect(added).not.toContain("vcc-brain-search");
+  expect(added).not.toContain("vcc-brain-anchor");
   expect(emitToast).toHaveBeenCalledWith(
     "toast",
     expect.objectContaining({ title: "VCC Brain", variant: "warning" }),
   );
 });
 
-test("stands down on first activity when the engine loads late", async () => {
+test("stands down shaping on first activity when the engine loads late", async () => {
   const tools: unknown[] = [];
   const { context, sessionHook, toolTransform } = engineAwareContext(tools, []);
   await VccBrainPlugin.setup(context);
@@ -466,13 +488,9 @@ test("stands down on first activity when the engine loads late", async () => {
   }) => Promise<void>;
   await preambleHook({ sessionID: "ses-late", system: [] });
 
-  expect(removed).toEqual([
-    "vcc-brain-read_omitted",
-    "vcc-brain-prune",
-    "vcc-brain-recall",
-    "vcc-brain-search",
-    "vcc-brain-anchor",
-  ]);
+  // Only the shaping/recall surface is removed: trim support stays, so
+  // trimming and compaction requests keep working with the engine present.
+  expect(removed).toEqual(["vcc-brain-recall", "vcc-brain-search", "vcc-brain-anchor"]);
   expect(emitToast).toHaveBeenCalledWith(
     "toast",
     expect.objectContaining({ title: "VCC Brain", variant: "warning" }),
@@ -486,10 +504,11 @@ test("stands down on first activity when the engine loads late", async () => {
   expect(emitToast).not.toHaveBeenCalled();
 });
 
-test("a stale mode key is ignored: a listed engine still stands down at setup", async () => {
+test("a stale mode key is ignored: a listed engine still stands down shaping at setup", async () => {
   // No mode key exists: detection alone governs ownership, so a listed
-  // engine stands the full stack down — a stale mode key changes nothing.
-  const { context, sessionHook, toolTransform } = engineAwareContext(
+  // engine stands shaping down — a stale mode key changes nothing. Trim and
+  // compaction requests stay registered either way.
+  const { context, sessionHook, subscribe, added } = engineAwareContext(
     [{ name: "vcc-recall", description: "external recall" }],
     [{ id: "opencode-vcc-port", source: { type: "local", path: "/x/opencode-vcc-port" } }],
   );
@@ -500,11 +519,31 @@ test("a stale mode key is ignored: a listed engine still stands down at setup", 
 
   await VccBrainPlugin.setup(context);
 
-  // Preamble hook only: no trim, compaction, completion, or tool wiring.
-  expect(sessionHook.mock.calls.map(([name]) => name)).toEqual(["context"]);
-  expect(toolTransform).not.toHaveBeenCalled();
+  expect(sessionHook.mock.calls.map(([name]) => name)).toEqual([
+    "context",
+    "context",
+    "compaction",
+  ]);
+  expect(subscribe).toHaveBeenCalled();
+  expect(added).toContain("vcc-brain-read_omitted");
+  expect(added).toContain("vcc-brain-prune");
+  expect(added).not.toContain("vcc-brain-recall");
+  expect(added).not.toContain("vcc-brain-search");
+  expect(added).not.toContain("vcc-brain-anchor");
   expect(emitToast).toHaveBeenCalledWith(
     "toast",
     expect.objectContaining({ title: "VCC Brain", variant: "warning" }),
   );
+});
+
+test("forwardCompactionRequest yields pressure scheduling but keeps task-complete relief", () => {
+  // Sole provider: everything forwards.
+  expect(forwardCompactionRequest(true, "ratio")).toBe(true);
+  expect(forwardCompactionRequest(true, "hard-cap")).toBe(true);
+  expect(forwardCompactionRequest(true, "task-complete")).toBe(true);
+  // Stood down: the owning engine schedules pressure; we still drive
+  // task-complete relief so an idle engine never leaves the session stuck.
+  expect(forwardCompactionRequest(false, "ratio")).toBe(false);
+  expect(forwardCompactionRequest(false, "hard-cap")).toBe(false);
+  expect(forwardCompactionRequest(false, "task-complete")).toBe(true);
 });

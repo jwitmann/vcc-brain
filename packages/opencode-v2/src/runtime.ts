@@ -131,6 +131,11 @@ export type ContextManagementDeps = {
   // setups (teardown/reload without disposal) no-op instead of enforcing
   // with empty dedup state and double-firing triggers.
   readonly isCurrent?: () => boolean;
+  // False while an external compaction engine owns shaping (stand-down):
+  // trim and compaction requests keep running, but our checkpoint stack
+  // (snapshots, shaping, recall tools) yields so only one engine shapes.
+  // Undefined means shaping is active (sole provider).
+  readonly isShapingActive?: () => boolean;
 };
 
 // How long a host-reported failed compaction suppresses new requests

@@ -53,31 +53,32 @@ export function registerContextHook(
     const session = sessionRuntime(runtime, sessionID);
 
     // Per-turn snapshot maintenance: the recall/search tools read the
-    // last-written snapshot, so every request refreshes it while the
-    // feature is active. Runs on the untrimmed messages (trim below
-    // replaces content with omission notices) and is growth-guarded, so
-    // idle turns cost no I/O. Best-effort: a failed write leaves the
-    // previous snapshot in place. A reload may have landed during
-    // hydration above: re-check before the disk write, and again before
-    // touching shared state, so a superseded generation neither
-    // regresses the file nor the guard. Snapshot maintenance has no mode
-    // branch: foreign-engine detection alone governs seam ownership, so the
-    // external engine's presence stands the whole feature down instead of
-    // skipping parts of it.
-    if (isContextStale(deps)) {
-      return;
+    // last-written snapshot, so every request refreshes it while shaping is
+    // active. Runs on the untrimmed messages (trim below replaces content
+    // with omission notices) and is growth-guarded, so idle turns cost no
+    // I/O. Best-effort: a failed write leaves the previous snapshot in
+    // place. Snapshot maintenance follows shaping ownership: an external
+    // engine's presence skips it (our recall tools yield, so nothing of
+    // ours reads it), while trim and compaction requests below keep
+    // running. A reload may have landed during hydration above: re-check
+    // before the disk write, and again before touching shared state, so a
+    // superseded generation neither regresses the file nor the guard.
+    if (isShapingActive(deps)) {
+      if (isContextStale(deps)) {
+        return;
+      }
+      const remembered = await rememberSnapshot(
+        join(deps.stateDirectory, "context-snapshot"),
+        sessionID,
+        event.messages as readonly unknown[],
+        new Date().toISOString(),
+        session.snapshotSeen,
+      );
+      if (isContextStale(deps)) {
+        return;
+      }
+      session.snapshotSeen = remembered.seen;
     }
-    const remembered = await rememberSnapshot(
-      join(deps.stateDirectory, "context-snapshot"),
-      sessionID,
-      event.messages as readonly unknown[],
-      new Date().toISOString(),
-      session.snapshotSeen,
-    );
-    if (isContextStale(deps)) {
-      return;
-    }
-    session.snapshotSeen = remembered.seen;
 
     const estimatedTokens = estimateContextTokens(session.estimator, event.messages);
     const windowTokens = await resolveWindowTokens(context, session, event.model);
@@ -141,10 +142,9 @@ export function registerContextHook(
     if (!exceedsThresholds(estimateAfterTrim, windowTokens ?? 0, config)) {
       return;
     }
-    // Threshold compaction requests run whenever the feature is active:
-    // detection-based stand-down handles the foreign-engine case, so no
-    // mode branch is needed here — the request itself is still ours, an
-    // external engine only shapes compactions the host runs.
+    // Threshold compaction requests flow to the setup-owned forwarder,
+    // which drops pressure causes while shaping stands down (the owning
+    // engine schedules those) and always forwards task-complete relief.
     if (shouldSuppressCompactionRequest(session, estimatedTokens, windowTokens ?? 0, Date.now())) {
       // The host already failed a compaction at this estimate: the trim
       // above still applies and stays receipted, but re-requesting would
@@ -205,4 +205,11 @@ async function trimRequest(
   }
 
   return { plan: batch.build(ids), removedTokens, omissionCount };
+}
+
+// Shaping ownership: an external compaction engine's presence yields our
+// checkpoint stack (snapshots, shaping, recall). Undefined means sole
+// provider, so shaping stays active for existing callers and tests.
+function isShapingActive(deps: Pick<ContextManagementDeps, "isShapingActive">): boolean {
+  return deps.isShapingActive === undefined || deps.isShapingActive();
 }

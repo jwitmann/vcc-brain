@@ -6,6 +6,8 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { writeCompactionSnapshot } from "../src/compaction-snapshot.ts";
 import {
   CONTEXT_MANAGEMENT_TOOL_NAMES,
+  SHAPING_TOOL_NAMES,
+  TRIM_TOOL_NAMES,
   registerAnchorTool,
   registerPruneTool,
   registerReadOmittedTool,
@@ -317,7 +319,7 @@ test("search registers under a flat hyphenated name", async () => {
   expect(tool.options).toEqual({ codemode: false });
 });
 
-test("session tool names match the stand-down removal list", async () => {
+test("session tool names split into trim support and shaping surface", async () => {
   const editor = { namespace: vi.fn(), add: vi.fn(), remove: vi.fn() };
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
@@ -329,6 +331,9 @@ test("session tool names match the stand-down removal list", async () => {
   await registerAnchorTool(context, { stateDirectory: STATE, runtime: createContextRuntime() });
 
   const names = editor.add.mock.calls.map(([tool]) => (tool as { name: string }).name);
+  // Registration order is trim support first, shaping/recall surface after:
+  // stand-down removes the tail, never the trim tools.
+  expect(names).toEqual([...TRIM_TOOL_NAMES, ...SHAPING_TOOL_NAMES]);
   expect(names).toEqual([...CONTEXT_MANAGEMENT_TOOL_NAMES]);
 });
 

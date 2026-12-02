@@ -264,6 +264,39 @@ test("re-trimming after a restart reuses the same omission ID", async () => {
   expect(requestCompaction).toHaveBeenCalledTimes(1);
 });
 
+test("trims and requests compaction while shaping stands down", async () => {
+  const { context, sessionHook } = contextHookFake(100000);
+  const requestCompaction = vi.fn();
+  registerContextHook(
+    context,
+    {
+      config: CONFIG,
+      stateDirectory: STATE,
+      isBrainAvailable: () => true,
+      reportReceiptFailure: () => undefined,
+      requestCompaction,
+      isCurrent: () => true,
+      isShapingActive: () => false,
+    },
+    createContextRuntime(),
+  );
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  // ~30k tokens of context; trimming removes almost nothing, so enforcement
+  // still requests a compaction even with an external shaping engine present.
+  await hook(fakeEvent([[{ type: "text", text: "word ".repeat(40000) }]], null));
+  expect(requestCompaction).toHaveBeenCalledTimes(1);
+
+  // The trim is receipted as usual...
+  const receipts = await readReceipts(`${STATE}/context-log`, SESSION);
+  expect(receipts.ok && receipts.value).toHaveLength(1);
+
+  // ...but no recall snapshot is maintained: nothing of ours reads it while
+  // the owning engine shapes compactions.
+  const snap = await readCompactionSnapshot(`${STATE}/context-snapshot`, SESSION);
+  expect(snap.ok && snap.value).toBeNull();
+});
+
 test("skips the compaction request after a failed compaction without growth", async () => {
   const { context, sessionHook } = contextHookFake(100000);
   const requestCompaction = vi.fn();

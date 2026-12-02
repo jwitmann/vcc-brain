@@ -29,17 +29,21 @@ export type ReadOmittedDeps = {
 
 const OMISSION_ID_PATTERN = /^omitted-\d+$/;
 
-// Session-scoped tools owned by context management. A deferred
-// stand-down (external compaction engine loaded after our setup) removes
-// these again so the agent sees exactly one recall/search surface. There
-// is no mode key, so this set is always the removal source of truth. Cross-session tools stay: they read host
+// Session-scoped tools owned by context management, split by stand-down
+// behavior. A deferred stand-down (external compaction engine loaded after
+// our setup) removes the shaping/recall surface again so the agent sees
+// exactly one recall/checkpoint stack; trim support stays because trimming
+// keeps running with the engine present. Cross-session tools stay: they read host
 // history through the helper, independent of engine.
-export const CONTEXT_MANAGEMENT_TOOL_NAMES: readonly string[] = [
-  "vcc-brain-read_omitted",
-  "vcc-brain-prune",
+export const TRIM_TOOL_NAMES: readonly string[] = ["vcc-brain-read_omitted", "vcc-brain-prune"];
+export const SHAPING_TOOL_NAMES: readonly string[] = [
   "vcc-brain-recall",
   "vcc-brain-search",
   "vcc-brain-anchor",
+];
+export const CONTEXT_MANAGEMENT_TOOL_NAMES: readonly string[] = [
+  ...TRIM_TOOL_NAMES,
+  ...SHAPING_TOOL_NAMES,
 ];
 
 function isOmissionID(contentID: string): boolean {
