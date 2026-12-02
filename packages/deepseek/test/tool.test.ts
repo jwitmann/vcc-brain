@@ -108,6 +108,7 @@ test("apply registers all four tools and disposes them", () => {
 test("recall restores a seq selection from the durable log", async () => {
   const tool = defineRecallTool();
   expect(tool.name).toBe("vcc-brain-recall");
+  expect(tool.description).toContain("vcc-brain-recall-session (not this tool)");
   const out = (await tool.execute({ type: "seq", id: "1" }, execWith(LOG))) as {
     text: string;
     recalled: number;

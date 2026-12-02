@@ -1,10 +1,6 @@
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import {
-  helperReply,
-  runHelperBinary,
-  type HelperRunResult,
-} from "@jwitmann/vcc-brain-core/helper-binary";
+import { helperReply, runHelperBinary } from "@jwitmann/vcc-brain-core/helper-binary";
 
 // Cross-session recall tools for the Pi adapter: thin helper-subprocess
 // bindings, mirroring packages/opencode-v2/src/tool.ts (and the DeepSeek

@@ -169,4 +169,13 @@ describe("compilePiCompaction", () => {
       compilePiCompaction(reasoningOnly, undefined, resolvePiCompilerConfig()),
     ).toBeUndefined();
   });
+
+  it("recall guide disambiguates current vs other sessions", () => {
+    const config = resolvePiCompilerConfig();
+    expect(config.framing.recallGuide).toContain("vcc-brain-recall");
+    expect(config.framing.recallGuide).toContain("vcc-brain-read_omitted");
+    expect(config.framing.recallGuide).toContain("vcc-brain-recall-session");
+    expect(config.framing.recallGuide).toContain("OTHER sessions only");
+    expect(config.framing.recallGuide).toContain("never invent an execute/search workaround");
+  });
 });

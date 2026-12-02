@@ -302,6 +302,13 @@ test("recall registers under a flat hyphenated name", async () => {
   expect(tool.options).toEqual({ codemode: false });
 });
 
+test("recall description routes other sessions to recall-session", async () => {
+  const { tool } = await addedRecallTool();
+
+  expect(tool.description).toContain("THIS session");
+  expect(tool.description).toContain("vcc-brain-recall-session (not this tool)");
+});
+
 test("search registers under a flat hyphenated name", async () => {
   const { editor, tool } = await addedSearchTool();
 

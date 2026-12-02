@@ -200,10 +200,11 @@ export async function registerRecallTool(context: Context, deps: ReadOmittedDeps
       // Directly callable (see above).
       options: { codemode: false },
       description:
-        "Restore exact original content compacted away by VCC Brain instant-compaction. "
+        "Restore exact original content compacted away by VCC Brain instant-compaction in THIS session. "
         + 'Takes a reference type and id: type "seq" with a seq selection like "3-7"; '
         + 'type "result" with a tool-result seq like "3"; type "checkpoint" with an '
-        + 'ordinal like "1" (1 = oldest). Only works after the first compaction in this session.',
+        + 'ordinal like "1" (1 = oldest). Only works after the first compaction in this session. '
+        + "Use vcc-brain-recall-session (not this tool) for other sessions.",
       input: {
         type: "object",
         properties: {

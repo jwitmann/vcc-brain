@@ -315,7 +315,8 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
       "Restore the exact original content of this session's history. "
       + 'Takes a reference type and id: type "seq" with a seq selection like "3-7"; '
       + 'type "result" with a tool-result seq like "3"; type "checkpoint" with an '
-      + 'ordinal like "1" (1 = oldest). Checkpoint `(seq N)` pointers stay stable across compactions.',
+      + 'ordinal like "1" (1 = oldest). Checkpoint `(seq N)` pointers stay stable across compactions. '
+      + "Use vcc-brain-recall-session (not this tool) for other sessions.",
     parameters: Type.Object({ type: Type.String(), id: Type.String() }),
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const input = params as { readonly type?: unknown; readonly id?: unknown };

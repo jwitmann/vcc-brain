@@ -80,7 +80,7 @@ export function resolveVccCompilerConfig(): CompilerConfig {
     framing: {
       ...DEFAULT_CHECKPOINT_FRAMING,
       recallGuide:
-        'RECALL: append-only log — nothing is lost. `vcc-brain-recall` restores original content: type "seq", id "3-7"; "result", id "3"; "checkpoint", id "1" (`[checkpoint N]` = dropped). `vcc-brain-search` finds by keyword.',
+        'RECALL: append-only log — nothing is lost. Current conversation only: `vcc-brain-recall` restores original content: type "seq", id "3-7"; "result", id "3"; "checkpoint", id "1" (`[checkpoint N]` = dropped). `vcc-brain-search` finds by keyword in this conversation. `vcc-brain-read_omitted` recovers trimmed tool output (`omitted-NNN`) only, never compaction. `vcc-brain-search-sessions` / `vcc-brain-recall-session` are OTHER sessions only — never this one. All five register together; if one seems missing re-list tools, never invent an execute/search workaround.',
     },
     checkpointOrdinals: null,
     debug: false,

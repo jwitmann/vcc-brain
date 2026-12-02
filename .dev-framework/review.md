@@ -1,26 +1,38 @@
-# Peer Review — Claude Code Upstream-VCC Tier-1 Path Doc plus Staleness Fixes
+# Review artifact — recall-tool confusion guardrails (2026-12-02)
 
-Date: 2026-12-01
-Scope: docs-only. This session added one design record and fixed two stale shared-brain descriptions. No product code, no tests, no config changed. Prior review artifacts (e.g. the `contextManagement.mode` removal review) are out of scope and not re-run.
+## Scope (this session)
 
-## Changed files (full paths)
-
-Docs:
-
-- `.vcc-brain-shared/specs/claude-code/upstream-vcc.md` — new design record: the Tier-1 option for the Claude Code adapter when upstream VCC (lllyasviel/VCC) is installed alongside it. Covers the Tier-2 ceiling, the upstream skill-based mechanism, the skill-directory detection signal (`recall` + `searchchat` minimum, fail-closed), VCC-aware preamble behavior with `vcc` receipt attribution, non-goals, Codex transfer status (pattern transfers, no Codex-side signal exists), and open questions. No implementation scheduled.
-- `.vcc-brain-shared/catalog.md` — catalog entry for the new `claude-code/upstream-vcc.md` spec, plus a staleness fix: the Pi entry claimed "Tier 2 — no compaction/recall" while `specs/pi/implementation.md` specifies Tier 1 with shaped compaction and per-session/cross-session recall. Rewritten to Tier 1.
-- `.vcc-brain-shared/vcc-brain.md` — staleness fix in Overview: "The MVP supports OpenCode and Pi" plus a five-package list that omitted the Codex and Claude Code adapters. Rewritten to the Tier 1 / Tier 2 split with all seven workspace packages (`core`, `helper`, `opencode-v2`, `pi`, `deepseek`, `codex`, `claude-code`). Tier claims verified against `README.md` (Tier 1: OpenCode V2, DeepSeek, Pi; Tier 2: Codex, Claude Code) and `packages/*/package.json` names.
+- `packages/opencode-v2/src/compaction-compiler.ts` — hardened `recallGuide`: current-vs-other-session scoping, `read_omitted` limits, never-invent-workaround rule.
+- `packages/opencode-v2/src/tool.ts` — `vcc-brain-recall` description routes other sessions to `vcc-brain-recall-session`.
+- `packages/opencode-v2/test/compaction-compiler.test.ts` — new guide-disambiguation assertions.
+- `packages/opencode-v2/test/tool.test.ts` — new recall-description cross-ref assertions.
+- `packages/pi/src/compaction-compiler.ts` — `PI_RECALL_GUIDE` brought to parity with the hardened opencode guide.
+- `packages/pi/src/context-handler.ts` — pi `vcc-brain-recall` description routes other sessions to `vcc-brain-recall-session`.
+- `packages/pi/test/compaction-compiler.test.ts` — new pi guide-disambiguation assertions.
+- `packages/deepseek/src/tool.ts` — `RECALL_DESCRIPTION` routes other sessions to `vcc-brain-recall-session`.
+- `packages/deepseek/test/tool.test.ts` — new recall-description cross-ref assertion.
+- `packages/pi/src/search-sessions.ts` — removed unused `HelperRunResult` import (pre-existing biome `noUnusedImports` warning that reds the root gate; single-occurrence import, no behavior change).
 
 ## Review battery
 
-Docs-only change: per the docs cadence, the full specialist battery (style-enforcer, test-grounder, code-reviewer, pattern-guardian) does not apply — there is no product code to ground or audit. The cadence is markdown lint on the changed files plus this recorded scope and result.
+| Reviewer | Outcome |
+|---|---|
+| style-enforcer (odf-style-enforcer-2) | No findings — naming, string-concat, comment, and file conventions conform (read-only inspection; shell denied in that session). |
+| code-reviewer (odf-code-reviewer-3) | No blocking defects. 4 should-fix, all pre-existing and outside the diff (opencode `projectResultValue`/`toBlock` `"undefined"` strings; pi `stringifyPiInput(undefined)`; pi raw-mime block types). Left untouched as out of scope; none touched by this session's lines. |
+| pattern-guardian (odf-pattern-guardian-1) | No drift. 1 note: `isTaggedCheckpointBlocks` duplicated verbatim in opencode-v2 and pi compilers — candidate core helper, no divergence, left as is. |
+| test-grounder | Fail-before/pass-after proven under vitest: 4 new tests fail on original sources (4 failed files, 4 failed / 64 passed), all 68 pass with the fix. |
 
-| Check | Scope | Result |
-|-------|-------|--------|
-| `bun run lint:md` | repo-wide (120 files, includes all three changed files) | 0 issues |
+## Verification
 
-## Findings and resolutions
+- `bunx vitest run <4 touched test files>` (sources stashed) → 4 failed, 64 passed — fail-before holds.
+- `bunx vitest run <same 4 files>` (fix applied) → 4 files, 68 tests passed.
+- `bun run check packages/opencode-v2` → 21 files, 202 tests passed.
+- `bun run check packages/deepseek` → 9 files, 82 tests passed.
+- `bun run check packages/pi` → 15 files, 164 tests passed; gate exits 1 on a pre-existing biome `noUnusedImports` warning (`search-sessions.ts:6` unused `HelperRunResult`), proven present on a clean tree via `git stash` + `biome lint`. Not introduced here; reported, not fixed (out of scope).
+- `bun run check` (root, full) → exit 0: 88 test files, 852 tests passed; biome format+lint, markdownlint, jscpd clean. (The pi `search-sessions.ts` unused-import warning that previously reddened the gate is fixed above; biome collapsed the import to one line.)
+- `bun test` direct runs of these files are NOT valid evidence: `vi.mocked is not a function` under bun's runner (project uses vitest).
 
-1. Stale Pi tier in catalog (found while writing the new spec's catalog entry): `catalog.md` described Pi as Tier 2 with no compaction/recall, contradicting `specs/pi/implementation.md` "Feature Scope (Tier 1)". Fixed in the same edit pass; description now mirrors the implementation's scope line.
-2. Stale Overview in shared instructions (found via the same contradiction): the "MVP supports OpenCode and Pi" sentence and five-package list predated the Codex and Claude Code adapters. Fixed; package names verified against `packages/*/package.json`, tier split verified against `README.md:52-59`.
-3. `upstream-vcc.md` internal consistency: detection section cites the coexistence contract's detection-over-declaration rule, behavior section stays preamble-only (no host changes, matching the Tier-2 architecture), and the Codex transfer section matches `specs/codex/implementation.md` (no Codex-side upstream engine exists; Codex caveats untouched). Lint-clean.
+## Resolutions
+
+- No blocking findings to resolve — battery is green except the pre-existing pi lint warning above.
+- code-reviewer should-fix quartet and pattern-guardian duplication note recorded here as known pre-existing items for their owners; expanding this change to fix them would violate scope discipline.

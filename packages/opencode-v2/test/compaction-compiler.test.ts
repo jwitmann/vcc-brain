@@ -143,6 +143,16 @@ test("resolves engine defaults with elision off", () => {
   expect(config.framing.recallGuide).toContain("RECALL");
 });
 
+test("recall guide disambiguates current vs other sessions", () => {
+  const config = resolveVccCompilerConfig();
+  expect(config.framing.recallGuide).toContain("vcc-brain-recall");
+  expect(config.framing.recallGuide).toContain("vcc-brain-search");
+  expect(config.framing.recallGuide).toContain("vcc-brain-read_omitted");
+  expect(config.framing.recallGuide).toContain("vcc-brain-recall-session");
+  expect(config.framing.recallGuide).toContain("OTHER sessions only");
+  expect(config.framing.recallGuide).toContain("never invent an execute/search workaround");
+});
+
 test("re-enters a tagged user-text checkpoint as a checkpoint user message", () => {
   const node = toCompilerNode(
     textMessage(

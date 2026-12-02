@@ -85,7 +85,8 @@ const RECALL_DESCRIPTION =
   + 'pointer from a tool-call one-liner restores that tool result; type "checkpoint" with an ordinal like "1" '
   + '(1 = oldest, as in a "[checkpoint N]" elision line) restores that whole checkpoint. '
   + "The durable log is append-only, so recalled content is always the original tokens, including content "
-  + "elided by compaction checkpoints. To find events by keyword or regex instead, use vcc-brain-search.";
+  + "elided by compaction checkpoints. To find events by keyword or regex instead, use vcc-brain-search. "
+  + "Use vcc-brain-recall-session (not this tool) for other sessions.";
 
 const SEARCH_DESCRIPTION =
   "Search THIS conversation's durable event log by keyword or regular expression (case-insensitive). "
