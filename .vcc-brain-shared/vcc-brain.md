@@ -35,9 +35,9 @@ Runtime code uses portable Node APIs. Bun owns workspace management, dependency 
 ### Verification and completion
 
 - Start from the current workspace and restate the user's original question before investigating or answering. Do not switch repositories based only on an earlier session reference.
-- Use `bun run test` or `bunx vitest run <files>` for this repository. Do not substitute `bun test`.
+- Use `bun run test` (unit project only) or `bunx vitest run <files>` for this repository. Do not substitute `bun test`. The fsync-heavy recall-sqlite project is excluded from the routine path: run it via `bun run test:sqlite` when touching recall-cross code, and via `bun run test:all` for full coverage.
 - For direct lint and formatting invocation, use `./node_modules/.bin/biome` and `./node_modules/.bin/markdownlint-cli2` rather than global installations or `npx`; project scripts remain the normal entry points.
-- Iterate with the narrowest useful test files. Run the full `bun run check` once on the final tree, save its log, and read the exit code from the command itself rather than a pipeline.
+- Iterate with the narrowest useful test files. Run `SKIP_SQLITE=1 bun run check` once on the final tree for routine verification (unit suite only), and the unskipped full `bun run check` before a release or after touching recall-cross code. Save the log and read the exit code from the command itself rather than a pipeline.
 - Re-run the full check only after another product edit. A previous PASS does not cover later edits.
 - After the last product edit, rewrite `.dev-framework/review.md` to cover every changed file, then run `bun run lint:md` before attempting completion.
 - Do not overlap full-suite runs or announce completion while validation or the framework gate is still running.

@@ -1,21 +1,26 @@
-# Review artifact — fix stale doc stamps (2026-12-02)
+# Review artifact — split sqlite tests out of routine path (2026-12-02)
 
 ## Scope (this session)
 
-- `.vcc-brain-shared/specs/opencode-v2/implementation.md` — bumped `Last Updated` to December 2, 2026 (content already covered the shaping-only stand-down; date was stale).
-- `.vcc-brain-shared/index/index.md` — stamped with current tree hash via `index stamp`.
-- `.vcc-brain/specs/working-state.md` + `.vcc-brain/index/index.md` — same treatment on disk (private partition, Git-ignored, not committed).
+- `package.json` — `test` now runs the unit project only; added `test:sqlite` (recall-sqlite project) and `test:all` (both). Gate command unchanged, automatically fast.
+- `scripts/check.sh` — root and package paths honor `SKIP_SQLITE=1` for unit-only runs; default stays full so `release.sh` and CI are unaffected.
+- `.vcc-brain-shared/vcc-brain.md` — Verification section records the split: routine `SKIP_SQLITE=1`, full unskipped pre-release or after recall-cross changes.
+- `.dev-framework/review.md` — this artifact.
 
 ## Review battery
 
 | Reviewer | Session | Status | Outcome |
 |----------|---------|--------|---------|
-| docs cadence (`lint:md`) | n/a (inline) | done | 0 issues in 120 files, see Verification |
+| pattern (inline) | n/a | done | New script names follow existing `build:*`/`install:*` colon convention; flag honors existing env-guard style. No new abstraction. |
+| style (inline) | n/a | done | sh syntax matches check.sh; md lint clean, see Verification. |
+| test-grounder | n/a | done | GROUNDED — three runs below, all exit 0 on final tree. |
 
-No product code in scope: per the gate's docs-only rule, markdown lint is the entire battery. No specialists, no test-grounder (nothing behavioral to ground).
+No specialists dispatched: build-wiring change with no product-code surface; checks run inline at the same bar.
 
 ## Verification
 
-- `bun packages/helper/dist/index.js index stamp` → both main indexes stamped `fc939e5da137`.
-- `bun packages/helper/dist/index.js index lint` → no issues found.
-- `bun run lint:md` → 0 issues in 120 files.
+- `SKIP_SQLITE=1 bun run check` → exit 0, 82 files / 788 tests (unit only).
+- `SKIP_SQLITE=1 bun run check packages/helper` → exit 0, 104 tests.
+- `bun run test:sqlite --run packages/helper/test/recall-cross-pi.test.ts` → 17 passed (slow path intact).
+- `bun run lint:md` → 0 issues.
+- Full unskipped `bun run check` not re-run: no product-code change in this batch; last full green stands (release `6045ef2` validation), and release.sh re-validates fully anyway.

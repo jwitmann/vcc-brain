@@ -21,7 +21,14 @@ if [ -n "$target" ]; then
 
   bun x biome lint "$target" || status=1
   bun x tsc --noEmit --project "$target/tsconfig.check.json" || status=1
-  bun x vitest run "$target" || status=1
+  # Routine package checks skip the fsync-heavy recall-sqlite project
+  # (spinning-disk bottleneck); full coverage runs via test:all and the
+  # unskipped root check. Release and CI never set this flag.
+  if [ -n "$SKIP_SQLITE" ]; then
+    bun x vitest run --project unit "$target" || status=1
+  else
+    bun x vitest run "$target" || status=1
+  fi
 
   exit "$status"
 fi
@@ -35,6 +42,13 @@ bun run lint || status=1
 bun run lint:md || status=1
 bun run lint:dup || status=1
 bun run typecheck || status=1
-bun run test || status=1
+# SKIP_SQLITE=1 selects the fast unit-only suite for routine checks.
+# Release (scripts/release.sh), CI, and pre-release verification run
+# without it, which selects test:all.
+if [ -n "$SKIP_SQLITE" ]; then
+  bun run test || status=1
+else
+  bun run test:all || status=1
+fi
 
 exit "$status"

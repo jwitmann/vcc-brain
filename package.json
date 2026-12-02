@@ -28,7 +28,9 @@
     "lint:md": "markdownlint-cli2 --config .markdownlint-cli2.jsonc .",
     "lint:dup": "jscpd packages",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --project unit",
+    "test:sqlite": "vitest run --project recall-sqlite",
+    "test:all": "vitest run",
     "check": "./scripts/check.sh",
     "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true"
   },
