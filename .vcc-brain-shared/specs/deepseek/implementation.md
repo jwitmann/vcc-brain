@@ -1,6 +1,6 @@
 # DeepSeek Harness Adapter Implementation
 
-Last Updated: November 29, 2026
+Last Updated: December 5, 2026
 
 How `@jwitmann/vcc-brain-deepseek` binds the general adapter contract to DeepSeek Harness. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md).
 
@@ -68,7 +68,7 @@ Web and Desktop show `VCC Brain Ready (vX.Y.Z)` as the first pill in the compose
 
 ## Installation And Updates
 
-`vcc-brain-helper install deepseek` invokes DeepSeek's native package command independently for `web` and `desktop`. A successful profile remains installed if the other fails, and Helper reports both results plus the manual named-profile command.
+`vcc-brain-helper install deepseek` invokes DeepSeek's native package command independently for `web` and `desktop`. A successful profile remains installed if the other fails, and Helper reports both results plus the manual named-profile command. `install deepseek --with-vcc` additionally installs `dsh-compaction-vcc` into both profiles and reports all four results plus both manual commands; `--without-vcc` installs the brain plugin with no engine reminder.
 
 Desktop exclusively owns its profile and package state. Its installation requires Desktop's own installed `dsh` runtime after the application has initialized the profile and fully quit; the independent npm CLI cannot manage it. Desktop's Plugins page is an equivalent installation surface.
 

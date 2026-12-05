@@ -10,6 +10,8 @@ Requires Node.js 22.19 or newer, DeepSeek Harness, and the [Helper](https://gith
 vcc-brain-helper install deepseek
 ```
 
+Add `--with-vcc` to also install the deterministic compaction engine (`dsh-compaction-vcc`, maintained outside this project) into the same profiles.
+
 Helper attempts the default Web and Desktop profiles independently. Restart Web after installation. Desktop uses its own bundled runtime: launch Desktop once to initialize its profile, fully quit the application, then rerun the install command using Desktop's installed `dsh` command.
 
 Install into another profile with DeepSeek's native command:

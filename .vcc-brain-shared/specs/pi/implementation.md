@@ -1,6 +1,6 @@
 # Pi Adapter Implementation
 
-Last Updated: December 1, 2026
+Last Updated: December 5, 2026
 
 How `@jwitmann/vcc-brain-pi` binds the general adapter contract with first-class Pi support. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md). Behavioral deviations are recorded against the reference implementation, not other bindings.
 
@@ -14,7 +14,7 @@ Install and repair with:
 vcc-brain-helper install pi
 ```
 
-Helper invokes `pi install npm:@jwitmann/vcc-brain-pi`. The unversioned source participates in Pi's native package update flow. Local development registers the package root, either persistently as a local package source or per run with `-e packages/pi`; never register the npm package and local path together.
+Helper invokes `pi install npm:@jwitmann/vcc-brain-pi`. The unversioned source participates in Pi's native package update flow. `install pi --with-vcc` additionally installs `npm:pi-tuck`; `--without-vcc` installs the brain package with no engine reminder. Local development registers the package root, either persistently as a local package source or per run with `-e packages/pi`; never register the npm package and local path together.
 
 ## Feature Scope (Tier 1)
 

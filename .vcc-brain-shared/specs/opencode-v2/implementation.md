@@ -1,6 +1,6 @@
 # OpenCode V2 Adapter Implementation
 
-Last Updated: December 2, 2026
+Last Updated: December 5, 2026
 
 How `@jwitmann/vcc-brain-opencode-v2` binds the general adapter contract as the default OpenCode integration. V2 is an incompatible plugin platform and therefore remains a separate package; the unversioned npm package and source directory still belong to legacy V1. Behavioral deviations are recorded against [`../reference/implementation.md`](../reference/implementation.md), not other bindings.
 
@@ -11,6 +11,8 @@ Install with:
 ```text
 vcc-brain-helper install opencode
 ```
+
+`install opencode --with-vcc` additionally installs the `opencode-vcc-compaction` engine through OpenCode's own plugin command and reports both results; `--without-vcc` installs the brain plugin with no engine reminder.
 
 The package exports server, RPC contract, and TUI entrypoints.
 

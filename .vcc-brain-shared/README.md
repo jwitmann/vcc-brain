@@ -32,3 +32,5 @@ vcc-brain-helper install pi
 # Install DeepSeek Harness plugin
 vcc-brain-helper install deepseek
 ```
+
+Add `--with-vcc` to the opencode, pi, or deepseek install to also install the deterministic VCC compaction engine (confirm with the user first: the DeepSeek and Pi engines are maintained outside this project).

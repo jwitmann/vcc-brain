@@ -39,6 +39,8 @@ vcc-brain-helper install codex
 vcc-brain-helper install claude-code
 ```
 
+Add `--with-vcc` to the opencode, pi, or deepseek install to also install the deterministic VCC compaction engine (confirm with the user first: the DeepSeek and Pi engines are maintained outside this project).
+
 OpenCode V1 is not supported and its package was never published, so there is no working V1 install route. Existing plugin registrations are not migrated automatically.
 
 The OpenCode install registers the native plugin package through OpenCode's own plugin command — the equivalent of running it yourself:
