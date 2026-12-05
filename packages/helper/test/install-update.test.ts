@@ -434,7 +434,12 @@ test.runIf(process.platform !== "win32")(
     for (const harness of ["opencode", "opencode-v2"]) {
       const result = await execute(["install", harness], "4.5.6");
 
-      expect(result).toEqual({ exitCode: 0, output: "installed" });
+      expect(result).toEqual({
+        exitCode: 0,
+        output:
+          "installed\n"
+          + "Deterministic compaction engine not installed. Rerun `install opencode --with-vcc` to install opencode-vcc-compaction alongside VCC Brain.",
+      });
       expect(fs.readFileSync(record, "utf8")).toBe(
         "plugin add @jwitmann/vcc-brain-opencode-v2@latest\n0",
       );
@@ -442,14 +447,137 @@ test.runIf(process.platform !== "win32")(
   },
 );
 
+test.runIf(process.platform !== "win32")(
+  "installs the OpenCode VCC engine alongside the brain plugin with --with-vcc",
+  async () => {
+    executable("opencode", 'printf "%s\n" "$*" >> "$VCC_BRAIN_TEST_RECORD"\nprintf "installed"');
+
+    const result = await execute(["install", "opencode", "--with-vcc"], "4.5.6");
+
+    expect(result).toEqual({
+      exitCode: 0,
+      output: "installed\n✓ VCC engine: installed",
+    });
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "plugin add @jwitmann/vcc-brain-opencode-v2@latest\n"
+        + "plugin add opencode-vcc-compaction\n",
+    );
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "reports a failed OpenCode VCC engine install without hiding the brain result",
+  async () => {
+    executable(
+      "opencode",
+      `printf '%s\n' "$*" >> "$VCC_BRAIN_TEST_RECORD"
+if [ "$3" = "opencode-vcc-compaction" ]; then printf 'engine denied' >&2; exit 3; fi
+printf 'installed'`,
+    );
+
+    const result = await execute(["install", "opencode", "--with-vcc"], "4.5.6");
+
+    expect(result).toEqual({
+      exitCode: 3,
+      output: "installed\n✗ VCC engine: engine denied",
+    });
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "installs OpenCode brain-only with --without-vcc and no reminder",
+  async () => {
+    executable(
+      "opencode",
+      'printf "%s\n%s" "$*" "$NPM_CONFIG_MIN_RELEASE_AGE" > "$VCC_BRAIN_TEST_RECORD"\nprintf "installed"',
+    );
+
+    const result = await execute(["install", "opencode", "--without-vcc"], "4.5.6");
+
+    expect(result).toEqual({ exitCode: 0, output: "installed" });
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "plugin add @jwitmann/vcc-brain-opencode-v2@latest\n0",
+    );
+  },
+);
+
+test.runIf(process.platform !== "win32")("rejects an unknown OpenCode install flag", async () => {
+  executable("opencode", 'printf "unexpected call" > "$VCC_BRAIN_TEST_RECORD"');
+
+  const result = await execute(["install", "opencode", "--with-engine"], "4.5.6");
+
+  expect(result).toEqual({
+    exitCode: 2,
+    output:
+      "Unknown option: --with-engine\n\nUsage: vcc-brain-helper install opencode [--with-vcc|--without-vcc]",
+  });
+  expect(fs.existsSync(record)).toBe(false);
+});
+
 test.runIf(process.platform !== "win32")("installs the Pi plugin globally", async () => {
   executable("pi", 'printf "%s" "$*" > "$VCC_BRAIN_TEST_RECORD"\nprintf "installed"');
 
   const result = await execute(["install", "pi"], "4.5.6");
 
-  expect(result).toEqual({ exitCode: 0, output: "installed" });
+  expect(result).toEqual({
+    exitCode: 0,
+    output:
+      "installed\n"
+      + "Deterministic compaction engine not installed. Rerun `install pi --with-vcc` to install npm:pi-tuck alongside VCC Brain.",
+  });
   expect(fs.readFileSync(record, "utf8")).toBe("install npm:@jwitmann/vcc-brain-pi");
 });
+
+test.runIf(process.platform !== "win32")(
+  "installs the Pi VCC engine alongside the brain plugin with --with-vcc",
+  async () => {
+    executable("pi", 'printf "%s\n" "$*" >> "$VCC_BRAIN_TEST_RECORD"\nprintf "installed"');
+
+    const result = await execute(["install", "pi", "--with-vcc"], "4.5.6");
+
+    expect(result).toEqual({
+      exitCode: 0,
+      output: "installed\n✓ VCC engine: installed",
+    });
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "install npm:@jwitmann/vcc-brain-pi\ninstall npm:pi-tuck\n",
+    );
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "installs the Pi brain-only with --without-vcc and no reminder",
+  async () => {
+    executable("pi", 'printf "%s" "$*" > "$VCC_BRAIN_TEST_RECORD"\nprintf "installed"');
+
+    const result = await execute(["install", "pi", "--without-vcc"], "4.5.6");
+
+    expect(result).toEqual({ exitCode: 0, output: "installed" });
+    expect(fs.readFileSync(record, "utf8")).toBe("install npm:@jwitmann/vcc-brain-pi");
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "reports a failed Pi VCC engine install without hiding the brain result",
+  async () => {
+    executable(
+      "pi",
+      `printf '%s\n' "$*" >> "$VCC_BRAIN_TEST_RECORD"
+if [ "$2" = "npm:pi-tuck" ]; then printf 'engine denied' >&2; exit 3; fi
+printf 'installed'`,
+    );
+
+    const result = await execute(["install", "pi", "--with-vcc"], "4.5.6");
+
+    expect(result).toEqual({
+      exitCode: 3,
+      output: "installed\n✗ VCC engine: engine denied",
+    });
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "install npm:@jwitmann/vcc-brain-pi\ninstall npm:pi-tuck\n",
+    );
+  },
+);
 
 test.runIf(process.platform !== "win32")(
   "installs the DeepSeek plugin into Web and Desktop independently",
@@ -468,7 +596,8 @@ printf '%s installed' "$3"`,
         "✓ Web: web installed\n✓ Desktop: desktop installed\n\n"
         + "To install a profile manually, run:\n\n"
         + "  dsh plugin --profile <profile-name> add @jwitmann/vcc-brain-deepseek\n\n"
-        + "If the desktop profile was not installed, quit the desktop application and install manually.",
+        + "If the desktop profile was not installed, quit the desktop application and install manually.\n\n"
+        + "Deterministic compaction engine not installed. Rerun `install deepseek --with-vcc` to install dsh-compaction-vcc alongside VCC Brain.",
     });
     expect(fs.readFileSync(record, "utf8")).toBe(
       "plugin --profile web add @jwitmann/vcc-brain-deepseek\n"
@@ -495,7 +624,8 @@ printf 'web installed'`,
         "✓ Web: web installed\n✗ Desktop: Desktop runtime required\n\n"
         + "To install a profile manually, run:\n\n"
         + "  dsh plugin --profile <profile-name> add @jwitmann/vcc-brain-deepseek\n\n"
-        + "If the desktop profile was not installed, quit the desktop application and install manually.",
+        + "If the desktop profile was not installed, quit the desktop application and install manually.\n\n"
+        + "Deterministic compaction engine not installed. Rerun `install deepseek --with-vcc` to install dsh-compaction-vcc alongside VCC Brain.",
     });
     expect(fs.readFileSync(record, "utf8")).toContain("--profile desktop");
   },
@@ -516,8 +646,82 @@ printf 'desktop installed'`,
         "✗ Web: web failed\n✓ Desktop: desktop installed\n\n"
         + "To install a profile manually, run:\n\n"
         + "  dsh plugin --profile <profile-name> add @jwitmann/vcc-brain-deepseek\n\n"
+        + "If the desktop profile was not installed, quit the desktop application and install manually.\n\n"
+        + "Deterministic compaction engine not installed. Rerun `install deepseek --with-vcc` to install dsh-compaction-vcc alongside VCC Brain.",
+    });
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "installs the DeepSeek VCC engine into Web and Desktop with --with-vcc",
+  async () => {
+    executable(
+      "dsh",
+      `printf '%s\n' "$*" >> "$VCC_BRAIN_TEST_RECORD"
+printf '%s installed' "$3"`,
+    );
+
+    const result = await execute(["install", "deepseek", "--with-vcc"], "4.5.6");
+
+    expect(result).toEqual({
+      exitCode: 0,
+      output:
+        "✓ Web: web installed\n✓ Desktop: desktop installed\n"
+        + "✓ VCC engine Web: web installed\n✓ VCC engine Desktop: desktop installed\n\n"
+        + "To install a profile manually, run:\n\n"
+        + "  dsh plugin --profile <profile-name> add @jwitmann/vcc-brain-deepseek\n\n"
+        + "If the desktop profile was not installed, quit the desktop application and install manually.\n\n"
+        + "To install the VCC engine manually, run:\n\n"
+        + "  dsh plugin --profile <profile-name> add dsh-compaction-vcc",
+    });
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "plugin --profile web add @jwitmann/vcc-brain-deepseek\n"
+        + "plugin --profile desktop add @jwitmann/vcc-brain-deepseek\n"
+        + "plugin --profile web add dsh-compaction-vcc\n"
+        + "plugin --profile desktop add dsh-compaction-vcc\n",
+    );
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "reports a failed DeepSeek VCC engine profile without hiding the brain result",
+  async () => {
+    executable(
+      "dsh",
+      `printf '%s\n' "$*" >> "$VCC_BRAIN_TEST_RECORD"
+if [ "$5" = "dsh-compaction-vcc" ] && [ "$3" = "desktop" ]; then printf 'engine denied' >&2; exit 9; fi
+printf '%s installed' "$3"`,
+    );
+
+    const result = await execute(["install", "deepseek", "--with-vcc"], "4.5.6");
+
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain("✓ Web: web installed\n✓ Desktop: desktop installed");
+    expect(result.output).toContain("✓ VCC engine Web: web installed");
+    expect(result.output).toContain("✗ VCC engine Desktop: engine denied");
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "installs DeepSeek brain-only with --without-vcc and no reminder",
+  async () => {
+    executable(
+      "dsh",
+      `printf '%s\n' "$*" >> "$VCC_BRAIN_TEST_RECORD"
+printf '%s installed' "$3"`,
+    );
+
+    const result = await execute(["install", "deepseek", "--without-vcc"], "4.5.6");
+
+    expect(result).toEqual({
+      exitCode: 0,
+      output:
+        "✓ Web: web installed\n✓ Desktop: desktop installed\n\n"
+        + "To install a profile manually, run:\n\n"
+        + "  dsh plugin --profile <profile-name> add @jwitmann/vcc-brain-deepseek\n\n"
         + "If the desktop profile was not installed, quit the desktop application and install manually.",
     });
+    expect(fs.readFileSync(record, "utf8")).not.toContain("dsh-compaction-vcc");
   },
 );
 

@@ -8,6 +8,8 @@ Requires Node.js 20 or newer (for VCC Brain Helper) and the [Helper](../../READM
 vcc-brain-helper install pi
 ```
 
+Add `--with-vcc` to also install the deterministic compaction engine (`pi-tuck`).
+
 Start a new Pi session after installation.
 
 ### Verify

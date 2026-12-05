@@ -10,6 +10,8 @@ Requires Node.js 20 or newer (for VCC Brain Helper) and the [Helper](../../READM
 vcc-brain-helper install opencode
 ```
 
+Add `--with-vcc` to also install the deterministic compaction engine (`opencode-vcc-compaction`).
+
 Restart OpenCode after installation. Until OpenCode reloads the plugin, commands and preamble injection will not work.
 
 OpenCode V1 is not supported and its package was never published, so there is no working V1 install route. Installing V2 does not remove or migrate existing plugin registrations.

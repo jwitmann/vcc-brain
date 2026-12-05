@@ -127,7 +127,15 @@ When starting cold on an existing project, expect a sparse brain at first; ask t
 
 ### Pair VCC Brain with deterministic compaction (Recommended)
 
-Long sessions must compact, and a plain summarizer rewrites your rules in the process. VCC Brain relies on deterministic compaction for its best long-session results — install the engine for your harness alongside the Brain plugin:
+Long sessions must compact, and a plain summarizer rewrites your rules in the process. VCC Brain relies on deterministic compaction for its best long-session results — install the engine for your harness alongside the Brain plugin. Confirm with the user first: the DeepSeek and Pi engines are maintained outside this project.
+
+```sh
+vcc-brain-helper install opencode --with-vcc
+vcc-brain-helper install deepseek --with-vcc
+vcc-brain-helper install pi --with-vcc
+```
+
+Without the flag, Helper installs the brain plugin only and reminds you the engine is missing; `--without-vcc` installs the brain plugin with no reminder. Or install the engine manually:
 
 - On DeepSeek Harness, install the VCC engine alongside the VCC Brain plugin — without it, compaction falls back to the host's LLM summarizer:
 

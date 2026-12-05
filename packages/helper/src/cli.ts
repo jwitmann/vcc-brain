@@ -10,6 +10,7 @@ import { installCodex } from "./commands/install/codex.ts";
 import { installDeepSeek } from "./commands/install/deepseek.ts";
 import { installOpenCodeV2 } from "./commands/install/opencode-v2.ts";
 import { installPi } from "./commands/install/pi.ts";
+import { WITHOUT_VCC, WITH_VCC } from "./commands/install/vcc-engine.ts";
 import { memoryCheck } from "./commands/memory/check.ts";
 import { preamble } from "./commands/preamble.ts";
 import { projectInit } from "./commands/project/init.ts";
@@ -38,11 +39,23 @@ ${renderTable([
   ["version", "Show the installed version and check for updates"],
   ["upgrade", "Update VCC Brain Helper to the latest release"],
   ["install codex", "Install or update the Codex plugin"],
-  ["install opencode", "Install or update the OpenCode plugin"],
-  ["install deepseek", "Install or update the DeepSeek Harness plugin"],
-  ["install pi", "Install or update the Pi plugin"],
+  [
+    "install opencode",
+    "Install or update the OpenCode plugin; --with-vcc also installs the VCC engine",
+  ],
+  [
+    "install deepseek",
+    "Install or update the DeepSeek plugin; --with-vcc also installs the VCC engine",
+  ],
+  ["install pi", "Install or update the Pi plugin; --with-vcc also installs the VCC engine"],
   ["install claude-code", "Install or update the Claude Code plugin"],
 ])}
+
+Add --with-vcc to install opencode, install deepseek, or install pi to also install
+the deterministic VCC compaction engine. Add --without-vcc for the brain plugin
+only with no reminder. Passing the flag is the confirmation: ask the user
+which they want before running with --with-vcc, since two of the three engines
+are maintained outside this project.
 
 AGENT COMMANDS
 
@@ -343,6 +356,30 @@ export function runCli(
           "Usage: recall-cross index [--root <path>] | recall-cross forget [--harness dsh|opencode|pi] <session-id> | recall-cross query [--harness dsh|opencode|pi|all] <keywords> | recall-cross recall <session-id> [--seq N | --from-seq N [--to-seq M]]",
       };
     }
+    if (
+      arguments_.length === 3
+      && arguments_[0] === "install"
+      && (arguments_[1] === "opencode"
+        || arguments_[1] === "opencode-v2"
+        || arguments_[1] === "deepseek"
+        || arguments_[1] === "pi")
+    ) {
+      const flag = arguments_[2];
+      if (flag !== WITH_VCC && flag !== WITHOUT_VCC) {
+        return {
+          exitCode: 2,
+          output: `Unknown option: ${flag}\n\nUsage: vcc-brain-helper install ${arguments_[1]} [${WITH_VCC}|${WITHOUT_VCC}]`,
+        };
+      }
+      const withVcc = flag === WITH_VCC;
+      if (arguments_[1] === "opencode" || arguments_[1] === "opencode-v2") {
+        return yield* installOpenCodeV2(context, withVcc);
+      }
+      if (arguments_[1] === "deepseek") {
+        return yield* installDeepSeek(context, withVcc);
+      }
+      return yield* installPi(context, withVcc);
+    }
     if (arguments_.length !== 2) {
       return { exitCode: 2, output: HELP };
     }
@@ -372,11 +409,11 @@ export function runCli(
         return yield* installClaudeCode(context);
       case "install opencode":
       case "install opencode-v2":
-        return yield* installOpenCodeV2(context);
+        return yield* installOpenCodeV2(context, null);
       case "install deepseek":
-        return yield* installDeepSeek(context);
+        return yield* installDeepSeek(context, null);
       case "install pi":
-        return yield* installPi(context);
+        return yield* installPi(context, null);
       case "user guide":
       case "project guide":
       case "index guide":
