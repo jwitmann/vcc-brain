@@ -64,7 +64,7 @@ Then install the VCC Brain adapter for your harness. Click each link for harness
 
 ##### OpenCode
 
-Requires `v2.x` (local install live-verified on `v2.4.1`):
+Requires `v2.x` (local install live-verified on `v2.4.5`):
 
 ```sh
 opencode plugin add @jwitmann/vcc-brain-opencode-v2
