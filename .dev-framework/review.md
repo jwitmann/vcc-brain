@@ -5,7 +5,7 @@
 - `docs/harnesses/opencode-v2.md` — new `Per-Agent Preamble Policy` subsection: optional `agents` block, agent-ID identity, `default` entry, `memoryContext`/`maintenance`/`guidance`/`guidanceFiles` semantics, 8000-char cap, project-config vs plugin-options placement, warn-once fallback.
 - `docs/harnesses/deepseek.md` — same subsection with preset-name → `main`/`subagent` identity and project-config placement.
 - `docs/harnesses/pi.md` — same subsection with `main`/`subagent` session-class identity, `vcc-brain` object in `~/.pi/agent/settings.json`, and throw-at-startup (not warn-and-fallback) invalid-block behavior.
-- `README.md` — one feature-description paragraph under How VCC Brain Works linking the three harness anchors.
+- `README.md` — one feature-description paragraph under How VCC Brain Works linking the three harness anchors, plus one bullet in the `#### Features` list in matching house style.
 - No product code touched.
 
 ## Review battery
