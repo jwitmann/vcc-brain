@@ -12,6 +12,12 @@ test("detects foreign recall tools by exact name", () => {
   expect(
     detectExternalCompactionProvider([], [{ name: "vcc-search", description: "search" }]),
   ).toMatchObject({ kind: "tool" });
+  expect(
+    detectExternalCompactionProvider([], [{ name: "vcc_recall", description: "recall" }]),
+  ).toMatchObject({ kind: "tool" });
+  expect(
+    detectExternalCompactionProvider([], [{ name: "vcc_search", description: "search" }]),
+  ).toMatchObject({ kind: "tool" });
 });
 
 test("ignores our own tools and unrelated tools", () => {

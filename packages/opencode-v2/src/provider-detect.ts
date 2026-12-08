@@ -15,7 +15,15 @@ import type { Context } from "@opencode/plugin/promise/plugin";
 
 // Recall/search tool names registered by the observed external engine.
 // Ours are `vcc-brain-*`, so these never collide with our own surface.
-const EXTERNAL_RECALL_TOOL_NAMES: ReadonlySet<string> = new Set(["vcc-recall", "vcc-search"]);
+// Hyphen names are the engine's slash commands (kept for hosts that merge
+// command and tool listings); underscore names are its model tools and the
+// live `tool.list()` signal since engine commit 3760dc9.
+const EXTERNAL_RECALL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "vcc-recall",
+  "vcc-search",
+  "vcc_recall",
+  "vcc_search",
+]);
 
 // Local directory name (and plugin id) of the observed external engine.
 const EXTERNAL_ENGINE_SEGMENT = "opencode-vcc-port";
