@@ -60,6 +60,26 @@ Declare peers in the project's `.vcc-brain/config.json`:
 
 Sharing is mutual: the other project must list this one back. Without a mutual declaration, recall stays scoped to the current project.
 
+### Preamble Refresh
+
+Opt-in mid-session preamble re-render when the Brain changes on disk — independent from context management, disabled by default, with its own switch. Configure in the `vcc-brain` object in `~/.pi/agent/settings.json`:
+
+```jsonc
+{ "vcc-brain": { "preambleRefresh": { "enabled": true } } }
+```
+
+Evaluation runs per context event after trim and re-renders only when the Brain fingerprint changed. This host exposes no generation counter and no prompt-cache report, so the cold-cache gate always passes; the size floor still applies: no refresh below the floor unless a compaction just ran (compaction arms a one-shot bypass). A refresh never triggers trim or compaction evaluation by itself. Every refresh appends one JSON line to the session context log; re-render failures keep the old preamble. A wrong-typed block throws at startup instead of falling back.
+
+### Brain Updates
+
+Opt-in nudge to record durable knowledge — never an automatic Brain writer. Disabled by default, with its own switch. Configure in the `vcc-brain` object in `~/.pi/agent/settings.json`:
+
+```jsonc
+{ "vcc-brain": { "brainUpdates": { "enabled": true, "toolCallThreshold": 25 } } }
+```
+
+The adapter counts completed tool calls since the last Brain change — assistant tool calls paired with results by ID (errors count); the adapter's own `vcc-brain-*` tool calls are excluded — and appends one static reminder on the first request crossing the threshold. The reminder is one-shot and is never baked into the cached preamble. A Brain change resets the baseline, and the per-agent `maintenance` switch gates the reminder per agent (see [Per-Agent Preamble Policy](#per-agent-preamble-policy)). Every reminder appends one JSON line to the session context log. A wrong-typed block throws at startup instead of falling back.
+
 ### Per-Agent Preamble Policy
 
 Optional overrides controlling which agents receive the memory context and the brain-update maintenance reminder, plus agent-specific guidance. With no `agents` block, every agent receives today's preamble unchanged — existing configs work as-is.
