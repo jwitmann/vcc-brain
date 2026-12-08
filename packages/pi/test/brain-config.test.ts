@@ -7,6 +7,7 @@ import {
   DEFAULT_PI_BRAIN_UPDATES_CONFIG,
   DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,
   loadPiBrainConfigs,
+  parsePiAgentsBlock,
   parsePiBrainUpdatesBlock,
   parsePiPreambleRefreshBlock,
 } from "../src/brain-config.ts";
@@ -67,26 +68,65 @@ describe("parsePiPreambleRefreshBlock", () => {
   });
 });
 
+describe("parsePiAgentsBlock", () => {
+  test("absent block means the empty policy map", () => {
+    expect(parsePiAgentsBlock(undefined)).toEqual({ ok: true, value: new Map() });
+    expect(parsePiAgentsBlock(null)).toEqual({ ok: true, value: new Map() });
+  });
+
+  test("parses per-agent overrides with guidance", () => {
+    const result = parsePiAgentsBlock({
+      reviewer: { memoryContext: false },
+      default: { guidance: "Shared note." },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.get("reviewer")).toEqual({
+      memoryContext: false,
+      maintenance: true,
+      guidance: [],
+      guidanceFiles: [],
+    });
+    expect(result.value.get("default")).toEqual({
+      memoryContext: true,
+      maintenance: true,
+      guidance: ["Shared note."],
+      guidanceFiles: [],
+    });
+  });
+
+  test("rejects wrong-typed blocks and entries", () => {
+    expect(parsePiAgentsBlock("off").ok).toBe(false);
+    expect(parsePiAgentsBlock({ reviewer: { maintenance: 0 } }).ok).toBe(false);
+    expect(parsePiAgentsBlock({ reviewer: null }).ok).toBe(false);
+  });
+});
+
 describe("loadPiBrainConfigs", () => {
-  test("missing settings file means both defaults", async () => {
+  test("missing settings file means all defaults", async () => {
     const configs = await loadPiBrainConfigs(home, undefined);
     expect(configs).toEqual({
       brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
       preambleRefresh: DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,
+      agents: new Map(),
     });
   });
 
-  test("reads both blocks from the vcc-brain object", async () => {
+  test("reads all three blocks from the vcc-brain object", async () => {
     await writeSettings({
       "vcc-brain": {
         brainUpdates: { enabled: true, toolCallThreshold: 3 },
         preambleRefresh: { enabled: true },
+        agents: { reviewer: { maintenance: false } },
       },
     });
     const configs = await loadPiBrainConfigs(home, undefined);
     expect(configs).toEqual({
       brainUpdates: { enabled: true, toolCallThreshold: 3 },
       preambleRefresh: { enabled: true },
+      agents: new Map([
+        ["reviewer", { memoryContext: true, maintenance: false, guidance: [], guidanceFiles: [] }],
+      ]),
     });
   });
 
@@ -141,6 +181,7 @@ describe("settings-file errors and agent directory (R5/H8)", () => {
       expect(configs).toEqual({
         brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
         preambleRefresh: DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,
+        agents: new Map(),
       });
     } finally {
       if (previous === undefined) {

@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 
 import { projectConfigPaths } from "@jwitmann/vcc-brain-core/memory/roots";
 
+import { resolveProjectField } from "@jwitmann/vcc-brain-core/agent-policy";
+
 import { parseAgentsBlock, type AgentPreamblePolicyMap } from "./agent-config.ts";
 import { parseBrainUpdatesBlock, type BrainUpdatesConfig } from "./brain-updates-config.ts";
 import { parseContextManagementBlock, type ContextManagementConfig } from "./context-config.ts";
@@ -69,41 +71,27 @@ export function parseProjectConfig(raw: unknown, base: ProjectFileConfigs): Proj
   for (const block of [contextBlock, brainBlock, refreshBlock, agentsBlock]) {
     if (!block.ok) warnings.push(block.error.message);
   }
-  const contextManagement =
-    contextBlock.ok && contextBlock.value !== null
-      ? parseContextManagementBlock(contextBlock.value, base.contextManagement)
-      : null;
-  const brainUpdates =
-    brainBlock.ok && brainBlock.value !== null
-      ? parseBrainUpdatesBlock(brainBlock.value, base.brainUpdates)
-      : null;
-  const preambleRefresh =
-    refreshBlock.ok && refreshBlock.value !== null
-      ? parsePreambleRefreshBlock(refreshBlock.value, base.preambleRefresh)
-      : null;
-  const agents =
-    agentsBlock.ok && agentsBlock.value !== null
-      ? parseAgentsBlock(agentsBlock.value, base.agents)
-      : null;
-  if (contextManagement !== null && !contextManagement.ok) {
-    warnings.push(contextManagement.error.message);
-  }
-  if (brainUpdates !== null && !brainUpdates.ok) {
-    warnings.push(brainUpdates.error.message);
-  }
-  if (preambleRefresh !== null && !preambleRefresh.ok) {
-    warnings.push(preambleRefresh.error.message);
-  }
-  if (agents !== null && !agents.ok) {
-    warnings.push(agents.error.message);
-  }
+  const contextManagement = resolveProjectField(
+    contextBlock,
+    base.contextManagement,
+    parseContextManagementBlock,
+    warnings,
+  );
+  const brainUpdates = resolveProjectField(
+    brainBlock,
+    base.brainUpdates,
+    parseBrainUpdatesBlock,
+    warnings,
+  );
+  const preambleRefresh = resolveProjectField(
+    refreshBlock,
+    base.preambleRefresh,
+    parsePreambleRefreshBlock,
+    warnings,
+  );
+  const agents = resolveProjectField(agentsBlock, base.agents, parseAgentsBlock, warnings);
   return {
-    config: {
-      contextManagement: contextManagement?.ok ? contextManagement.value : base.contextManagement,
-      brainUpdates: brainUpdates?.ok ? brainUpdates.value : base.brainUpdates,
-      preambleRefresh: preambleRefresh?.ok ? preambleRefresh.value : base.preambleRefresh,
-      agents: agents?.ok ? agents.value : base.agents,
-    },
+    config: { contextManagement, brainUpdates, preambleRefresh, agents },
     warnings,
   };
 }

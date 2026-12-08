@@ -25,19 +25,23 @@ The TUI bundle must compile JSX with OpenTUI's Solid build transform and keep `s
 - Load and render through core once per OpenCode `sessionID`, cache the complete normal or diagnostic result, and inject that same result into every model call for the session.
 - Use V2's outgoing model-boundary `session.hook("context")`; context changes remain outside persisted history and reapply after compaction.
 - Renderable partition failures inject the diagnostic preamble and show one recovery toast per session. Unexpected rendering failures show an error toast and abort the model call with the underlying cause.
-- Resolve the context-hook `event.agent` against the `vcc-brain.agents` block: per-agent `memoryContext` / `maintenance` switches, both defaulting to true. An agent with `memoryContext: false` receives no injected context at all; with `maintenance: false` it receives context but no brain-update reminder. Unknown agents and an absent block use the defaults:
+- Resolve the context-hook `event.agent` against the shared `agents` policy (core `agent-policy`): per-agent `memoryContext` / `maintenance` switches plus `guidance` / `guidanceFiles`, with the `default` entry covering unnamed agents. An agent with `memoryContext: false` receives no memory content and no load-failure diagnostic; a guidance-only agent receives just its own tagged section. File paths resolve against the session project directory at setup; failures warn once and drop the file. Absent block or no match means the permissive default.
 
 ```jsonc
 {
   "vcc-brain": {
     "agents": {
-      "reviewer": { "memoryContext": false, "maintenance": false }
+      "reviewer": { "memoryContext": false, "maintenance": false },
+      "researcher": {
+        "memoryContext": false,
+        "guidanceFiles": ["./.vcc-brain/agents/researcher.md"]
+      }
     }
   }
 }
 ```
 
-Per-project overrides merge per agent over the global policies, so a partial per-agent entry preserves the sibling field from the base. An invalid block warns and keeps that block while valid siblings still merge.
+Per-project overrides merge per agent over the setup policies, so a partial per-agent entry preserves the sibling fields from the base. An invalid block warns and keeps that block while valid siblings still merge.
 
 ## Commands
 

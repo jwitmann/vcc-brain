@@ -6,9 +6,16 @@ import { fileURLToPath } from "node:url";
 import { loadMemorySnapshot } from "@jwitmann/vcc-brain-core/memory/load";
 import { resolveBrainRoots } from "@jwitmann/vcc-brain-core/memory/roots";
 import { renderPreamble } from "@jwitmann/vcc-brain-core/preamble";
+import {
+  DEFAULT_AGENT_POLICY,
+  resolveAgentGuidanceText,
+  type AgentPolicy,
+} from "@jwitmann/vcc-brain-core/agent-policy";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import packageJson from "../package.json" with { type: "json" };
+import { piAgentKeys, resolvePiAgentPolicy } from "./agents.ts";
+import { loadPiBrainConfigs } from "./brain-config.ts";
 import { registerCommands } from "./commands.ts";
 import { registerPiCompactionShaping } from "./compaction-shaping.ts";
 import {
@@ -31,6 +38,7 @@ import { registerPiTriggers } from "./triggers.ts";
 
 export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
   const runtime = createPiSessionRuntime();
+  const warnedGuidanceFiles = new Set<string>();
   let message: Awaited<ReturnType<typeof renderMessage>> | null = null;
   let pending: Promise<Awaited<ReturnType<typeof renderMessage>>> | null = null;
   let recoveryNoticeShown = false;
@@ -64,6 +72,12 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
         message = null;
         pending = null;
       }
+      // Render kickoff stays synchronous (coalescing relies on it): the
+      // policy below resolves concurrently with the render flight, and
+      // opted-out agents drop the result instead of awaiting it. Worst
+      // case this pays one cached brain load per opted-out session.
+      // Availability revalidation stays ahead of the kickoff: on a miss
+      // the cache drops, so the kickoff below re-renders fresh.
       if (sessionID !== null && message !== null && isPiBrainAvailable(runtime, sessionID)) {
         // Availability revalidation (Phase 5 residual): a Brain deleted
         // mid-session must fail closed even when refresh is disabled and
@@ -77,6 +91,65 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
         }
       }
       pending ??= renderMessage(context.cwd);
+      // The settings read below delays this event's own await past the
+      // rejection window, so mark handling up front: rejections still
+      // surface to whoever awaits the shared promise below.
+      pending.catch(() => undefined);
+      // Per-agent override, resolved per event against the memoized
+      // settings block that trim and refresh share below (one settings
+      // read per event). Invalid settings degrade to the default policy;
+      // refresh below stays idle on the same failure as before.
+      const loadSettingsBlock = memoPiSettingsBlock(homedir(), undefined);
+      let policy: AgentPolicy = DEFAULT_AGENT_POLICY;
+      try {
+        const configs = await loadPiBrainConfigs(homedir(), loadSettingsBlock);
+        policy = resolvePiAgentPolicy(configs.agents, context);
+      } catch {
+        // Keep the default policy: current behavior.
+      }
+      const warnGuidance = (warnedMessage: string): void => {
+        if (context.hasUI) {
+          context.ui.notify(warnedMessage, "warning");
+        }
+      };
+      const guidanceText = await resolveAgentGuidanceText(
+        policy,
+        context.cwd,
+        warnedGuidanceFiles,
+        warnGuidance,
+      );
+      // Trim runs for every agent class: reduction is not a memory
+      // surface. Shared with the normal path below.
+      const runTrim = async (): Promise<void> => {
+        try {
+          await maybeTrimPiContext(
+            event.messages as Parameters<typeof maybeTrimPiContext>[0],
+            context,
+            runtime,
+            loadSettingsBlock,
+          );
+        } catch {
+          // Trim is best-effort: a failed pass leaves the messages intact.
+        }
+      };
+      if (!policy.memoryContext) {
+        // Agents without memory context skip the render and refresh
+        // below; guidance-only agents still receive their own brief.
+        await runTrim();
+        if (guidanceText === "") {
+          return { messages: event.messages };
+        }
+        return {
+          messages: [
+            {
+              role: "user" as const,
+              content: [{ type: "text" as const, text: guidanceText }],
+              timestamp: Date.now(),
+            },
+            ...event.messages,
+          ],
+        };
+      }
       let rendered: Awaited<ReturnType<typeof renderMessage>>;
       try {
         rendered = await pending;
@@ -118,20 +191,9 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
           "error",
         );
       }
-      // One settings read per event (P3): trim and refresh/reminders
-      // share this memoized block instead of parsing the file twice.
-      const loadSettingsBlock = memoPiSettingsBlock(homedir(), undefined);
-      try {
-        await maybeTrimPiContext(
-          event.messages as Parameters<typeof maybeTrimPiContext>[0],
-          context,
-          runtime,
-          loadSettingsBlock,
-        );
-      } catch {
-        // Trim is best-effort: a failed pass leaves the messages intact and
-        // the preamble below still applies.
-      }
+      // Trim and refresh/reminders share the memoized block above:
+      // one settings read per event.
+      await runTrim();
       // Refresh-then-remind runs best-effort after trim. Only a
       // successful fresh render replaces the cached preamble (and flips a
       // failed base to loaded): a reminder-only append rides out on an
@@ -156,6 +218,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
               messages: event.messages,
               usageTokens: context.getContextUsage()?.tokens ?? null,
               baseContent: message.text,
+              maintenance: policy.maintenance,
               renderFresh: async () => {
                 const fresh = await renderMessage(context.cwd);
                 freshInitialized = fresh.initialized;
@@ -215,6 +278,15 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
       } catch {
         // Refresh and reminders are best-effort: the cached preamble below
         // still applies.
+      }
+      if (guidanceText !== "") {
+        const first = prepend.content[0];
+        const base = first !== undefined && first.type === "text" ? first.text : "";
+        prepend = {
+          role: "user" as const,
+          content: [{ type: "text" as const, text: `${base}\n\n${guidanceText}` }],
+          timestamp: Date.now(),
+        };
       }
       return { messages: [prepend, ...event.messages] };
     } catch (cause) {

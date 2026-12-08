@@ -106,6 +106,63 @@ test("skips preamble injection for an agent that opts out of memory context", as
   expect(event.system).toEqual([]);
 });
 
+test("injects only guidance for an agent that opts out of memory context", async () => {
+  loadPreamble.mockResolvedValue({
+    ok: true as const,
+    value: { content: "operator preamble", loaded: true, initialized: true },
+  });
+  const sessionHook = vi.fn();
+  const context = {
+    location: { directory: "/project" },
+    options: {
+      "vcc-brain": { agents: { build: { memoryContext: false, guidance: "Build brief." } } },
+    },
+    command: {
+      list: () => Promise.resolve({ data: [], location: { directory: "/project" } }),
+      transform: vi.fn(),
+    },
+    rpc: { register: vi.fn(() => Promise.resolve({ events: { emit: emitToast } })) },
+    session: { hook: sessionHook },
+  } as unknown as Context;
+
+  await VccBrainPlugin.setup(context);
+  const hook = sessionHook.mock.calls[0]?.[1];
+  const event = { sessionID: "ses-agent-guidance-only", agent: "build", system: [] };
+  await hook(event);
+  expect(event.system).toEqual([
+    { type: "text", text: "<vcc-brain-agent-guidance>\nBuild brief.\n</vcc-brain-agent-guidance>" },
+  ]);
+});
+
+test("applies the default entry to agents without one", async () => {
+  loadPreamble.mockResolvedValue({
+    ok: true as const,
+    value: { content: "operator preamble", loaded: true, initialized: true },
+  });
+  const sessionHook = vi.fn();
+  const context = {
+    location: { directory: "/project" },
+    options: { "vcc-brain": { agents: { default: { guidance: "Shared note." } } } },
+    command: {
+      list: () => Promise.resolve({ data: [], location: { directory: "/project" } }),
+      transform: vi.fn(),
+    },
+    rpc: { register: vi.fn(() => Promise.resolve({ events: { emit: emitToast } })) },
+    session: { hook: sessionHook },
+  } as unknown as Context;
+
+  await VccBrainPlugin.setup(context);
+  const hook = sessionHook.mock.calls[0]?.[1];
+  const event = { sessionID: "ses-agent-default", agent: "ghost", system: [] };
+  await hook(event);
+  expect(event.system).toEqual([
+    {
+      type: "text",
+      text: "operator preamble\n\n<vcc-brain-agent-guidance>\nShared note.\n</vcc-brain-agent-guidance>",
+    },
+  ]);
+});
+
 test("emits one recovery toast for a failed session", async () => {
   loadPreamble.mockResolvedValue({
     ok: true,

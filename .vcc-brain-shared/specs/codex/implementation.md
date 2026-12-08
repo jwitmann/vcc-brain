@@ -1,6 +1,6 @@
 # Codex Adapter
 
-Last Updated: November 26, 2026
+Last Updated: December 8, 2026
 
 Codex CLI and Codex Desktop use the dependency-free `@jwitmann/vcc-brain-codex` legacy plugin package. Shared memory rendering remains in Helper; the adapter only binds Codex lifecycle events to `vcc-brain-helper preamble`. Behavioral deviations are recorded against [`../reference/implementation.md`](../reference/implementation.md), not other bindings.
 
@@ -11,6 +11,7 @@ Codex CLI and Codex Desktop use the dependency-free `@jwitmann/vcc-brain-codex` 
 - `SubagentStart` injects current memory for delegated `ThreadSpawn` subagents. Codex does not expose start hooks for internal workers.
 - Every render runs Helper with the event `cwd` and passes successful stdout to Codex unchanged with no context-output limit.
 - The adapter keeps no cache.
+- Agent-scoped policy is not applicable: lifecycle hooks expose no agent identity (no named agent or class signal at `SessionStart` / `SubagentStart`), so there is nothing to resolve a policy against. `agents` blocks are accepted wherever config parses and ignored in effect.
 
 Codex is an explicit exception to the generic immutable-preamble contract. Codex cannot consistently restore context at the beginning after compaction or place the main thread's exact injected message at the beginning of a delegated thread. Compaction and delegated subagents therefore render current memory again and persist it as lifecycle-hook developer context.
 

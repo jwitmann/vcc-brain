@@ -1,6 +1,6 @@
 # DeepSeek Harness Adapter Implementation
 
-Last Updated: December 5, 2026
+Last Updated: December 8, 2026
 
 How `@jwitmann/vcc-brain-deepseek` binds the general adapter contract to DeepSeek Harness. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md).
 
@@ -23,6 +23,7 @@ The plugin takes an optional second `apply` argument validated with defaults. Ev
 - `contextManagement`: `enabled`, `ratio`, `hardCapTokens`, `keepRecentTurns`, `compactOnComplete`, `compactFloorTokens`. Knobs match the opencode adapters' semantics; `keepRecentTurns` is parsed for compatibility but reserved (no trim path exists yet in this adapter).
 - `brainUpdates`: `enabled`, `toolCallThreshold` (positive integer).
 - `preambleRefresh`: `enabled`.
+- `agents`: per-agent `memoryContext` / `maintenance` switches plus `guidance` / `guidanceFiles`, with the `default` entry covering unnamed agents (shared core policy). Identity resolves from the live Agent: the session-creation `agentPreset` name when exposed, else the `subagent` / `main` class from origin, parent linkage, or fork lineage. Guidance files resolve against the session project directory per request; failures warn once per path and drop the file. Absent block or no match means the permissive default, so unconfigured assemblies are unchanged.
 
 Wrong-typed or out-of-range values (`ratio` outside `(0, 1]`, negative token counts) fail loudly at startup with a warning; the plugin falls back to all-disabled defaults.
 

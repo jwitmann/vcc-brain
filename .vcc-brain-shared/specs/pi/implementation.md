@@ -1,6 +1,6 @@
 # Pi Adapter Implementation
 
-Last Updated: December 5, 2026
+Last Updated: December 8, 2026
 
 How `@jwitmann/vcc-brain-pi` binds the general adapter contract with first-class Pi support. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md). Behavioral deviations are recorded against the reference implementation, not other bindings.
 
@@ -42,6 +42,7 @@ Pi is a Tier 1 adapter: memory injection, setup commands, footer status, native 
 - An unexpected rendering failure is cached by the pending promise. Every affected context call invokes `ctx.abort()`, returns the unmodified messages, sets `· VCC Brain Error`, and shows one failure notification. No fallback preamble reaches the model.
 - `session_shutdown` clears factory-local state. Session replacement and `/reload` create a fresh extension runtime and therefore a new immutable preamble.
 - Pi's installed global package loads in main and child processes regardless of project trust. Reference subagents launch independent Pi processes and receive VCC Brain through that persistent registration.
+- Agent-scoped policy comes from the settings-file `agents` block (shared core policy; fail-loud like the sibling blocks, no project-file merge — Pi reads settings only). Identity is class-based: headless `--no-session` runs and child sessions (session-header lineage) resolve `subagent`, everything else `main`, plus the `default` entry fallback. Opted-out agents skip the render-free prepend path but keep trim; guidance-only agents receive just their own tagged section. Guidance files resolve against the session project directory per event; failures notify once and drop the file. Absent block or no match means the permissive default.
 
 ## Commands
 

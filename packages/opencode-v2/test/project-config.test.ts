@@ -75,7 +75,9 @@ describe("parseProjectConfig", () => {
       { agents: { reviewer: { memoryContext: false } } },
       {
         ...BASE,
-        agents: new Map([["reviewer", { memoryContext: true, maintenance: true }]]),
+        agents: new Map([
+          ["reviewer", { memoryContext: true, maintenance: true, guidance: [], guidanceFiles: [] }],
+        ]),
       },
     );
 
@@ -83,6 +85,8 @@ describe("parseProjectConfig", () => {
     expect(outcome.config.agents.get("reviewer")).toEqual({
       memoryContext: false,
       maintenance: true,
+      guidance: [],
+      guidanceFiles: [],
     });
   });
 
@@ -91,7 +95,12 @@ describe("parseProjectConfig", () => {
       { agents: { reviewer: { memoryContext: true } } },
       {
         ...BASE,
-        agents: new Map([["reviewer", { memoryContext: false, maintenance: false }]]),
+        agents: new Map([
+          [
+            "reviewer",
+            { memoryContext: false, maintenance: false, guidance: [], guidanceFiles: [] },
+          ],
+        ]),
       },
     );
 
@@ -99,6 +108,8 @@ describe("parseProjectConfig", () => {
     expect(outcome.config.agents.get("reviewer")).toEqual({
       memoryContext: true,
       maintenance: false,
+      guidance: [],
+      guidanceFiles: [],
     });
   });
 

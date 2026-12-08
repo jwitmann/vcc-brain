@@ -109,6 +109,10 @@ export type PiRefreshOptions = {
   readonly messages: readonly unknown[];
   readonly usageTokens: number | null;
   readonly baseContent: string;
+  // Per-agent maintenance switch: the resolved policy decides whether this
+  // agent receives the brain-update reminder; the feature switch decides
+  // whether reminders run at all.
+  readonly maintenance: boolean;
   readonly renderFresh: () => Promise<{
     readonly loaded: boolean;
     readonly initialized: boolean;
@@ -186,7 +190,7 @@ export async function maybeRefreshPiPreambleAndRemind(
     // post-compaction bypass for a later real refresh.
     state.fingerprint = fingerprint;
   }
-  if (configs.brainUpdates.enabled) {
+  if (configs.brainUpdates.enabled && options.maintenance) {
     // The reminder measures against the last rendered era, not the fresh
     // fingerprint: when refresh defers below the floor, the era has not
     // advanced (state.fingerprint is untouched above), so work keeps

@@ -2,11 +2,16 @@ import { homedir } from "node:os";
 import { loadMemorySnapshot } from "@jwitmann/vcc-brain-core/memory/load";
 import { resolveBrainRoots, resolveStateDirectory } from "@jwitmann/vcc-brain-core/memory/roots";
 import { renderPreamble } from "@jwitmann/vcc-brain-core/preamble";
+import {
+  resolveAgentGuidanceText,
+  resolveAgentPolicy,
+} from "@jwitmann/vcc-brain-core/agent-policy";
 import { fingerprintPreamble } from "@jwitmann/vcc-brain-core/preamble-refresh";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { maybeAppendBrainUpdateReminder } from "./brain-updates.ts";
 import { registerCommands } from "./commands.ts";
+import { resolveDshAgentKeys } from "./agents.ts";
 import { DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG, parseVccBrainConfig } from "./config.ts";
 import { registerSessionObservers, type TokenMeterLike } from "./events.ts";
 import {
@@ -125,6 +130,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
   // is skipped with a diagnostic warn, so one transient IO failure cannot
   // permanently kill the section for the agent's lifetime.
   const renders = new WeakMap<Agent, Promise<{ text: string; available: boolean }>>();
+  const warnedGuidanceFiles = new Set<string>();
   context.on("system-prompt/assemble", async (assembly, { agent }, next) => {
     if (agent === undefined) return next();
 
@@ -144,7 +150,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
       }
       return next();
     }
-    let text = rendered.text;
+    let text: string;
     const sessionId = readAgentSessionId(agent);
     const projectDirectory = readAgentCwd(agent);
 
@@ -157,6 +163,23 @@ export function apply(context: Context, rawConfig?: unknown): void {
     // the project's `.vcc-brain/config.json` merged over it. One stat when
     // unchanged, re-parse only on content moves.
     const effective = await resolveEffectiveConfig(projectDirectory);
+
+    // Per-agent override: agents without memory context and without
+    // resolvable guidance of their own receive nothing; the rest compose
+    // context, reminder, and guidance per the resolved policy below.
+    // Resolution runs before the gate (mirroring the sibling adapters),
+    // so declared-but-unreadable guidance cannot inject an empty section.
+    const policy = resolveAgentPolicy(effective.agents, resolveDshAgentKeys(agent));
+    const guidance = await resolveAgentGuidanceText(
+      policy,
+      projectDirectory,
+      warnedGuidanceFiles,
+      warn,
+    );
+    if (!policy.memoryContext && guidance === "") {
+      return next();
+    }
+    text = policy.memoryContext ? rendered.text : "";
 
     // One fingerprint per assemble, shared by the refresh seed below plus
     // both consumers. Without this the cycle pays up to three full
@@ -184,7 +207,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
       }
     }
 
-    if (effective.preambleRefresh.enabled && sessionId !== null) {
+    if (policy.memoryContext && effective.preambleRefresh.enabled && sessionId !== null) {
       const outcome = await maybeRefreshPreamble(
         {
           config: effective.preambleRefresh,
@@ -212,7 +235,12 @@ export function apply(context: Context, rawConfig?: unknown): void {
       if (outcome.refreshed) text = outcome.content;
     }
 
-    if (effective.brainUpdates.enabled && sessionId !== null) {
+    if (
+      policy.memoryContext
+      && policy.maintenance
+      && effective.brainUpdates.enabled
+      && sessionId !== null
+    ) {
       text = await maybeAppendBrainUpdateReminder(
         {
           config: effective.brainUpdates,
@@ -227,6 +255,10 @@ export function apply(context: Context, rawConfig?: unknown): void {
         text,
         sharedFingerprint,
       ).catch(() => text);
+    }
+
+    if (guidance !== "") {
+      text = text === "" ? guidance : `${text}\n\n${guidance}`;
     }
 
     assembly.sections.unshift({

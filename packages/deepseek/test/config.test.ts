@@ -41,4 +41,28 @@ describe("vcc-brain-deepseek config", () => {
     expect(parseVccBrainConfig({ contextManagement: { keepRecentTurns: 1.5 } }).ok).toBe(false);
     expect(parseVccBrainConfig({ contextManagement: { ratio: 1 } }).ok).toBe(true);
   });
+
+  test("agents block parses, absents to empty, and wrong types fail loudly", () => {
+    expect(parseVccBrainConfig(null).ok).toBe(true);
+    const parsed = parseVccBrainConfig({
+      agents: { reviewer: { memoryContext: false }, default: { maintenance: false } },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.agents.get("reviewer")).toEqual({
+      memoryContext: false,
+      maintenance: true,
+      guidance: [],
+      guidanceFiles: [],
+    });
+    expect(parsed.value.agents.get("default")).toEqual({
+      memoryContext: true,
+      maintenance: false,
+      guidance: [],
+      guidanceFiles: [],
+    });
+    expect(parseVccBrainConfig({ agents: { build: { maintenance: 0 } } }).ok).toBe(false);
+    expect(parseVccBrainConfig({ agents: { build: null } }).ok).toBe(false);
+    expect(parseVccBrainConfig({ agents: [1] }).ok).toBe(false);
+  });
 });

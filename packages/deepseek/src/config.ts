@@ -1,4 +1,9 @@
 import type { TriggerConfig } from "@jwitmann/vcc-brain-core/context/triggers";
+import {
+  parseAgentPolicyMap,
+  resolveProjectField,
+  type AgentPolicyMap,
+} from "@jwitmann/vcc-brain-core/agent-policy";
 
 import { failure, type Result, success } from "./utils.ts";
 
@@ -39,6 +44,7 @@ export type VccBrainDeepseekConfig = {
   readonly contextManagement: ContextManagementConfig;
   readonly brainUpdates: BrainUpdatesConfig;
   readonly preambleRefresh: PreambleRefreshConfig;
+  readonly agents: AgentPolicyMap;
 };
 
 export const DEFAULT_CONTEXT_MANAGEMENT_CONFIG: ContextManagementConfig = {
@@ -63,6 +69,7 @@ export const DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG: VccBrainDeepseekConfig = {
   contextManagement: DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
   brainUpdates: DEFAULT_BRAIN_UPDATES_CONFIG,
   preambleRefresh: DEFAULT_PREAMBLE_REFRESH_CONFIG,
+  agents: new Map(),
 };
 
 export type ConfigError = {
@@ -120,6 +127,8 @@ export function parseVccBrainConfig(input: unknown): Result<VccBrainDeepseekConf
   if (!brainBlock.ok) return brainBlock;
   const refreshBlock = readBlock(input, "preambleRefresh");
   if (!refreshBlock.ok) return refreshBlock;
+  const agentsBlock = readBlock(input, "agents");
+  if (!agentsBlock.ok) return agentsBlock;
 
   const contextManagement = parseContextManagementBlock(contextBlock.value);
   if (!contextManagement.ok) return contextManagement;
@@ -127,11 +136,14 @@ export function parseVccBrainConfig(input: unknown): Result<VccBrainDeepseekConf
   if (!brainUpdates.ok) return brainUpdates;
   const preambleRefresh = parsePreambleRefreshBlock(refreshBlock.value);
   if (!preambleRefresh.ok) return preambleRefresh;
+  const agents = parseAgentsBlock(agentsBlock.value, new Map());
+  if (!agents.ok) return agents;
 
   return success({
     contextManagement: contextManagement.value,
     brainUpdates: brainUpdates.value,
     preambleRefresh: preambleRefresh.value,
+    agents: agents.value,
   });
 }
 
@@ -206,6 +218,14 @@ function parsePreambleRefreshBlock(
   return success({ enabled: enabled.value });
 }
 
+function parseAgentsBlock(
+  block: Record<string, unknown> | null,
+  base: AgentPolicyMap,
+): Result<AgentPolicyMap, ConfigError> {
+  if (block === null) return success(base);
+  return parseAgentPolicyMap(block, base);
+}
+
 // Project-local override: `.vcc-brain/config.json` (legacy `.operator/config.json`
 // also checked) parsed over a base
 // (normally the profile config) so absent fields inherit the base.
@@ -229,33 +249,31 @@ export function parseProjectConfig(
   const contextBlock = readBlock(input, "contextManagement");
   const brainBlock = readBlock(input, "brainUpdates");
   const refreshBlock = readBlock(input, "preambleRefresh");
-  for (const block of [contextBlock, brainBlock, refreshBlock]) {
+  const agentsBlock = readBlock(input, "agents");
+  for (const block of [contextBlock, brainBlock, refreshBlock, agentsBlock]) {
     if (!block.ok) warnings.push(block.error.message);
   }
-  const contextManagement = contextBlock.ok
-    ? parseContextManagementBlock(contextBlock.value, base.contextManagement)
-    : null;
-  const brainUpdates = brainBlock.ok
-    ? parseBrainUpdatesBlock(brainBlock.value, base.brainUpdates)
-    : null;
-  const preambleRefresh = refreshBlock.ok
-    ? parsePreambleRefreshBlock(refreshBlock.value, base.preambleRefresh)
-    : null;
-  if (contextManagement !== null && !contextManagement.ok) {
-    warnings.push(contextManagement.error.message);
-  }
-  if (brainUpdates !== null && !brainUpdates.ok) {
-    warnings.push(brainUpdates.error.message);
-  }
-  if (preambleRefresh !== null && !preambleRefresh.ok) {
-    warnings.push(preambleRefresh.error.message);
-  }
+  const contextManagement = resolveProjectField(
+    contextBlock,
+    base.contextManagement,
+    parseContextManagementBlock,
+    warnings,
+  );
+  const brainUpdates = resolveProjectField(
+    brainBlock,
+    base.brainUpdates,
+    parseBrainUpdatesBlock,
+    warnings,
+  );
+  const preambleRefresh = resolveProjectField(
+    refreshBlock,
+    base.preambleRefresh,
+    parsePreambleRefreshBlock,
+    warnings,
+  );
+  const agents = resolveProjectField(agentsBlock, base.agents, parseAgentsBlock, warnings);
   return {
-    config: {
-      contextManagement: contextManagement?.ok ? contextManagement.value : base.contextManagement,
-      brainUpdates: brainUpdates?.ok ? brainUpdates.value : base.brainUpdates,
-      preambleRefresh: preambleRefresh?.ok ? preambleRefresh.value : base.preambleRefresh,
-    },
+    config: { contextManagement, brainUpdates, preambleRefresh, agents },
     warnings,
   };
 }

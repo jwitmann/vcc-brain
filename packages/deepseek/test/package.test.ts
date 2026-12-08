@@ -221,11 +221,77 @@ describe("DeepSeek adapter package", () => {
     });
     expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
   });
+
+  test("skips the section for a subagent that opts out of memory context", async () => {
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble.mockReturnValue({ loaded: true, content: "operator preamble" });
+    const runtime = createRuntime();
+    apply(runtime.context, { agents: { subagent: { memoryContext: false } } });
+
+    const skipped = await runtime.assemble(createSubAgent("/project"));
+    expect(skipped.sections).toEqual([]);
+
+    const main = await runtime.assemble(createAgent("/project"));
+    expect(main.sections[0]?.text).toBe("operator preamble");
+  });
+
+  test("injects only guidance for an opted-out subagent with its own brief", async () => {
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble.mockReturnValue({ loaded: true, content: "operator preamble" });
+    const runtime = createRuntime();
+    apply(runtime.context, {
+      agents: { subagent: { memoryContext: false, guidance: "Scout brief." } },
+    });
+
+    const assembly = await runtime.assemble(createSubAgent("/project"));
+
+    expect(assembly.sections).toEqual([
+      {
+        name: "vcc-brain:memory",
+        text: "<vcc-brain-agent-guidance>\nScout brief.\n</vcc-brain-agent-guidance>",
+        interpolate: false,
+      },
+    ]);
+  });
+
+  test("applies the default entry to agents without one", async () => {
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble.mockReturnValue({ loaded: true, content: "operator preamble" });
+    const runtime = createRuntime();
+    apply(runtime.context, { agents: { default: { guidance: "Shared note." } } });
+
+    const assembly = await runtime.assemble(createAgent("/project"));
+
+    expect(assembly.sections[0]?.text).toBe(
+      "operator preamble\n\n<vcc-brain-agent-guidance>\nShared note.\n</vcc-brain-agent-guidance>",
+    );
+  });
+
+  test("skips the section when an opted-out agent's guidance cannot be resolved", async () => {
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble.mockReturnValue({ loaded: true, content: "operator preamble" });
+    const runtime = createRuntime();
+    apply(runtime.context, {
+      agents: { subagent: { memoryContext: false, guidanceFiles: ["missing.md"] } },
+    });
+
+    const assembly = await runtime.assemble(createSubAgent("/project"));
+
+    expect(assembly.sections).toEqual([]);
+  });
 });
 
 type TestAgent = {
-  readonly session: { readonly header: { readonly cwd: string } };
+  readonly session: {
+    readonly header: { readonly cwd: string; readonly parentSession?: string };
+    readonly meta?: { readonly agentPreset?: string; readonly origin?: string };
+  };
+  readonly parentAgent?: unknown;
 };
+
+function createSubAgent(cwd: string): TestAgent {
+  return { session: { header: { cwd, parentSession: "/parent.jsonl" } } };
+}
 
 type TestAssembly = {
   readonly sections: Array<{

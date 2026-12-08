@@ -65,6 +65,7 @@ function options(overrides: Partial<PiRefreshOptions> = {}): PiRefreshOptions {
     messages: [],
     usageTokens: 50000,
     baseContent: "base preamble",
+    maintenance: true,
     renderFresh: async () => ({ loaded: true, initialized: true, text: "fresh preamble" }),
     ...overrides,
   };
@@ -279,6 +280,22 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
       undefined,
     );
     expect(again.content).not.toContain("<vcc-brain-brain-update-reminder>");
+  });
+
+  test("maintenance false suppresses the reminder for the agent", async () => {
+    await enableSettings({
+      "vcc-brain": { brainUpdates: { enabled: true, toolCallThreshold: 1 } },
+    });
+    setPiBrainAvailable(runtime, "refresh-session", true);
+    const pair = (id: string) => [toolCall(id), toolResult(id)];
+    const two = [...pair("a"), ...pair("b")];
+    await maybeRefreshPiPreambleAndRemind(options({ messages: two }), runtime, undefined);
+    const reminded = await maybeRefreshPiPreambleAndRemind(
+      options({ messages: [...two, ...pair("c")], maintenance: false }),
+      runtime,
+      undefined,
+    );
+    expect(reminded.content).not.toContain("<vcc-brain-brain-update-reminder>");
   });
 
   test("a sub-floor Brain change does not reset the reminder baseline", async () => {

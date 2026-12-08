@@ -38,6 +38,8 @@ Read-only memory module with no barrel export.
 ### `packages/core/src/`
 
 - `preamble.ts` — Version-selected renderer for guidance, all-or-nothing memory injection, recovery diagnostics, and setup warnings
+- `agent-policy.ts` — Shared per-agent preamble override contract: policy shape, base-threaded map parser, ordered-key resolution with `default` entry fallback, and guidance combination with character budget
+- `agent-policy.test.ts` — Policy defaults, merge-over-base, rejection, budget, resolution order, default entry, and guidance combination coverage
 - `preamble.test.ts` — Guidance, memory injection, recovery diagnostic, index formatting, warning, and deterministic rendering coverage
 - `preamble-rollout.ts`, `preamble-rollout.test.ts` — Machine-stable 80/20 preamble selection, beta override, OS identity reads, and fallback coverage
 - `utils.ts` — Generic result, type-guard, and error utilities shared across core modules

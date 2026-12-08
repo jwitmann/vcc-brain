@@ -1,5 +1,10 @@
 import { homedir } from "node:os";
 
+import {
+  parseAgentPolicyMap,
+  type AgentPolicy,
+  type AgentPolicyMap,
+} from "@jwitmann/vcc-brain-core/agent-policy";
 import type { PiConfigResult } from "./context-config.ts";
 import { readPiVccBrainBlock } from "./context-handler.ts";
 
@@ -101,7 +106,15 @@ export function parsePiPreambleRefreshBlock(
   };
 }
 
-// Reads both blocks via the shared settings-file reader. Absent file or
+export function parsePiAgentsBlock(block: unknown): PiConfigResult<AgentPolicyMap> {
+  const parsed = parseAgentPolicyMap(block, undefined);
+  if (!parsed.ok) {
+    return { ok: false, error: { message: parsed.error.message } };
+  }
+  return { ok: true, value: parsed.value };
+}
+
+// Reads all blocks via the shared settings-file reader. Absent file or
 // absent `vcc-brain` object means the defaults; a present block with
 // wrong-typed values throws fail-loud, matching loadPiContextConfig.
 export async function loadPiBrainConfigs(
@@ -110,17 +123,23 @@ export async function loadPiBrainConfigs(
 ): Promise<{
   readonly brainUpdates: PiBrainUpdatesConfig;
   readonly preambleRefresh: PiPreambleRefreshConfig;
+  readonly agents: AgentPolicyMap;
 }> {
   const brain = await (loadBlock ?? (() => readPiVccBrainBlock(home)))();
   if (brain === undefined) {
     return {
       brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
       preambleRefresh: DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,
+      agents: new Map<string, AgentPolicy>(),
     };
   }
   const record =
     typeof brain === "object" && brain !== null
-      ? (brain as { readonly brainUpdates?: unknown; readonly preambleRefresh?: unknown })
+      ? (brain as {
+          readonly brainUpdates?: unknown;
+          readonly preambleRefresh?: unknown;
+          readonly agents?: unknown;
+        })
       : {};
   const updates = parsePiBrainUpdatesBlock(record.brainUpdates);
   if (!updates.ok) {
@@ -130,5 +149,9 @@ export async function loadPiBrainConfigs(
   if (!refresh.ok) {
     throw new Error(`VCC Brain: ${refresh.error.message}`);
   }
-  return { brainUpdates: updates.value, preambleRefresh: refresh.value };
+  const agents = parsePiAgentsBlock(record.agents);
+  if (!agents.ok) {
+    throw new Error(`VCC Brain: ${agents.error.message}`);
+  }
+  return { brainUpdates: updates.value, preambleRefresh: refresh.value, agents: agents.value };
 }

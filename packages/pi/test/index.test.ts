@@ -420,3 +420,93 @@ test("a reminder rides one request only; the refreshed cache stays clean (H7 nex
     await rm(sessionDir, { recursive: true, force: true });
   }
 });
+
+function agentTestContext(header: { parentSession?: string } | null): TestContext {
+  const base = createContext();
+  return {
+    ...base,
+    sessionManager: {
+      getSessionId: base.sessionManager.getSessionId,
+      getSessionDir: base.sessionManager.getSessionDir,
+      getHeader: () => header,
+    },
+  } as unknown as TestContext;
+}
+
+async function agentTestHome(agents: unknown): Promise<string> {
+  const home = await mkdtemp(join(tmpdir(), "pi-agents-home-"));
+  await mkdir(join(home, ".pi", "agent"), { recursive: true });
+  await writeFile(
+    join(home, ".pi", "agent", "settings.json"),
+    JSON.stringify({ "vcc-brain": { agents } }),
+  );
+  vi.stubEnv("HOME", home);
+  return home;
+}
+
+test("skips the preamble for a subagent that opts out of memory context", async () => {
+  core.loadMemorySnapshot.mockResolvedValue({});
+  core.renderPreamble.mockReturnValue({ loaded: true, content: "preamble" });
+  const home = await agentTestHome({ subagent: { memoryContext: false } });
+  try {
+    const extension = await createExtension();
+    const event = await extension.context(
+      { messages: [] },
+      agentTestContext({ parentSession: "/p.jsonl" }),
+    );
+    expect(event.messages).toEqual([]);
+
+    const main = await extension.context({ messages: [] }, agentTestContext(null));
+    expect(main.messages[0]).toMatchObject({ content: [{ text: "preamble" }] });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("injects only guidance for an opted-out subagent with its own brief", async () => {
+  core.loadMemorySnapshot.mockResolvedValue({});
+  core.renderPreamble.mockReturnValue({ loaded: true, content: "preamble" });
+  const home = await agentTestHome({
+    subagent: { memoryContext: false, guidance: "Scout brief." },
+  });
+  try {
+    const extension = await createExtension();
+    const event = await extension.context(
+      { messages: [] },
+      agentTestContext({ parentSession: "/p.jsonl" }),
+    );
+    expect(event.messages).toEqual([
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "<vcc-brain-agent-guidance>\nScout brief.\n</vcc-brain-agent-guidance>",
+          },
+        ],
+        timestamp: expect.any(Number),
+      },
+    ]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("applies the default entry to agents without one", async () => {
+  core.loadMemorySnapshot.mockResolvedValue({});
+  core.renderPreamble.mockReturnValue({ loaded: true, content: "preamble" });
+  const home = await agentTestHome({ default: { guidance: "Shared note." } });
+  try {
+    const extension = await createExtension();
+    const event = await extension.context({ messages: [] }, agentTestContext(null));
+    expect(event.messages[0]).toMatchObject({
+      content: [
+        {
+          text: "preamble\n\n<vcc-brain-agent-guidance>\nShared note.\n</vcc-brain-agent-guidance>",
+        },
+      ],
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

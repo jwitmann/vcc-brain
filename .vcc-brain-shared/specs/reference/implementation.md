@@ -1,6 +1,6 @@
 # Reference Implementation
 
-Last Updated: November 3, 2026
+Last Updated: December 8, 2026
 
 The complete adapter specification: what every harness adapter must do, and what the reference implementation looks like. Concrete bindings in `implementation.md` documents measure themselves against the Reference Adapter Shape section, not against one another. A binding may deviate only through the accepted pathways defined here or through an explicitly recorded deviation.
 
@@ -26,6 +26,14 @@ Session, command, and UI behavior belong in the adapter, not core.
 - On load failure, inject the diagnostic preamble only; surface a human-visible recovery cue when the harness allows it
 
 Composition, authority, warnings, and diagnostics are specified in [`preamble.md`](../preamble.md).
+
+#### Agent-scoped preamble policy
+
+- Honor the shared `agents` policy from `@jwitmann/vcc-brain-core/agent-policy`: one shape, one parser, one resolution rule across adapters, so a policy written in the shared per-project `.vcc-brain/config.json` means the same thing everywhere.
+- Each entry carries `memoryContext` / `maintenance` switches (default true) plus optional `guidance` text and `guidanceFiles` paths. Resolution is named entry, then the reserved `default` entry, then the permissive built-in default.
+- Resolve the agent identity from what the harness exposes: named agent IDs where they exist (OpenCode `event.agent`, DeepSeek agent presets), class keys (`main` / `subagent`) where only lineage exists (Pi headless runs and child sessions, DeepSeek origin/parentage). Harnesses without any agent identity at injection time document the policy as not applicable.
+- With memory context off, the agent receives no memory content and no load-failure diagnostic either; with guidance set, it still receives its own brief. Guidance file paths resolve against the session project directory; unreadable files warn and drop just the file, and over-budget combinations warn and drop to empty — the switches stay intact either way.
+- Absent block or no key match resolves to the permissive default, so unconfigured behavior is byte-identical to no policy.
 
 #### Command intents
 

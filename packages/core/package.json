@@ -5,6 +5,7 @@
   "description": "Harness-agnostic runtime core for VCC Brain",
   "type": "module",
   "exports": {
+    "./agent-policy": "./src/agent-policy.ts",
     "./brain-updates": "./src/brain-updates.ts",
     "./helper-binary": "./src/helper-binary.ts",
     "./context/notices": "./src/context/notices.ts",

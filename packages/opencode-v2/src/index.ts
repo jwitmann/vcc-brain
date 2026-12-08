@@ -10,6 +10,7 @@ import { resolveStateDirectory } from "@jwitmann/vcc-brain-core/memory/roots";
 import { Plugin } from "@opencode/plugin";
 import packageJson from "../package.json" with { type: "json" };
 import { DEFAULT_AGENTS_CONFIG, parseAgentsConfig, resolveAgentPolicy } from "./agent-config.ts";
+import { guidanceForAgent, resolveAgentGuidance } from "./guidance.ts";
 import { maybeAppendBrainUpdateReminder } from "./brain-updates.ts";
 import { DEFAULT_BRAIN_UPDATES_CONFIG, parseBrainUpdatesConfig } from "./brain-updates-config.ts";
 import { registerCommands } from "./commands.ts";
@@ -102,11 +103,12 @@ const VccBrainPlugin = Plugin.define({
     const brainUpdatesConfig = brainUpdatesParsed.ok
       ? brainUpdatesParsed.value
       : DEFAULT_BRAIN_UPDATES_CONFIG;
-    // Per-agent preamble policy: which agents receive the memory context and
-    // the brain-update maintenance reminder at all. Parsed up front so the
-    // preamble hook below can resolve per agent; absent block means the
-    // default policy for every agent.
-    const agentPoliciesParsed = parseAgentsConfig(context.options);
+    // Per-agent preamble overrides: which agents receive the memory
+    // context and the brain-update maintenance reminder at all, plus
+    // agent-specific guidance. Parsed up front so the preamble hook below
+    // can resolve per agent; absent block means the default policy for
+    // every agent.
+    const agentPoliciesParsed = parseAgentsConfig(context.options, undefined);
     if (!agentPoliciesParsed.ok) {
       await showToast({
         title: "VCC Brain Error",
@@ -152,6 +154,18 @@ const VccBrainPlugin = Plugin.define({
     const effectiveBrainUpdatesConfig = projectOverride.config.brainUpdates;
     const effectiveContextManagement = projectOverride.config.contextManagement;
     const effectiveAgents = projectOverride.config.agents;
+    // Agent-specific guidance text, resolved once per setup against the
+    // session project directory. Failures warn and drop the affected
+    // guidance; the switches stay intact.
+    const agentGuidanceTexts = await resolveAgentGuidance(
+      effectiveAgents,
+      context.location.directory,
+      message => {
+        void showToast({ title: "VCC Brain Config", message, variant: "warning" }).catch(
+          () => undefined,
+        );
+      },
+    );
     const contextManagementEnabled = parsed.ok && effectiveContextManagement.enabled;
     // One shaping/recall provider per session: an already-loaded external
     // engine yields our checkpoint stack (no shaping, no snapshots, no
@@ -247,12 +261,14 @@ const VccBrainPlugin = Plugin.define({
         }).catch(() => undefined);
       }
       const policy = resolveAgentPolicy(effectiveAgents, event.agent);
-      if (!policy.memoryContext) {
-        // The agent opted out of memory context for this session.
+      const guidanceText = guidanceForAgent(agentGuidanceTexts, event.agent);
+      if (!policy.memoryContext && guidanceText === "") {
+        // The agent opted out of memory context for this session and has
+        // no guidance of its own: nothing to inject.
         return;
       }
-      let content = result.value.content;
-      if (effectiveRefreshConfig.enabled) {
+      let content = policy.memoryContext ? result.value.content : "";
+      if (policy.memoryContext && effectiveRefreshConfig.enabled) {
         content = await refreshPreambleContent(
           {
             config: effectiveRefreshConfig,
@@ -277,7 +293,7 @@ const VccBrainPlugin = Plugin.define({
           content,
         );
       }
-      if (policy.maintenance) {
+      if (policy.memoryContext && policy.maintenance) {
         content = await maybeAppendBrainUpdateReminder(
           {
             config: effectiveBrainUpdatesConfig,
@@ -292,6 +308,9 @@ const VccBrainPlugin = Plugin.define({
           event.messages,
           content,
         );
+      }
+      if (guidanceText !== "") {
+        content = content === "" ? guidanceText : `${content}\n\n${guidanceText}`;
       }
       event.system.push({ type: "text", text: content });
     });

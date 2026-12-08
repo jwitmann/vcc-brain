@@ -1,6 +1,6 @@
 # Claude Code Binding
 
-Last Updated: November 3, 2026
+Last Updated: December 8, 2026
 
 ## Scope
 
@@ -13,6 +13,7 @@ Runtime injection, commands, Helper installation, release automation, and user-f
 - Append the unchanged successful output as `vcc-brain:preamble` with `session` scope through `prompt.compose`. Diagnostic output is canonical successful output; do not inspect it or invent a fallback.
 - Subagents receive the same cached bytes prepended to their `agent.spawn` task prompt. This reaches the first user message rather than the subagent system prompt; the parent retains its original tool-call prompt. No settings-hook fallback is implemented.
 - Unexpected Helper failures inject nothing and emit one visible recovery cue per process. Compose cannot block a model call; proceeding without injection is an accepted binding consequence.
+- Agent-scoped policy is not applicable: the mod runtime exposes no agent identity (no named agent or class signal at compose time), so there is nothing to resolve a policy against. `agents` blocks are accepted wherever config parses and ignored in effect.
 - Start one fire-and-forget `vcc-brain-helper version` check at runtime launch. An update-check failure does not prevent injection.
 
 ## Mod Constraints

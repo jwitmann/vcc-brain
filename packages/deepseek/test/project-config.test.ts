@@ -21,6 +21,7 @@ const PROFILE: VccBrainDeepseekConfig = {
   },
   brainUpdates: { enabled: true, toolCallThreshold: 25 },
   preambleRefresh: { enabled: true },
+  agents: new Map(),
 };
 
 let dirs: string[] = [];
@@ -83,6 +84,31 @@ describe("parseProjectConfig", () => {
     );
     expect(outcome.warnings).toEqual([]);
     expect(outcome.config.contextManagement.enabled).toBe(true);
+  });
+
+  it("merges per-agent overrides over the base agent policies", () => {
+    const profile: VccBrainDeepseekConfig = {
+      ...PROFILE,
+      agents: new Map([
+        ["reviewer", { memoryContext: true, maintenance: true, guidance: [], guidanceFiles: [] }],
+      ]),
+    };
+    const outcome = parseProjectConfig({ agents: { reviewer: { memoryContext: false } } }, profile);
+
+    expect(outcome.warnings).toEqual([]);
+    expect(outcome.config.agents.get("reviewer")).toEqual({
+      memoryContext: false,
+      maintenance: true,
+      guidance: [],
+      guidanceFiles: [],
+    });
+  });
+
+  it("falls back per agents block on validation failure and warns", () => {
+    const outcome = parseProjectConfig({ agents: { build: { maintenance: "no" } } }, PROFILE);
+
+    expect(outcome.warnings).toHaveLength(1);
+    expect(outcome.config.agents).toEqual(PROFILE.agents);
   });
 });
 
