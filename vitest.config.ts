@@ -28,7 +28,7 @@ export default defineConfig({
           name: "recall-sqlite",
           include: RECALL_SQLITE_TESTS,
           exclude: SHARED_EXCLUDE,
-          poolOptions: { forks: { maxForks: 2 } },
+          forks: { maxForks: 2 },
         },
       },
     ],

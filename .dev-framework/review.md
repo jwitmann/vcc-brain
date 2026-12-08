@@ -1,20 +1,19 @@
-# Review artifact — release-validation lint fix (2026-12-08)
+# Review artifact — Vitest 4 poolOptions migration (2026-12-08)
 
 ## Scope (this session)
 
-- `packages/core/src/agent-policy.test.ts` — drop unused `afterEach` from the vitest import (`vi` is used).
-- `packages/pi/src/index.ts` — drop unused `piAgentKeys` from the `./agents.ts` import (`resolvePiAgentPolicy` is the only use).
-- No behavior change; leftovers from the agents-feature refactor edits.
+- `vitest.config.ts` — `poolOptions: { forks: { maxForks: 2 } }` → top-level `forks: { maxForks: 2 }` in the `recall-sqlite` project (Vitest 4 removed `test.poolOptions`). Single occurrence repo-wide; behavior unchanged (2-fork cap preserved).
 
 ## Review battery
 
 | Reviewer | Session | Status | Outcome |
 |----------|---------|--------|---------|
-| style-enforcer | n/a (inline) | reported | Clean: import-only removals, no style surface |
-| pattern-guardian | n/a (inline) | reported | Clean: no pattern impact |
-| code-reviewer | n/a (inline) | reported | Clean: removed names verified unused repo-wide before removal |
+| style-enforcer | n/a (inline) | reported | Clean: one-key change, comment block untouched |
+| pattern-guardian | n/a (inline) | reported | Clean: matches Vitest 4 migration guide (`poolOptions.forks` → `forks`) |
+| code-reviewer | n/a (inline) | reported | Clean: cap value preserved, project scoping unchanged |
 
 ## Verification
 
-- `./scripts/check.sh` (the release validation) → exit 0: format clean, `biome lint .` 0 warnings across 269 files, `tsc` clean, 93 test files / 934 tests pass, 0 clones.
-- The full lint pass doubles as the repo-wide audit for the unused-import class: nothing else remains.
+- `bunx vitest run --project unit packages/core/src/agent-policy.test.ts` → 26/26 pass, no deprecation warning.
+- `bunx vitest list --project recall-sqlite` → collects cleanly, zero deprecation mentions.
+- `./scripts/check.sh` → exit 0, log contains zero `DEPRECATED`/`poolOptions` mentions.
