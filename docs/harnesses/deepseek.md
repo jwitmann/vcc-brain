@@ -72,6 +72,18 @@ Configuration is per project via `<project>/.vcc-brain/config.json`, using the s
 
 Present fields merge over the profile defaults, so a project can flip one knob and inherit the rest. Invalid blocks warn once and fall back; unreadable files fall back silently. Brain-update reminders and preamble refreshes follow the same gates as the OpenCode adapter (fingerprint-era quiet, cold-cache timing) and fail closed without a Brain.
 
+### Preamble Refresh
+
+Opt-in mid-session preamble re-render when the Brain changes on disk — independent from context management, disabled by default, with its own switch. Prefer `<project>/.vcc-brain/config.json` (`{ "preambleRefresh": { "enabled": true } }`); present fields merge over the profile defaults.
+
+Evaluation runs in the assemble hook after the cached preamble loads and re-renders only when the Brain fingerprint moved. The cold-cache gate reads the host's provider cache usage observed on assistant messages, and the size floor reads the host-measured estimate from the token meter — no tokenizer pass in either case. A post-compaction move skips both gates: compaction flushed the cache by construction. A refresh never triggers trim or compaction evaluation by itself. Every refresh appends one JSON line to the session context log; re-render failures keep the old preamble. An invalid block warns once and falls back to disabled.
+
+### Brain Updates
+
+Opt-in nudge to record durable knowledge — never an automatic Brain writer. Disabled by default, with its own switch. Prefer `<project>/.vcc-brain/config.json` (`{ "brainUpdates": { "enabled": true, "toolCallThreshold": 25 } }`); present fields merge over the profile defaults.
+
+Completed work is counted from the session's tool/call and tool/result join — exact pairing from the durable log, no tokenizer pass. The Brain fingerprint marks the baseline; each threshold crossing reminds once per fingerprint era and writes nothing to the Brain. If nothing durable emerged, the agent makes no edits; a Brain change resets the baseline, and the per-agent `maintenance` switch gates the reminder per agent (see [Per-Agent Preamble Policy](#per-agent-preamble-policy)). Every reminder appends one log-only receipt to the session context log (best-effort, never fails the request). An invalid block warns once and falls back to disabled.
+
 ### Per-Agent Preamble Policy
 
 Optional overrides controlling which agents receive the memory context and the brain-update maintenance reminder, plus agent-specific guidance. With no `agents` block, every agent receives today's preamble unchanged — existing configs work as-is.
