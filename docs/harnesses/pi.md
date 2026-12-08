@@ -32,14 +32,6 @@ Secondary signal: the footer shows `· VCC Brain Active (vX.Y.Z)`; local builds 
 
 Run each in a new conversation. See [Getting Started](../getting-started.md#appendix-commands) for what each command does.
 
-### Update
-
-Pi reports available package updates at startup. Apply them with:
-
-```sh
-pi update --extensions
-```
-
 ### Compaction
 
 VCC Brain on Pi ships deterministic verbatim compaction: when context pressure trips a threshold (or on `/compact` and overflow recovery), the adapter compiles the discarded range with the VCC region compiler and persists the checkpoint with no model call, exactly like the OpenCode adapter. Shaped model summaries remain the fallback whenever the checkpoint would not shrink the request. This is opt-in context management (`"vcc-brain": { "contextManagement": { "enabled": true } }` in `~/.pi/agent/settings.json`); disabled, the adapter stays fully silent.
@@ -99,6 +91,14 @@ Declare peers in the project's `.vcc-brain/config.json`:
 ```
 
 Sharing is mutual: the other project must list this one back. Without a mutual declaration, recall stays scoped to the current project.
+
+### Update
+
+Pi reports available package updates at startup. Apply them with:
+
+```sh
+pi update --extensions
+```
 
 ### Troubleshooting
 
