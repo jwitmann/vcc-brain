@@ -5,6 +5,16 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.8.0] - 2026-12-08
+
+### Features
+
+- add cross-adapter per-agent preamble overrides ([`d9209a9`](https://github.com/jwitmann/vcc-brain/commit/d9209a9f3719769a906c5831d6ad3c8e4aa44c83))
+
+### Fixes
+
+- drop unused imports blocking release validation ([`7073dd4`](https://github.com/jwitmann/vcc-brain/commit/7073dd4f35af88782b4a5b4afab0dad7ee5f32b2))
+
 ## [v1.7.3] - 2026-12-08
 
 ### Documentation

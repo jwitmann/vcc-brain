@@ -5,6 +5,13 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v2.11.0] - 2026-12-08
+
+### Features
+
+- add per-agent preamble policy via vcc-brain.agents ([`0ce4c5d`](https://github.com/jwitmann/vcc-brain/commit/0ce4c5d0a79030dd8c3d0d36239d30cd977b2778))
+- add cross-adapter per-agent preamble overrides ([`d9209a9`](https://github.com/jwitmann/vcc-brain/commit/d9209a9f3719769a906c5831d6ad3c8e4aa44c83))
+
 ## [v2.10.3] - 2026-12-08
 
 ### Features
