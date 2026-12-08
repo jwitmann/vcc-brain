@@ -46,6 +46,20 @@ VCC Brain on Pi ships deterministic verbatim compaction: when context pressure t
 
 Coexistence with the third-party [pi-tuck](https://github.com/galyavin/pi-tuck) extension (deterministic cuts plus `tuck_recall`) is automatic: when pi-tuck is installed, VCC Brain holsters its own override and defers to it, logging receipts only. Standalone, VCC Brain compacts on its own. Either way the per-session `vcc-brain-recall` / `vcc-brain-search` tools recover pre-cut content, and `vcc-brain-search-sessions` / `vcc-brain-recall-session` search across sessions. There is no mode key: pi-tuck detection above is the only ownership signal, and a stale `mode` key in a config is ignored.
 
+### Cross-Session Recall
+
+Beyond the curated Brain, the agent can search the raw text of past sessions. `vcc-brain-search-sessions` takes keywords and returns matching turns with their stored session ids; `vcc-brain-recall-session` restores one indexed session's full turns by id, optionally a single turn by sequence number. Use `vcc-brain-search` for the current conversation; the cross-session pair never reads the live session.
+
+Search scope is the calling session's project plus mutual peers; out-of-scope sessions are excluded, not downranked. Ask the agent to run `vcc-brain-helper recall-cross index` once to warm the machine-wide index. The index lives local-only under `~/.vcc-brain/state/recall-index/` (directory `0700`, file `0600`) with 30-day retention, and the agent can explicitly forget a superseded session. Sessions carrying exactly the title `[no-recall]` are never indexed. On Pi the tools shell out to the Helper instead of reading the store in-process (`VCC_BRAIN_HELPER_BIN` overrides the binary).
+
+Declare peers in the project's `.vcc-brain/config.json`:
+
+```jsonc
+{ "peers": ["/home/jerome/checkouts/other-project"] }
+```
+
+Sharing is mutual: the other project must list this one back. Without a mutual declaration, recall stays scoped to the current project.
+
 ### Per-Agent Preamble Policy
 
 Optional overrides controlling which agents receive the memory context and the brain-update maintenance reminder, plus agent-specific guidance. With no `agents` block, every agent receives today's preamble unchanged — existing configs work as-is.
