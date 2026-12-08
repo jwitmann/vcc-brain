@@ -1,6 +1,6 @@
 # OpenCode V2 Adapter Implementation
 
-Last Updated: December 5, 2026
+Last Updated: December 8, 2026
 
 How `@jwitmann/vcc-brain-opencode-v2` binds the general adapter contract as the default OpenCode integration. V2 is an incompatible plugin platform and therefore remains a separate package; the unversioned npm package and source directory still belong to legacy V1. Behavioral deviations are recorded against [`../reference/implementation.md`](../reference/implementation.md), not other bindings.
 
@@ -25,6 +25,19 @@ The TUI bundle must compile JSX with OpenTUI's Solid build transform and keep `s
 - Load and render through core once per OpenCode `sessionID`, cache the complete normal or diagnostic result, and inject that same result into every model call for the session.
 - Use V2's outgoing model-boundary `session.hook("context")`; context changes remain outside persisted history and reapply after compaction.
 - Renderable partition failures inject the diagnostic preamble and show one recovery toast per session. Unexpected rendering failures show an error toast and abort the model call with the underlying cause.
+- Resolve the context-hook `event.agent` against the `vcc-brain.agents` block: per-agent `memoryContext` / `maintenance` switches, both defaulting to true. An agent with `memoryContext: false` receives no injected context at all; with `maintenance: false` it receives context but no brain-update reminder. Unknown agents and an absent block use the defaults:
+
+```jsonc
+{
+  "vcc-brain": {
+    "agents": {
+      "reviewer": { "memoryContext": false, "maintenance": false }
+    }
+  }
+}
+```
+
+Per-project overrides merge per agent over the global policies, so a partial per-agent entry preserves the sibling field from the base. An invalid block warns and keeps that block while valid siblings still merge.
 
 ## Commands
 

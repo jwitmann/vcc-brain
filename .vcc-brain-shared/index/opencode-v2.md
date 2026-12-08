@@ -26,12 +26,14 @@ read_if: Working in packages/opencode-v2 or changing OpenCode V2 preamble inject
 - `commands.ts` — V2 command transforms and instruction prompt admission without adapter-side Helper execution
 - `notifications.ts` — Typed server-to-TUI status method and notification event contract
 - `preamble.ts` — Core-backed immutable per-session preamble loading and caching
+- `agent-config.ts` — Per-agent preamble policy parsing for the `agents` block: `memoryContext` / `maintenance` switches, base-threaded merge, default-policy fallback
 - `tui.tsx` — RPC status client, connecting/readiness and partition UI, idle refresh, and notification listener
 - `utils.ts` — Generic result type and constructors
 
 ### `packages/opencode-v2/test/`
 
 - `index.test.ts` — Plugin setup, command registration, and context injection coverage
+- `agent-config.test.ts` — Per-agent policy defaults, overrides, validation, and resolution coverage
 - `commands.test.ts` — User-command preservation, instruction content, and prompt admission coverage
 - `preamble.test.ts` — Session immutability coverage
 - `tui.test.ts` — Status display, slot registration, toasts, and idle refresh coverage

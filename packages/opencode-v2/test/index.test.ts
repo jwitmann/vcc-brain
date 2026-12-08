@@ -82,6 +82,30 @@ test("registers commands and injects the preamble through the context hook", asy
   });
 });
 
+test("skips preamble injection for an agent that opts out of memory context", async () => {
+  loadPreamble.mockResolvedValue({
+    ok: true as const,
+    value: { content: "operator preamble", loaded: true, initialized: true },
+  });
+  const sessionHook = vi.fn();
+  const context = {
+    location: { directory: "/project" },
+    options: { "vcc-brain": { agents: { build: { memoryContext: false } } } },
+    command: {
+      list: () => Promise.resolve({ data: [], location: { directory: "/project" } }),
+      transform: vi.fn(),
+    },
+    rpc: { register: vi.fn(() => Promise.resolve({ events: { emit: emitToast } })) },
+    session: { hook: sessionHook },
+  } as unknown as Context;
+
+  await VccBrainPlugin.setup(context);
+  const hook = sessionHook.mock.calls[0]?.[1];
+  const event = { sessionID: "ses-agent-optout", agent: "build", system: [] };
+  await hook(event);
+  expect(event.system).toEqual([]);
+});
+
 test("emits one recovery toast for a failed session", async () => {
   loadPreamble.mockResolvedValue({
     ok: true,

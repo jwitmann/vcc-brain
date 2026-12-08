@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import type { AgentPreamblePolicy } from "../src/agent-config.ts";
 import { DEFAULT_BRAIN_UPDATES_CONFIG } from "../src/brain-updates-config.ts";
 import { DEFAULT_CONTEXT_MANAGEMENT_CONFIG } from "../src/context-config.ts";
 import { parseProjectConfig, resolveProjectConfig } from "../src/project-config.ts";
@@ -12,6 +13,7 @@ const BASE = {
   contextManagement: { ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG, enabled: true },
   brainUpdates: { ...DEFAULT_BRAIN_UPDATES_CONFIG, enabled: true },
   preambleRefresh: { ...DEFAULT_PREAMBLE_REFRESH_CONFIG, enabled: true },
+  agents: new Map<string, AgentPreamblePolicy>(),
 };
 
 let dirs: string[] = [];
@@ -66,6 +68,45 @@ describe("parseProjectConfig", () => {
     const outcome = parseProjectConfig({ contextManagement: { enabled: true, future: 1 } }, BASE);
     expect(outcome.warnings).toEqual([]);
     expect(outcome.config.contextManagement.enabled).toBe(true);
+  });
+
+  it("merges per-agent overrides over the base agent policies", () => {
+    const outcome = parseProjectConfig(
+      { agents: { reviewer: { memoryContext: false } } },
+      {
+        ...BASE,
+        agents: new Map([["reviewer", { memoryContext: true, maintenance: true }]]),
+      },
+    );
+
+    expect(outcome.warnings).toEqual([]);
+    expect(outcome.config.agents.get("reviewer")).toEqual({
+      memoryContext: false,
+      maintenance: true,
+    });
+  });
+
+  it("preserves the global sibling field on project partial per-agent overrides", () => {
+    const outcome = parseProjectConfig(
+      { agents: { reviewer: { memoryContext: true } } },
+      {
+        ...BASE,
+        agents: new Map([["reviewer", { memoryContext: false, maintenance: false }]]),
+      },
+    );
+
+    expect(outcome.warnings).toEqual([]);
+    expect(outcome.config.agents.get("reviewer")).toEqual({
+      memoryContext: true,
+      maintenance: false,
+    });
+  });
+
+  it("falls back per agent block on validation failure and warns", () => {
+    const outcome = parseProjectConfig({ agents: { build: { memoryContext: "no" } } }, BASE);
+
+    expect(outcome.warnings).toHaveLength(1);
+    expect(outcome.config.agents).toEqual(BASE.agents);
   });
 });
 

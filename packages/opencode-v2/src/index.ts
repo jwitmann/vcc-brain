@@ -9,6 +9,7 @@ import {
 import { resolveStateDirectory } from "@jwitmann/vcc-brain-core/memory/roots";
 import { Plugin } from "@opencode/plugin";
 import packageJson from "../package.json" with { type: "json" };
+import { DEFAULT_AGENTS_CONFIG, parseAgentsConfig, resolveAgentPolicy } from "./agent-config.ts";
 import { maybeAppendBrainUpdateReminder } from "./brain-updates.ts";
 import { DEFAULT_BRAIN_UPDATES_CONFIG, parseBrainUpdatesConfig } from "./brain-updates-config.ts";
 import { registerCommands } from "./commands.ts";
@@ -101,6 +102,21 @@ const VccBrainPlugin = Plugin.define({
     const brainUpdatesConfig = brainUpdatesParsed.ok
       ? brainUpdatesParsed.value
       : DEFAULT_BRAIN_UPDATES_CONFIG;
+    // Per-agent preamble policy: which agents receive the memory context and
+    // the brain-update maintenance reminder at all. Parsed up front so the
+    // preamble hook below can resolve per agent; absent block means the
+    // default policy for every agent.
+    const agentPoliciesParsed = parseAgentsConfig(context.options);
+    if (!agentPoliciesParsed.ok) {
+      await showToast({
+        title: "VCC Brain Error",
+        message: agentPoliciesParsed.error.message,
+        variant: "error",
+      }).catch(() => undefined);
+    }
+    const agentPolicies = agentPoliciesParsed.ok
+      ? agentPoliciesParsed.value
+      : DEFAULT_AGENTS_CONFIG;
     // Context management is opt-in and off by default; vanilla VCC Brain
     // behavior is unchanged when disabled. Parsed up front so the hook
     // and event registration below can split enforcement from
@@ -123,6 +139,7 @@ const VccBrainPlugin = Plugin.define({
       contextManagement: contextManagementBase,
       brainUpdates: brainUpdatesConfig,
       preambleRefresh: refreshConfig,
+      agents: agentPolicies,
     });
     for (const warning of projectOverride.warnings) {
       await showToast({
@@ -134,6 +151,7 @@ const VccBrainPlugin = Plugin.define({
     const effectiveRefreshConfig = projectOverride.config.preambleRefresh;
     const effectiveBrainUpdatesConfig = projectOverride.config.brainUpdates;
     const effectiveContextManagement = projectOverride.config.contextManagement;
+    const effectiveAgents = projectOverride.config.agents;
     const contextManagementEnabled = parsed.ok && effectiveContextManagement.enabled;
     // One shaping/recall provider per session: an already-loaded external
     // engine yields our checkpoint stack (no shaping, no snapshots, no
@@ -228,6 +246,11 @@ const VccBrainPlugin = Plugin.define({
           variant: "error",
         }).catch(() => undefined);
       }
+      const policy = resolveAgentPolicy(effectiveAgents, event.agent);
+      if (!policy.memoryContext) {
+        // The agent opted out of memory context for this session.
+        return;
+      }
       let content = result.value.content;
       if (effectiveRefreshConfig.enabled) {
         content = await refreshPreambleContent(
@@ -254,7 +277,7 @@ const VccBrainPlugin = Plugin.define({
           content,
         );
       }
-      if (effectiveBrainUpdatesConfig.enabled) {
+      if (policy.maintenance) {
         content = await maybeAppendBrainUpdateReminder(
           {
             config: effectiveBrainUpdatesConfig,

@@ -118,3 +118,40 @@ test("wires the enabled Brain-update threshold through the preamble hook", async
   await hook(reminded);
   expect(reminded.system[0]?.text).toContain("<vcc-brain-brain-update-reminder>");
 });
+
+test("does not append the brain-update reminder for an agent that opts out of maintenance", async () => {
+  seedBrain();
+  const sessionHook = vi.fn();
+  const context = {
+    location: { directory: "/project" },
+    options: {
+      "vcc-brain": {
+        brainUpdates: { enabled: true, toolCallThreshold: 25 },
+        agents: { reviewer: { maintenance: false } },
+      },
+    },
+    command: {
+      list: () => Promise.resolve({ data: [], location: { directory: "/project" } }),
+      transform: vi.fn(),
+    },
+    rpc: { register: vi.fn(() => Promise.resolve({ events: { emit: emitToast } })) },
+    session: { hook: sessionHook },
+  } as unknown as Context;
+
+  await VccBrainPlugin.setup(context);
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: {
+    sessionID: string;
+    agent: string;
+    system: { type: string; text: string }[];
+    messages: unknown[];
+  }) => Promise<void>;
+
+  const event = {
+    sessionID: SESSION,
+    agent: "reviewer",
+    system: [],
+    messages: completedMessages(25),
+  };
+  await hook(event);
+  expect(event.system[0]?.text).toEqual("operator preamble");
+});
