@@ -14,7 +14,7 @@ import {
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import packageJson from "../package.json" with { type: "json" };
-import { piAgentKeys, resolvePiAgentPolicy } from "./agents.ts";
+import { resolvePiAgentPolicy } from "./agents.ts";
 import { loadPiBrainConfigs } from "./brain-config.ts";
 import { registerCommands } from "./commands.ts";
 import { registerPiCompactionShaping } from "./compaction-shaping.ts";
