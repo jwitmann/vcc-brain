@@ -181,6 +181,24 @@ Opt-in nudge to record durable knowledge — never an automatic Brain writer. Di
 
 The adapter counts distinct completed tool calls since the last Brain change and appends one static reminder on the first request crossing the threshold. The reminder names no content and requires no edit: when nothing durable emerged, the agent makes none. A Brain change resets the baseline without reminding, and later crossings stay quiet until the Brain moves again.
 
+### Per-Agent Preamble Policy
+
+Optional overrides controlling which agents receive the memory context and the brain-update maintenance reminder, plus agent-specific guidance. With no `agents` block, every agent receives today's preamble unchanged — existing configs work as-is.
+
+```jsonc
+{
+  "agents": {
+    "my-custom-agent": { "maintenance": false },
+    "default": {
+      "guidance": ["Follow the project's error-handling conventions."],
+      "guidanceFiles": ["docs/team-notes.md"]
+    }
+  }
+}
+```
+
+Entries match the OpenCode agent ID; `default` applies to every agent without its own entry, and is itself optional. `memoryContext: false` withholds the memory content — and its load-failure diagnostic too, since the agent had nothing to use. `maintenance: false` withholds the brain-update reminder. `guidance` is inline text (a string or array of strings); `guidanceFiles` are project-relative paths read at injection time. Combined guidance is capped at 8000 characters. Prefer `<project>/.vcc-brain/config.json` (flat block names); the plugin-`options` form under `vcc-brain` sets organization-wide defaults instead, and the project file wins on conflict. An invalid block warns once and falls back to defaults.
+
 ### Cross-Session Recall
 
 Beyond the curated Brain, the agent can search the raw text of past sessions. `vcc-brain-search-sessions` takes keywords and returns matching turns with their stored session ids; `vcc-brain-recall-session` restores one indexed session's full turns by id, optionally a single turn by sequence number. Same-conversation lookup stays on the `vcc-brain-recall` / `vcc-brain-search` snapshot tools; the cross-session pair never reads the live session.

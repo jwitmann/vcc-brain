@@ -181,6 +181,8 @@ When project truth changes, the agent updates the canonical file instead of addi
   <img src="docs/assets/change-the-loop.png" alt="The memory-aware agentic loop: consult the brain, build, update the brain">
 </p>
 
+You can scope what each agent receives: on OpenCode, DeepSeek, and Pi, an optional `agents` block controls per agent whether it gets the memory context and the brain-update reminder, plus agent-specific guidance text or files. Agents without an entry — or with no `agents` block at all — receive today's preamble unchanged. See [OpenCode](docs/harnesses/opencode-v2.md#per-agent-preamble-policy), [DeepSeek](docs/harnesses/deepseek.md#per-agent-preamble-policy), [Pi](docs/harnesses/pi.md#per-agent-preamble-policy).
+
 ### Everyday Workflow
 
 1. Give the agent normal development work.

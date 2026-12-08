@@ -72,6 +72,24 @@ Configuration is per project via `<project>/.vcc-brain/config.json`, using the s
 
 Present fields merge over the profile defaults, so a project can flip one knob and inherit the rest. Invalid blocks warn once and fall back; unreadable files fall back silently. Brain-update reminders and preamble refreshes follow the same gates as the OpenCode adapter (fingerprint-era quiet, cold-cache timing) and fail closed without a Brain.
 
+### Per-Agent Preamble Policy
+
+Optional overrides controlling which agents receive the memory context and the brain-update maintenance reminder, plus agent-specific guidance. With no `agents` block, every agent receives today's preamble unchanged — existing configs work as-is.
+
+```jsonc
+{
+  "agents": {
+    "subagent": { "maintenance": false },
+    "default": {
+      "guidance": ["Follow the project's error-handling conventions."],
+      "guidanceFiles": ["docs/team-notes.md"]
+    }
+  }
+}
+```
+
+Entries match the agent preset name, falling back to `main` for the primary agent and `subagent` for delegated children; `default` applies to every agent without its own entry, and is itself optional. `memoryContext: false` withholds the memory content — and its load-failure diagnostic too, since the agent had nothing to use. `maintenance: false` withholds the brain-update reminder. `guidance` is inline text (a string or array of strings); `guidanceFiles` are project-relative paths read at injection time. Combined guidance is capped at 8000 characters. Configure in `<project>/.vcc-brain/config.json` using the flat block names; present fields merge over the profile defaults. An invalid block warns once and falls back to defaults.
+
 ### Cross-Session Recall
 
 Beyond the curated Brain, the agent can search the raw text of past sessions. `vcc-brain-search-sessions` takes keywords and returns matching turns with their stored session ids; `vcc-brain-recall-session` restores one indexed session's full turns by id, optionally a single turn by sequence number. Use `vcc-brain-search` for the current conversation; the cross-session pair never reads the live session.

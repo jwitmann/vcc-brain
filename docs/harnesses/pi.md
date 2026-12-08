@@ -46,6 +46,26 @@ VCC Brain on Pi ships deterministic verbatim compaction: when context pressure t
 
 Coexistence with the third-party [pi-tuck](https://github.com/galyavin/pi-tuck) extension (deterministic cuts plus `tuck_recall`) is automatic: when pi-tuck is installed, VCC Brain holsters its own override and defers to it, logging receipts only. Standalone, VCC Brain compacts on its own. Either way the per-session `vcc-brain-recall` / `vcc-brain-search` tools recover pre-cut content, and `vcc-brain-search-sessions` / `vcc-brain-recall-session` search across sessions. There is no mode key: pi-tuck detection above is the only ownership signal, and a stale `mode` key in a config is ignored.
 
+### Per-Agent Preamble Policy
+
+Optional overrides controlling which agents receive the memory context and the brain-update maintenance reminder, plus agent-specific guidance. With no `agents` block, every agent receives today's preamble unchanged — existing configs work as-is.
+
+```jsonc
+{
+  "vcc-brain": {
+    "agents": {
+      "subagent": { "maintenance": false },
+      "default": {
+        "guidance": ["Follow the project's error-handling conventions."],
+        "guidanceFiles": ["docs/team-notes.md"]
+      }
+    }
+  }
+}
+```
+
+Entries match the session class: `main` for interactive sessions, `subagent` for headless (`--no-session`) processes and forks or clones carrying a parent session; `default` applies to every agent without its own entry, and is itself optional. `memoryContext: false` withholds the memory content — and its load-failure diagnostic too, since the agent had nothing to use. `maintenance: false` withholds the brain-update reminder. `guidance` is inline text (a string or array of strings); `guidanceFiles` are project-relative paths read at injection time. Combined guidance is capped at 8000 characters. Configure in the `vcc-brain` object in `~/.pi/agent/settings.json`. An invalid block throws at startup, so fix the reported key rather than working around it.
+
 ### Troubleshooting
 
 - No VCC Brain footer: the extension did not load. Rerun `vcc-brain-helper install pi` and start a new session.
