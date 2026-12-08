@@ -1,20 +1,21 @@
-# Review artifact — DeepSeek parity sections for refresh and nudges (2026-12-08)
+# Review artifact — Pi/DeepSeek docs parity (2026-12-08)
 
 ## Scope (this session)
 
-- `docs/harnesses/deepseek.md` — new `Preamble Refresh` section (assemble-hook evaluation, fingerprint-move gate, host cache-usage cold check, host-measured floor from token meter, post-compaction bypass, receipts, warn-once fallback) and new `Brain Updates` section (tool/call + tool/result join counting, fingerprint-era baseline, one reminder per era, per-agent maintenance gating, best-effort receipts, warn-once fallback).
-- `README.md` — Refresh and Nudges bullets gain the DeepSeek links; all five feature bullets now link every harness that ships the feature.
-- No product code touched.
+- `docs/harnesses/pi.md` — new `Cross-Session Recall` section (helper-subprocess pathway, peers scope, local-only index, 30-day retention, `[no-recall]` opt-out); new `Preamble Refresh` section (per-context-event evaluation, fingerprint gate, always-pass cold-cache gate, size floor with post-compaction bypass); new `Brain Updates` section (join-based call counting with own-tool exclusion, one-shot non-cached reminder, per-agent maintenance gating); new `Per-Agent Preamble Policy` section from the earlier pass.
+- `docs/harnesses/deepseek.md` — new `Preamble Refresh` section (assemble-hook evaluation, host cache-usage cold check, host-measured floor, post-compaction bypass); new `Brain Updates` section (tool/call + tool/result join counting, fingerprint-era baseline, best-effort receipts); new `Per-Agent Preamble Policy` section from the earlier pass.
+- `README.md` — feature-list bullets for Context Management, Preamble Refresh, Brain-Update Nudges, Cross-Session Recall, and Per-Agent Preamble Policy now link every harness that ships the feature; one How-It-Works paragraph describing the per-agent policy.
+- No product code touched in this session.
 
 ## Review battery
 
 | Reviewer | Session | Status | Outcome |
 |----------|---------|--------|---------|
-| style-enforcer | n/a (inline) | reported | Clean: section shape and config-example style mirror the file's existing sections |
-| pattern-guardian | n/a (inline) | reported | Clean: claims sourced from `packages/deepseek/src/refresh.ts` and `brain-updates.ts` header comments plus `config.ts` defaults; no OpenCode wording where DSH deviates |
-| code-reviewer | n/a (inline) | reported | Clean: gate order, bypass, join-counting, and fallback behavior all match source |
+| style-enforcer | n/a (docs-only cadence) | reported | Clean: `###` headers, backticks for keys/paths, no tables, prose matches each file's conventions |
+| pattern-guardian | n/a (docs-only cadence) | reported | Clean: Pi claims sourced from `packages/pi/src/refresh.ts` + `brain-config.ts`; DSH claims from `packages/deepseek/src/refresh.ts` + `brain-updates.ts` + `config.ts`; no OpenCode wording copied where the adapter deviates |
+| code-reviewer | n/a (docs-only cadence) | reported | Clean: floor/bypass, counting rules, fallback vs fail-loud behavior, and identity keys all match source |
+| test-grounder | n/a (docs-only cadence) | N/A | Docs-only batch: no behavioral change, nothing to ground in tests |
 
 ## Verification
 
-- `bun run lint:md` → 0 issues in 120 files.
-- Docs-only batch: full code gate N/A.
+- `bun run lint:md` → 0 issues in 120 files (final tree, clean working tree).
