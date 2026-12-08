@@ -5,6 +5,16 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.15.4] - 2026-12-08
+
+### Features
+
+- install VCC engine alongside brain plugin with --with-vcc ([`aae3059`](https://github.com/jwitmann/vcc-brain/commit/aae3059c1c377f8af4625452f0d6574cb0a79cac))
+
+### Documentation
+
+- document --with-vcc engine co-install ([`d0b0987`](https://github.com/jwitmann/vcc-brain/commit/d0b0987c23f38fbda207ba45c3db8b540ed18711))
+
 ## [v1.15.3] - 2026-12-02
 
 ### Other

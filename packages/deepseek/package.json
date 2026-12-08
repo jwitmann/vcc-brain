@@ -1,6 +1,6 @@
 {
   "name": "@jwitmann/vcc-brain-deepseek",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "VCC Brain adapter for DeepSeek Harness.",
   "license": "BSD-3-Clause",
   "author": "jwitmann",

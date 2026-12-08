@@ -5,6 +5,16 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v2.10.3] - 2026-12-08
+
+### Features
+
+- detect engine model tools vcc_recall/vcc_search ([`ff6d8ea`](https://github.com/jwitmann/vcc-brain/commit/ff6d8eacb9a2abc0150f87fe805ce01977ed663d))
+
+### Documentation
+
+- document --with-vcc engine co-install ([`d0b0987`](https://github.com/jwitmann/vcc-brain/commit/d0b0987c23f38fbda207ba45c3db8b540ed18711))
+
 ## [v2.10.2] - 2026-12-02
 
 ### Fixes
