@@ -24,6 +24,7 @@ coverage/
 .cache/
 /opencode.jsonc
 /.dev-framework/runtime-status.json
+/.dev-framework/review.md
 /.vcc-brain-shared/references/
 /.operator-shared/references/
 /.opencode/opencode.json
