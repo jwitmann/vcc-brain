@@ -18,8 +18,10 @@ import {
   ensureRecallIndexPaths,
   fingerprintBytes,
   insertTurns,
+  isSqliteBusyError,
   openDatabase,
   purgeForgottenTurns,
+  RECALL_INDEX_BUSY_TIMEOUT_MS,
   RECALL_INDEX_SCHEMA,
   RECALL_RETENTION_MS,
   readForgottenIds,
@@ -27,6 +29,7 @@ import {
   storedFileHash,
 } from "./store.ts";
 
+export type { SqliteDatabase };
 // Re-exported so existing importers (`query.ts`, fixture tests) keep one
 // import site while the implementation lives in `store.ts`.
 export {
@@ -35,11 +38,12 @@ export {
   ensureRecallIndexPaths,
   fingerprintBytes,
   insertTurns,
+  isSqliteBusyError,
   openDatabase,
+  RECALL_INDEX_BUSY_TIMEOUT_MS,
+  RECALL_RETENTION_MS,
   storedFileHash,
 };
-export type { SqliteDatabase };
-export { RECALL_RETENTION_MS };
 
 export const RECALL_INDEX_DIR_NAME = "recall-index";
 export const RECALL_INDEX_FILE_NAME = "index.sqlite";
@@ -169,7 +173,10 @@ export const syncDshIndex = Effect.fn("syncDshIndex")(function* (
       filesRead += 1;
       const kept = result.success.records.filter(record => !forgotten.has(record.sessionId));
       turnsIndexed += kept.length;
-      db.exec("BEGIN");
+      // IMMEDIATE: take the write lock up front so `busy_timeout` waits on
+      // acquisition instead of failing on a mid-transaction lock upgrade
+      // when a second helper syncs concurrently.
+      db.exec("BEGIN IMMEDIATE");
       try {
         insertTurns(db, kept, entry.path);
         db.prepare("INSERT OR REPLACE INTO files (path, hash, indexed_at) VALUES (?, ?, ?)").run(

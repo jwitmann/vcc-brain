@@ -32,6 +32,7 @@ import {
   insertTurns,
   openDatabase,
   purgeForgottenTurns,
+  RECALL_INDEX_BUSY_TIMEOUT_MS,
   RECALL_RETENTION_MS,
   readForgottenIds,
   type SqliteDatabase,
@@ -141,6 +142,14 @@ export const openSourceDb = Effect.fn("openSourceDb")(function* (path: string) {
     return yield* new OpencodeError({ file: path, reason: "unreadable" });
   }
   try {
+    // Reads contend with the running OpenCode writer when its db is not in
+    // WAL mode: wait instead of failing the sync (and therefore the read).
+    // Best-effort on a read-only handle — a rejected PRAGMA never fails ingestion.
+    try {
+      db.exec(`PRAGMA busy_timeout=${RECALL_INDEX_BUSY_TIMEOUT_MS}`);
+    } catch {
+      // Ignore; the indexed reads below still attempt normally.
+    }
     const names = tableNames(db);
     if (!names.has("session_v2") || !names.has("session_message")) {
       db.close();
@@ -372,7 +381,10 @@ function syncOneOpencodeDb(
   // minutes under the agent sandbox, while a single commit is milliseconds.
   // All-or-nothing per db — a crash leaves zero new rows, and the absent
   // fingerprints make the next run redo the work.
-  db.exec("BEGIN");
+  // IMMEDIATE takes the RESERVED lock up front so a concurrent helper waits
+  // under `busy_timeout` on acquisition instead of deadlocking on a
+  // SHARED→EXCLUSIVE upgrade mid-transaction.
+  db.exec("BEGIN IMMEDIATE");
   try {
     for (const session of listSessions(source)) {
       const key = opencodeSourceKey(source.path, session.id);

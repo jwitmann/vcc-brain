@@ -514,3 +514,77 @@ test("an oversized single-seq group returns whole with no phantom continuation",
   // The group ends exactly at toSeq: no continuation outside the range.
   expect(capped.output).not.toContain("next fromSeq");
 }, 60000);
+
+test("exact session-id query finds the session across projects", async () => {
+  const targetId = "ses_target0123456789abcdef";
+  writeSession("s", "aaaaaaaa-1111-2222-3333-444444444444", [
+    header(targetId, "/projA"),
+    userMessage(1, NOW - DAY, "atlas decision kept in the target session"),
+  ]);
+  writeSession("s", "bbbbbbbb-1111-2222-3333-444444444444", [
+    header("mentioner1", "/projB"),
+    userMessage(1, NOW - DAY, `triage note references ${targetId} for follow-up`),
+  ]);
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncDshIndex(paths, sessions, NOW));
+  // Searching from the *other* project: before the fix the target is
+  // out-of-scope and only the mentioner ranks; the exact-id path must lead.
+  const result = await run(
+    queryRecall(
+      paths,
+      sessions,
+      {
+        keywords: [targetId],
+        project: "projB",
+        peers: [],
+        now: NOW,
+      },
+      join(directory, "home"),
+    ),
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.hits.length).toBeGreaterThan(0);
+  expect(result.hits[0]?.record.sessionId).toBe(`dsh:${targetId}`);
+}, 15_000);
+
+test("recall resolves a bare session id to its prefixed rows", async () => {
+  writeSession("s", "cccccccc-1111-2222-3333-444444444444", [
+    header("ses_bare0123456789abcdef", "/proj"),
+    userMessage(1, NOW - DAY, "bare recall target turn"),
+  ]);
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncDshIndex(paths, sessions, NOW));
+  const result = await run(
+    recallSessionTurns(
+      paths,
+      sessions,
+      "ses_bare0123456789abcdef",
+      null,
+      NOW,
+      join(directory, "home"),
+    ),
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("bare recall target turn");
+}, 15_000);
+
+test("index connections carry a busy timeout and busy errors are detected", async () => {
+  const { isSqliteBusyError, openDatabase, RECALL_INDEX_BUSY_TIMEOUT_MS } = await import(
+    "../src/commands/recall-cross/index.ts"
+  );
+  expect(RECALL_INDEX_BUSY_TIMEOUT_MS).toBeGreaterThan(0);
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncDshIndex(paths, sessions, NOW));
+  const db = await openDatabase(paths.sqlite);
+  try {
+    const row = db.prepare("PRAGMA busy_timeout").get() as Record<string, unknown>;
+    const values = Object.values(row ?? {});
+    expect(values.some(value => value === RECALL_INDEX_BUSY_TIMEOUT_MS)).toBe(true);
+  } finally {
+    db.close();
+  }
+  expect(isSqliteBusyError(new Error("database is locked"))).toBe(true);
+  expect(isSqliteBusyError({ code: "SQLITE_BUSY" })).toBe(true);
+  expect(isSqliteBusyError(new Error("no such table: turns"))).toBe(false);
+  expect(isSqliteBusyError(null)).toBe(false);
+}, 15_000);

@@ -420,7 +420,9 @@ export const syncPiIndex = Effect.fn("syncPiIndex")(function* (
       const kept = result.success.records.filter(record => !forgotten.has(record.sessionId));
       filesRead += 1;
       turnsIndexed += kept.length;
-      db.exec("BEGIN");
+      // IMMEDIATE: same concurrency rationale as the DSH per-file txn —
+      // fail on acquisition under `busy_timeout`, never on upgrade.
+      db.exec("BEGIN IMMEDIATE");
       try {
         insertTurns(db, kept, source);
         recordFileFingerprint(db, source, hash, mtimeMs, size, now);

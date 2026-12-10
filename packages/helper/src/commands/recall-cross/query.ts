@@ -6,6 +6,8 @@
 // BM25 order; core `rankRecall` applies the single final ordering.
 
 import {
+  cutExcerpt,
+  DEFAULT_RECALL_CROSS_TOP_N,
   RECALL_CROSS_EXCERPT_HEADER,
   rankRecall,
 } from "@jwitmann/vcc-brain-core/recall-cross/ranking";
@@ -22,6 +24,7 @@ import { normalizeProject } from "./dsh.ts";
 import {
   coerceNumber,
   ensureRecallIndexPaths,
+  isSqliteBusyError,
   openDatabase,
   type RecallIndexPaths,
   recallIndexPaths,
@@ -126,7 +129,18 @@ const syncOpencodeForQuery = Effect.fn("syncOpencodeForQuery")(function* (
     }
     return null;
   }
-  yield* syncOpencodeIndex(paths, opencodeDbPaths ?? defaultOpencodeDbPaths(home), now);
+  // Lock-tolerant: a concurrent helper holding the write txn must not fail
+  // this read. `busy_timeout` makes the sync wait; when it still loses
+  // (long backfill, slow sandbox), serve the stale index instead of failing.
+  const synced = yield* Effect.result(
+    syncOpencodeIndex(paths, opencodeDbPaths ?? defaultOpencodeDbPaths(home), now),
+  );
+  if (synced._tag === "Failure") {
+    if (isSqliteBusyError(synced.failure)) {
+      return null;
+    }
+    return yield* Effect.fail(synced.failure);
+  }
   return null;
 });
 
@@ -232,6 +246,121 @@ function carriesFallbackSignals(keywords: readonly string[]): boolean {
   return keywords.some(keyword => keyword.trim().length <= 1 || /[^\p{L}\p{N}\s]/u.test(keyword));
 }
 
+// Exact session-id lookup: `rankRecall` scores `record.text` only and drops
+// out-of-scope rows, so a query for `ses_…` (or `opencode:ses_…`) otherwise
+// returns the sessions that *mention* the id while the session itself stays
+// invisible — exactly the incident triage failure. A single token that looks
+// like a session id therefore bypasses both text scoring and the scope
+// filter: ids are globally unique, so scope must never hide them.
+// Bare ids expand to every harness prefix (`dsh:`, `opencode:`, `pi:`);
+// an explicit `--harness` narrows the expansion. Multi-keyword queries
+// keep the text path only — one extra full-scan equality check per
+// single-word query is the bounded cost (CANDIDATE_LIMIT narrow ids first,
+// wide rows point-fetched via `fetchOrdered` like every other path).
+const EXACT_ID_HARNESS_PREFIXES = ["dsh", "opencode", "pi"] as const;
+
+function looksLikeSessionId(token: string): boolean {
+  if (/^(dsh|opencode|pi):\S+$/.test(token)) {
+    return true;
+  }
+  if (/^ses_[A-Za-z0-9_-]+$/.test(token)) {
+    return true;
+  }
+  if (/^[0-9a-fA-F-]{8,}$/.test(token) && /[0-9]/.test(token)) {
+    return true;
+  }
+  return token.length >= 20 && /^\S+$/.test(token);
+}
+
+function exactIdSessionIds(
+  token: string,
+  harness: RecallHarness | "all" | undefined,
+): readonly string[] | null {
+  if (!looksLikeSessionId(token)) {
+    return null;
+  }
+  const prefixed = token.match(/^(dsh|opencode|pi):(\S+)$/);
+  if (prefixed !== null) {
+    const [, prefix] = prefixed;
+    if (harness !== undefined && harness !== "all" && harness !== prefix) {
+      return null;
+    }
+    return [token];
+  }
+  if (harness !== undefined && harness !== "all") {
+    return [`${harness}:${token}`];
+  }
+  return [token, ...EXACT_ID_HARNESS_PREFIXES.map(prefix => `${prefix}:${token}`)];
+}
+
+export function exactIdCandidates(
+  db: SqliteDatabase,
+  keywords: readonly string[],
+  harness: RecallHarness | "all" | undefined,
+): SessionRecord[] {
+  const terms = keywords.map(keyword => keyword.trim()).filter(term => term !== "");
+  if (terms.length !== 1) {
+    return [];
+  }
+  const ids = exactIdSessionIds(terms[0] as string, harness);
+  if (ids === null) {
+    return [];
+  }
+  let rows: unknown[];
+  try {
+    rows = db
+      .prepare(
+        `SELECT rowid AS rowid FROM turns WHERE session_id IN (${ids.map(() => "?").join(",")}) ORDER BY CAST(seq AS INTEGER) ASC LIMIT ${CANDIDATE_LIMIT}`,
+      )
+      .all(...ids) as unknown[];
+  } catch {
+    return [];
+  }
+  return collectRecords(fetchOrdered(db, rows as readonly unknown[]));
+}
+
+// Resolve the stored id for a recall pull. The index keys every row by the
+// harness-prefixed id (`opencode:ses_…`), but triage pastes the bare id.
+// Exact match first (zero extra cost on the common path); on `not-found`
+// with a bare id, probe the harness-prefixed variants before giving up.
+function resolveRecallSessionId(db: SqliteDatabase, sessionId: string): string {
+  if (sessionId.includes(":")) {
+    return sessionId;
+  }
+  const direct = db.prepare("SELECT 1 AS x FROM turns WHERE session_id = ? LIMIT 1").get(sessionId);
+  if (direct !== undefined) {
+    return sessionId;
+  }
+  for (const prefix of EXACT_ID_HARNESS_PREFIXES) {
+    const candidate = `${prefix}:${sessionId}`;
+    const found = db
+      .prepare("SELECT 1 AS x FROM turns WHERE session_id = ? LIMIT 1")
+      .get(candidate);
+    if (found !== undefined) {
+      return candidate;
+    }
+  }
+  return sessionId;
+}
+
+// Await a sync Effect but survive lock contention: `busy_timeout` already
+// makes the loser wait; when it still loses, the read proceeds on the
+// stale index instead of failing. Non-busy failures rethrow — a corrupt
+// store must stay loud, only contention degrades gracefully.
+function tolerateSyncBusy<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A | null, E, R> {
+  return Effect.result(effect).pipe(
+    Effect.flatMap(result => {
+      if (result._tag === "Success") {
+        return Effect.succeed(result.success as A | null);
+      }
+      if (isSqliteBusyError(result.failure)) {
+        return Effect.succeed(null);
+      }
+      return Effect.fail(result.failure as E);
+    }),
+  );
+}
+
 export function searchCandidates(
   db: SqliteDatabase,
   keywords: readonly string[],
@@ -291,10 +420,10 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
   }
   const scope = querySyncScope(options.harness);
   if (scope.dsh) {
-    yield* syncDshIndex(paths, sessionsRoot, options.now);
+    yield* tolerateSyncBusy(syncDshIndex(paths, sessionsRoot, options.now));
   }
   if (scope.pi) {
-    yield* syncPiIndex(paths, defaultPiSessionsRoot(home), options.now);
+    yield* tolerateSyncBusy(syncPiIndex(paths, defaultPiSessionsRoot(home), options.now));
   }
   const opencodeError = yield* syncOpencodeForQuery(
     paths,
@@ -309,23 +438,43 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
   const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
   try {
     const { records } = searchCandidates(db, options.keywords, options.harness);
-    if (records.length === 0) {
+    // Exact-id rows bypass text scoring and the scope filter (ids are
+    // globally unique): they lead, text hits follow deduped. Without this
+    // the incident session itself loses to its own mentioners.
+    const exactRecords = exactIdCandidates(db, options.keywords, options.harness);
+    if (records.length === 0 && exactRecords.length === 0) {
       return { exitCode: 0 as const, output: "No matching turns.", hits: [] as const };
     }
+    const topN = options.topN ?? DEFAULT_RECALL_CROSS_TOP_N;
+    const exactHits: RecallHit[] = exactRecords.slice(0, Math.max(0, topN)).map(record => ({
+      record,
+      score: Number.MAX_SAFE_INTEGER,
+      excerpt: cutExcerpt(record.text, options.keywords),
+    }));
+    const exactPointers = new Set(exactHits.map(hit => hit.record.pointer));
     const hits = rankRecall(
       records,
       {
         keywords: options.keywords,
         scope: { project: options.project, peers: options.peers },
         harness: options.harness,
-        topN: options.topN,
+        topN,
       },
       options.now,
     );
-    if (hits.length === 0) {
+    const merged = [...exactHits];
+    for (const hit of hits) {
+      if (merged.length >= Math.max(0, topN)) {
+        break;
+      }
+      if (!exactPointers.has(hit.record.pointer)) {
+        merged.push(hit);
+      }
+    }
+    if (merged.length === 0) {
       return { exitCode: 0 as const, output: "No matching turns in scope.", hits: [] as const };
     }
-    return { exitCode: 0 as const, output: hits.map(renderHit).join("\n"), hits };
+    return { exitCode: 0 as const, output: merged.map(renderHit).join("\n"), hits: merged };
   } finally {
     db.close();
   }
@@ -370,14 +519,14 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
   }
   const scope = recallSyncScope(sessionId);
   if (scope.dsh) {
-    yield* syncDshIndex(paths, sessionsRoot, now);
+    yield* tolerateSyncBusy(syncDshIndex(paths, sessionsRoot, now));
   }
   // Pi ingest is cheap JSONL (same rationale as the unconditional query
   // sync above): bare unprefixed ids sync Pi too, so a fresh Pi session
   // recalled by raw id cannot miss. The Opencode branch below stays
   // cold-gated for the sqlite backfill cost.
   if (scope.pi) {
-    yield* syncPiIndex(paths, defaultPiSessionsRoot(home), now);
+    yield* tolerateSyncBusy(syncPiIndex(paths, defaultPiSessionsRoot(home), now));
   }
   if (scope.opencode) {
     const opencodeError = yield* syncOpencodeForQuery(
@@ -393,12 +542,15 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
   }
   const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
   try {
+    // Bare ids (`ses_…`) resolve to their stored prefixed form so triage
+    // pastes work without guessing the harness prefix.
+    const storedId = resolveRecallSessionId(db, sessionId);
     if (selection !== null && selection.kind === "single") {
       const rows = db
         .prepare(
           `SELECT ${SELECT_COLUMNS} FROM turns WHERE session_id = ? AND CAST(seq AS INTEGER) = ? ORDER BY timestamp ASC, CAST(seq AS INTEGER) ASC LIMIT 200`,
         )
-        .all(sessionId, selection.seq);
+        .all(storedId, selection.seq);
       const records = collectRecords(rows);
       if (records.length === 0) {
         return { exitCode: 0 as const, output: "not-found" };
@@ -414,7 +566,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
     // Unspecified pulls carry no lower bound: harness seqs are not all
     // 1-based (OpenCode starts at 0), and the legacy unbounded pull
     // returned every row. Only explicit ranges filter.
-    const rangeParams: unknown[] = [sessionId];
+    const rangeParams: unknown[] = [storedId];
     let rangeSql = `SELECT ${SELECT_COLUMNS} FROM turns WHERE session_id = ?`;
     if (fromSeq !== null) {
       rangeSql += " AND CAST(seq AS INTEGER) >= ?";
@@ -436,7 +588,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
     }
     const totalRow = db
       .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ?")
-      .get(sessionId);
+      .get(storedId);
     const total = isRecord(totalRow) ? coerceNumber(totalRow.n) : 0;
     const truncated = records.length > RECALL_DEFAULT_PAGE_SIZE;
     let shown = truncated ? records.slice(0, RECALL_DEFAULT_PAGE_SIZE) : records;
@@ -459,12 +611,12 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
           .prepare(
             `SELECT ${SELECT_COLUMNS} FROM turns WHERE session_id = ? AND CAST(seq AS INTEGER) = ? ORDER BY timestamp ASC`,
           )
-          .all(sessionId, boundary);
+          .all(storedId, boundary);
         shown = collectRecords(groupRows);
         // Only advertise a continuation when a later row exists inside the
         // requested range: a terminal group (or one ending at toSeq) must
         // not send the caller to an empty page.
-        const laterParams: unknown[] = [sessionId, boundary];
+        const laterParams: unknown[] = [storedId, boundary];
         let laterSql = "SELECT 1 AS x FROM turns WHERE session_id = ? AND CAST(seq AS INTEGER) > ?";
         if (toSeq !== null) {
           laterSql += " AND CAST(seq AS INTEGER) <= ?";
@@ -483,8 +635,8 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
     );
     const footer =
       Number.isFinite(min) && Number.isFinite(max)
-        ? `[${sessionId} range ${min}-${max} of ${total}${nextFromSeq !== null ? `, next fromSeq=${nextFromSeq}` : ""}]`
-        : `[${sessionId} range ? of ${total}]`;
+        ? `[${storedId} range ${min}-${max} of ${total}${nextFromSeq !== null ? `, next fromSeq=${nextFromSeq}` : ""}]`
+        : `[${storedId} range ? of ${total}]`;
     return { exitCode: 0 as const, output: `${blocks.join("\n\n")}\n\n${footer}` };
   } finally {
     db.close();

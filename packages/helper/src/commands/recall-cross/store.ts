@@ -20,6 +20,55 @@ import type { RecallIndexPaths } from "./index.ts";
 // cutoff (evaluated at sync time) are deleted. One spelling only.
 export const RECALL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
+// Writer wait budget for the shared index. Every helper process opens its
+// own connection and every query/recall syncs before reading, so two agents
+// syncing at once is routine, not exceptional. Without a busy timeout the
+// second writer fails immediately with `SQLITE_BUSY` ("database is locked")
+// and the whole read fails with it. 5s lets the loser wait out the
+// winner's short commit instead of failing a read-only operation.
+export const RECALL_INDEX_BUSY_TIMEOUT_MS = 5000;
+
+// True when an Effect failure (or thrown value) is SQLite lock contention.
+// Inspects `message`, `code`, and one level of `cause`/`error` wrapping:
+// Effect surfaces sync throws as `UnknownException` wrappers, so the marker
+// is rarely the top-level value. Conservative on purpose — only the two
+// SQLite busy markers match, everything else rethrows.
+export function isSqliteBusyError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  const queue: unknown[] = [error];
+  for (let at = 0; at < queue.length && at < 8; at += 1) {
+    const current = queue[at];
+    if (typeof current === "string") {
+      if (/SQLITE_BUSY|database is locked/i.test(current)) {
+        return true;
+      }
+      continue;
+    }
+    if (current === null || typeof current !== "object" || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+    const record = current as Record<string, unknown>;
+    if (
+      typeof record.message === "string"
+      && /SQLITE_BUSY|database is locked/i.test(record.message)
+    ) {
+      return true;
+    }
+    if (typeof record.code === "string" && /SQLITE_BUSY/i.test(record.code)) {
+      return true;
+    }
+    if (
+      typeof record.reason === "string"
+      && /SQLITE_BUSY|database is locked/i.test(record.reason)
+    ) {
+      return true;
+    }
+    queue.push(record.cause, record.error);
+  }
+  return false;
+}
+
 // Defensive coercion: a corrupt row must never crash a sync.
 export function coerceText(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -49,7 +98,13 @@ export async function openDatabase(path: string): Promise<SqliteDatabase> {
   // commit: an unclean shutdown may lose the last commits, but the index
   // is a rebuildable cache (corrupt/unreadable still reads as cold and
   // re-syncs), so durability beyond the checkpoint is not required.
+  // `busy_timeout` is the concurrency half of WAL: WAL lets readers and
+  // writers coexist, but writers still serialize — the second writer must
+  // wait, not fail. Every query/recall syncs before reading, so concurrent
+  // agents collide routinely; without this the loser fails a read-only
+  // operation with "database is locked".
   db.exec("PRAGMA journal_mode=WAL");
+  db.exec(`PRAGMA busy_timeout=${RECALL_INDEX_BUSY_TIMEOUT_MS}`);
   db.exec("PRAGMA synchronous=NORMAL");
   return db;
 }
@@ -83,7 +138,9 @@ export const ensureRecallIndexPaths = Effect.fn("ensureRecallIndexPaths")(functi
     try {
       // One transaction: autocommit-per-statement fsyncs stall under
       // suite load, and a crash mid-DDL must not leave partial tables.
-      db.exec("BEGIN");
+      // IMMEDIATE takes the write lock up front so the timeout above
+      // applies to lock acquisition, not to a mid-transaction upgrade.
+      db.exec("BEGIN IMMEDIATE");
       db.exec(RECALL_INDEX_SCHEMA);
       db.exec("COMMIT");
     } finally {
