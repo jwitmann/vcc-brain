@@ -1,6 +1,6 @@
 {
   "name": "@jwitmann/vcc-brain-helper",
-  "version": "1.16.0",
+  "version": "1.16.1",
   "description": "Installation and setup CLI for VCC Brain",
   "license": "BSD-3-Clause",
   "author": "jwitmann",

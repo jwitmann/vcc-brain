@@ -5,6 +5,12 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.16.1] - 2026-12-10
+
+### Fixes
+
+- tolerate index lock contention and resolve exact session IDs ([`8236536`](https://github.com/jwitmann/vcc-brain/commit/823653665a87273244de6a7845ca55e50e5943e9))
+
 ## [v1.16.0] - 2026-12-08
 
 ### Other
