@@ -80,7 +80,7 @@ Entries match the session class: `main` for interactive sessions, `subagent` for
 
 ### Cross-Session Recall
 
-Beyond the curated Brain, the agent can search the raw text of past sessions. `vcc-brain-search-sessions` takes keywords and returns matching turns with their stored session ids; `vcc-brain-recall-session` restores one indexed session's full turns by id, optionally a single turn by sequence number. Use `vcc-brain-search` for the current conversation; the cross-session pair never reads the live session.
+Beyond the curated Brain, the agent can search the raw text of past sessions. `vcc-brain-search-sessions` takes keywords and returns matching turns with their stored session ids; `vcc-brain-recall-session` restores one indexed session's full turns by id, optionally a single turn by sequence number. Use `vcc-brain-search` for the current conversation; the cross-session pair never reads the live session. A bare session id, with or without its harness prefix, resolves directly to that session.
 
 Search scope is the calling session's project plus mutual peers; out-of-scope sessions are excluded, not downranked. Ask the agent to run `vcc-brain-helper recall-cross index` once to warm the machine-wide index. The index lives local-only under `~/.vcc-brain/state/recall-index/` (directory `0700`, file `0600`) with 30-day retention, and the agent can explicitly forget a superseded session. Sessions carrying exactly the title `[no-recall]` are never indexed. On Pi the tools shell out to the Helper instead of reading the store in-process (`VCC_BRAIN_HELPER_BIN` overrides the binary).
 
