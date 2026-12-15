@@ -2,9 +2,9 @@
 
 VCC Brain gives DeepSeek Harness durable project and user context maintained by agents as readable Markdown.
 
-## Install
+### Install
 
-Requires Node.js 22.19 or newer, DeepSeek Harness, and the [Helper](https://github.com/jwitmann/vcc-brain#installation) installed.
+Requires Node.js `^24.22.3` or `>=26.13.1`, DeepSeek Harness `0.3.0-rc.2` or newer, and the [Helper](https://github.com/jwitmann/vcc-brain#installation) installed.
 
 ```sh
 vcc-brain-helper install deepseek
@@ -20,11 +20,11 @@ Install into another profile with DeepSeek's native command:
 dsh plugin --profile <profile-name> add @jwitmann/vcc-brain-deepseek
 ```
 
-## Verify
+### Verify
 
 Web and Desktop display `VCC Brain Ready (vX.Y.Z)` beneath the active conversation's composer when the plugin is available. In a new conversation, ask the agent whether VCC Brain guidance is available; it should outline the Brain, partitions, and memory-aware workflow.
 
-## Commands
+### Commands
 
 DeepSeek command names use hyphens:
 
@@ -34,7 +34,7 @@ DeepSeek command names use hyphens:
 
 Profiles without DeepSeek's interactive command service still receive the VCC Brain preamble but do not expose these commands.
 
-## Update
+### Update
 
 Rerun `vcc-brain-helper install deepseek`, or update a specific profile through DeepSeek:
 
