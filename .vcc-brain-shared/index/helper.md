@@ -41,6 +41,7 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 - `lint.ts` — Effect Path/FileSystem recursive Project Index checks and safe structured lint findings
 - `templates.ts` — Typed in-package template registry used by init and guide commands
 - `redact-policy.ts` — Project `redact` block reader shared by recall-cross excerpts and the `preamble` command that Tier-2 adapters inject
+- `project-config.ts` — First-readable project config text shared by the redact and peer readers
 - `utils.ts` — CLI context, output result, formatting, and generic utilities
 - `update.ts` — Explicit upgrade installation-channel detection, version comparison, and timeout behavior
 
@@ -55,7 +56,9 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 
 ### `packages/helper/test/`
 
-- `cli.test.ts` — Temporary-filesystem command routing, memory check, guide, status, initialization, and lint integration coverage
+- `cli.test.ts` — Temporary-filesystem command routing, memory check, guide, status, initialization, lint, and preamble masking integration coverage
+- `redact-policy.test.ts` — Project `redact` block reading, fallback, and precedence coverage
+- `recall-cross-*.test.ts` — Cross-session query/recall masking, scope, sync, and CLI coverage (the fsync-heavy suite runs under `test:sqlite`)
 - `install-update.test.ts` — Adapter installation, Helper version checks and explicit Bun/npm upgrades, release-age override, channel fallback, and failure coverage
 - `npm-registry.test.ts` — Latest-version response decoding and typed registry failure coverage
 - `filesystem.test.ts` — Live temporary-filesystem path and symlink inspection, text I/O, non-overwriting writes, and recursive listing coverage

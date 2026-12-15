@@ -45,6 +45,8 @@ The curated Brain is not the only memory. Every session can also search the raw 
 
 Ask the agent to run `vcc-brain-helper recall-cross index` once on each machine so OpenCode history is indexed; DeepSeek history syncs on demand. The index lives local-only under `~/.vcc-brain/state/recall-index/` with 30-day retention. Sessions you never want indexed opt out by carrying exactly the title `[no-recall]`.
 
+Restored secrets never reach the model: API keys, tokens, and connection URIs are masked in recall and search results, cross-session excerpts, and compaction checkpoints, while the structure — sequence pointers, counts, layout — stays intact so restores remain navigable. Raw values stay on your disk; ask the agent to point you at the file, not to print the value. Redaction is on by default; see [Troubleshooting](docs/troubleshooting.md#a-value-i-need-keeps-coming-back-masked) to allowlist fixture values or switch it off per project.
+
 To share recall across checkouts, declare peers in each project's `.vcc-brain/config.json`:
 
 ```json

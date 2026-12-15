@@ -1,9 +1,9 @@
 ---
 description: VCC Brain monorepo architecture and package navigation
 read_if: Working anywhere in the committed VCC Brain project
-tree_hash: eeb3567e4f6d0b29193489873e66f27cc71235690cf99dfbe10e99ce357a93ef
-stamped_at: "2026-12-15T04:27:07.564Z"
-stamped_commit: 649939be459c271890716e95558c9d2e9c681eeb
+tree_hash: 211a8435b351015debbad0127527f9cefdc2b11320be5c0be30cf7b0d8259e0e
+stamped_at: "2026-12-15T06:33:37.723Z"
+stamped_commit: 960a9c61e6da1638330705ad11a2fbce8861bead
 ---
 
 # Shared Project Index

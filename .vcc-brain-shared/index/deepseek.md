@@ -29,6 +29,10 @@ read_if: Working in packages/deepseek or changing the DeepSeek Harness adapter
 - `client.css` — Composer-dock indicator styling aligned with the Harness's static statistics pills.
 - `commands.ts` — Hyphenated VCC Brain commands, instruction handoff, and cancellation.
 - `agents.ts` — DeepSeek agent identity resolution (preset name, subagent class) and per-request guidance file loading.
+- `tool.ts` — Durable-log recall/search tools and Helper-backed cross-session tools with per-call policy scrubbing.
+- `config.ts`, `project-config.ts` — Profile/project config loading, including the merged `redact` block.
+- `refresh.ts`, `brain-updates.ts` — Preamble refresh and brain-update reminder with required policy fingerprinting.
+- `runtime.ts`, `shaping.ts`, `events.ts`, `utils.ts`, `pre-step.ts` — Agent runtime, compaction shaping (observe-only), event wiring, shared utilities, and pre-step hook.
 
 ### `scripts/`
 
@@ -37,5 +41,6 @@ read_if: Working in packages/deepseek or changing the DeepSeek Harness adapter
 ### `test/`
 
 - `package.test.ts` — Host export, bundle mount, Client indicator registration, per-agent rendering, diagnostic, and failure checks.
+- `tool.test.ts` — Durable-log and cross-session tool output masking coverage.
 - `commands.test.ts` — Command registration, agent instruction handoff, and cancellation checks.
 - `agents.test.ts` — Agent identity resolution, class fallback, and per-request guidance coverage.

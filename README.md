@@ -184,6 +184,8 @@ When project truth changes, the agent updates the canonical file instead of addi
 
 You can scope what each agent receives: on OpenCode, DeepSeek, and Pi, an optional `agents` block controls per agent whether it gets the memory context and the brain-update reminder, plus agent-specific guidance text or files. Agents without an entry — or with no `agents` block at all — receive today's preamble unchanged. See [OpenCode](docs/harnesses/opencode-v2.md#per-agent-preamble-policy), [DeepSeek](docs/harnesses/deepseek.md#per-agent-preamble-policy), [Pi](docs/harnesses/pi.md#per-agent-preamble-policy).
 
+Secrets stay out of turns: API keys, tokens, private keys, and connection URIs are masked before anything reaches the model — in the preamble, recall and search results, cross-session excerpts, and compaction checkpoints — while restores keep their structure with only values masked. Raw content stays on your disk; the agent never returns secret values. Redaction is on by default and configurable per project. See [Architecture](docs/architecture.md#secrets-never-leave-the-machine).
+
 ### Everyday Workflow
 
 1. Give the agent normal development work.
