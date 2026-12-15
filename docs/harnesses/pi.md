@@ -92,6 +92,12 @@ Declare peers in the project's `.vcc-brain/config.json`:
 
 Sharing is mutual: the other project must list this one back. Without a mutual declaration, recall stays scoped to the current project.
 
+### Redaction
+
+Memory, recall, search, cross-session excerpts, and compaction checkpoint bodies mask secret-shaped values by default before they enter a turn; restores keep their structure with only values masked. Configure with `"vcc-brain": { "redact": {…} }` in Pi's settings file; Pi has no project-level redaction surface. `allows` takes exact values that must never mask, such as example keys or test fixtures.
+
+Pi's own file-reading tools are outside the contract: they only mask where VCC Brain renders.
+
 ### Update
 
 Pi reports available package updates at startup. Apply them with:

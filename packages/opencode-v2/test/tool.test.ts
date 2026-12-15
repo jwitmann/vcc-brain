@@ -50,15 +50,12 @@ type AddedTool = {
   execute: (input: unknown, context: { sessionID: string }) => Promise<{ content: string }>;
 };
 
-async function addedTool() {
+async function addedTool(redactPolicy = DEFAULT_REDACT_POLICY) {
   const editor = { namespace: vi.fn(), add: vi.fn() };
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerReadOmittedTool(context, {
-    stateDirectory: STATE,
-    redactPolicy: DEFAULT_REDACT_POLICY,
-  });
+  await registerReadOmittedTool(context, { stateDirectory: STATE, redactPolicy });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
@@ -181,12 +178,12 @@ const SNAPSHOT_MESSAGES = [
   },
 ];
 
-async function addedRecallTool() {
+async function addedRecallTool(redactPolicy = DEFAULT_REDACT_POLICY) {
   const editor = { namespace: vi.fn(), add: vi.fn() };
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerRecallTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
+  await registerRecallTool(context, { stateDirectory: STATE, redactPolicy });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
@@ -234,12 +231,12 @@ test("anchor stages and clears through the tool", async () => {
   expect(cleared.content).toBe("Task anchor cleared.");
 });
 
-async function addedSearchTool() {
+async function addedSearchTool(redactPolicy = DEFAULT_REDACT_POLICY) {
   const editor = { namespace: vi.fn(), add: vi.fn() };
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerSearchTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
+  await registerSearchTool(context, { stateDirectory: STATE, redactPolicy });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
@@ -516,7 +513,7 @@ test("recall-session registers flat and shells the helper by id", async () => {
 
   expect(result.content).toBe("turns");
   const [, args] = execFileMock.mock.calls[0] as [string, string[]];
-  expect(args).toEqual(["recall-cross", "recall", "opencode:ses_abc"]);
+  expect(args).toEqual(["recall-cross", "recall", "opencode:ses_abc", "--project-dir", "/proj"]);
 });
 
 test("recall-session validates id and seq", async () => {
@@ -541,5 +538,72 @@ test("recall-session validates id and seq", async () => {
   );
   expect(result.content).toBe("one turn");
   const [, args] = execFileMock.mock.calls[0] as [string, string[]];
-  expect(args).toEqual(["recall-cross", "recall", "opencode:ses_abc", "--seq", "2"]);
+  expect(args).toEqual([
+    "recall-cross",
+    "recall",
+    "opencode:ses_abc",
+    "--project-dir",
+    "/proj",
+    "--seq",
+    "2",
+  ]);
+});
+
+// ── redaction: every tool output is a model-read boundary ────────────────
+const SECRET = `ghp_${"d".repeat(36)}`;
+
+test("read_omitted masks secrets in the restored payload", async () => {
+  await storeOmission(`${STATE}/omitted`, SESSION, "toolu_1:output", `token ${SECRET} rotated`);
+  const { tool } = await addedTool();
+
+  const result = await tool.execute({ contentID: "omitted-001" }, { sessionID: SESSION });
+
+  expect(result.content).toContain("rotated");
+  expect(result.content).not.toContain(SECRET);
+});
+
+test("read_omitted returns verbatim only when the policy disables scrubbing", async () => {
+  await storeOmission(`${STATE}/omitted`, SESSION, "toolu_1:output", `token ${SECRET} rotated`);
+  const { tool } = await addedTool({ enabled: false, preset: "llm", allows: [] });
+
+  const result = await tool.execute({ contentID: "omitted-001" }, { sessionID: SESSION });
+
+  expect(result.content).toContain(SECRET);
+});
+
+test("recall masks secrets while keeping seq structure intact", async () => {
+  const written = await writeCompactionSnapshot(
+    `${STATE}/context-snapshot`,
+    SESSION,
+    [
+      { id: "m1", role: "user", content: [{ type: "text", text: `use token ${SECRET} here` }] },
+      ...SNAPSHOT_MESSAGES,
+    ],
+    "2026-11-20T00:00:00Z",
+  );
+  expect(written.ok).toBe(true);
+  const { tool } = await addedRecallTool();
+
+  const result = await tool.execute({ type: "seq", id: "1-3" }, { sessionID: SESSION });
+
+  expect(result.content).not.toContain(SECRET);
+  expect(result.content).toContain("use token");
+  expect(result.content).toContain("[seq 1: user]");
+});
+
+test("search masks secrets in hits but keeps the seq pointer", async () => {
+  await seedSnapshot();
+  const written = await writeCompactionSnapshot(
+    `${STATE}/context-snapshot`,
+    SESSION,
+    [{ id: "m1", role: "user", content: [{ type: "text", text: `deploy token ${SECRET}` }] }],
+    "2026-11-20T00:00:00Z",
+  );
+  expect(written.ok).toBe(true);
+  const { tool } = await addedSearchTool();
+
+  const result = await tool.execute({ pattern: "deploy" }, { sessionID: SESSION });
+
+  expect(result.content).not.toContain(SECRET);
+  expect(result.content).toContain("(seq");
 });

@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { CompactionCause } from "@jwitmann/vcc-brain-core/context/compaction";
+import { DEFAULT_REDACT_POLICY, type RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { estimateEntryTokens } from "@jwitmann/vcc-brain-core/context/compiler";
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
@@ -11,7 +12,12 @@ import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 import { rememberPiCheckpointMapping } from "./checkpoint-map.ts";
 import { compilePiCompaction, resolvePiCompilerConfig } from "./compaction-compiler.ts";
 import type { PiContextManagementConfig } from "./context-config.ts";
-import { loadPiContextConfig, piAgentDir, piStateRoots } from "./context-handler.ts";
+import {
+  loadPiContextConfig,
+  loadPiRedactPolicy,
+  piAgentDir,
+  piStateRoots,
+} from "./context-handler.ts";
 import { markPiRefreshPending } from "./refresh.ts";
 import {
   clearPiCompactionFailure,
@@ -78,8 +84,12 @@ export type PiCompactionOverride = {
   readonly tokensBefore: number;
 };
 
+// `redactPolicy` scrubs the compiled checkpoint bodies: the summary replaces
+// history in the model's view, so it is a model-read boundary. `null` means
+// the default policy (scrub on).
 export function buildPiCompactionOverride(
   preparation: PiCompactionPreparation,
+  redactPolicy: RedactPolicy | null,
 ): PiCompactionOverride | undefined {
   if (!isRecord(preparation)) return undefined;
   const firstKeptEntryId = preparation.firstKeptEntryId;
@@ -99,7 +109,7 @@ export function buildPiCompactionOverride(
   const compiled = compilePiCompaction(
     [...messages, ...prefix],
     typeof previous === "string" ? previous : undefined,
-    resolvePiCompilerConfig(),
+    resolvePiCompilerConfig(redactPolicy),
   );
   if (compiled === undefined) return undefined;
   return { summary: compiled.summary, firstKeptEntryId, tokensBefore };
@@ -159,7 +169,10 @@ export function registerPiCompactionShaping(pi: ExtensionAPI, runtime: PiSession
     }
     const preparation =
       (event as { readonly preparation?: PiCompactionPreparation }).preparation ?? {};
-    const override = buildPiCompactionOverride(preparation);
+    // A broken redact block falls back to the default-on policy: the
+    // checkpoint degrades to over-scrubbed, never to raw session content.
+    const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+    const override = buildPiCompactionOverride(preparation, redactPolicy);
     if (override === undefined) {
       return;
     }

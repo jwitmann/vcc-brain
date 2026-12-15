@@ -33,6 +33,7 @@ import {
   type CompilerConfig,
   type CompileStats,
 } from "@jwitmann/vcc-brain-core/context/compiler";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
 // Engine defaults: verbatim from the probe's DEFAULT_PLUGIN_CONFIG (itself
@@ -51,8 +52,10 @@ export const DEFAULT_VCC_KEEP_MESSAGES = 6;
 // renders name-only. Elision stays off (no memory plugin re-injects on this
 // host) and debug stays off; both ride config for future use. The recall
 // guide names the operator tools (not bare `recall`/`search`): they are the
-// agent-callable recovery surface on this host.
-export function resolveVccCompilerConfig(): CompilerConfig {
+// agent-callable recovery surface on this host. `redactPolicy` scrubs the
+// compiled checkpoint bodies: the summary replaces history in the model's
+// view, so it is a model-read boundary like any other.
+export function resolveVccCompilerConfig(redactPolicy: RedactPolicy | null): CompilerConfig {
   return {
     textTokens: DEFAULT_VCC_TEXT_TOKENS,
     userTextTokens: DEFAULT_VCC_USER_TEXT_TOKENS,
@@ -83,6 +86,7 @@ export function resolveVccCompilerConfig(): CompilerConfig {
         'RECALL: append-only log — nothing is lost. Current conversation only: `vcc-brain-recall` restores original content: type "seq", id "3-7"; "result", id "3"; "checkpoint", id "1" (`[checkpoint N]` = dropped). `vcc-brain-search` finds by keyword in this conversation. `vcc-brain-read_omitted` recovers trimmed tool output (`omitted-NNN`) only, never compaction. `vcc-brain-search-sessions` / `vcc-brain-recall-session` are OTHER sessions only — never this one. All five register together; if one seems missing re-list tools, never invent an execute/search workaround.',
     },
     checkpointOrdinals: null,
+    redactPolicy,
     debug: false,
     debugSink: null,
   };

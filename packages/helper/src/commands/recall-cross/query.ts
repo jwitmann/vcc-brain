@@ -37,7 +37,7 @@ import {
 import { defaultOpencodeDbPaths, isOpencodeCold, syncOpencodeIndex } from "./opencode.ts";
 import { resolveMutualPeers } from "./peers.ts";
 import { defaultPiSessionsRoot, syncPiIndex } from "./pi.ts";
-import { readProjectRedactPolicy } from "./redact-policy.ts";
+import { readProjectRedactPolicy } from "../../redact-policy.ts";
 
 export type RecallQueryOptions = {
   readonly keywords: readonly string[];
@@ -47,10 +47,10 @@ export type RecallQueryOptions = {
   readonly topN?: number;
   readonly now: number;
   readonly opencodeDbPaths?: readonly string[];
-  // Resolved redaction policy for the model-bound excerpts. Omitted means
-  // the default policy (the no-config contract); the CLI entry point
-  // resolves the project file, tests pass explicit policies.
-  readonly redactPolicy?: Partial<RedactPolicy> | null;
+  // Resolved redaction policy for the model-bound excerpts. Null means the
+  // default policy (the no-config contract); the CLI entry point resolves
+  // the project file, tests pass explicit policies.
+  readonly redactPolicy: Partial<RedactPolicy> | null;
 };
 
 // Which harness syncs a query path runs. Harness selection controls
@@ -396,7 +396,7 @@ export function searchCandidates(
   return { records, fallback: matched.length === 0 };
 }
 
-export function renderHit(hit: RecallHit, policy?: Partial<RedactPolicy> | null): string {
+export function renderHit(hit: RecallHit, policy: Partial<RedactPolicy> | null): string {
   // Cross-session excerpts are other sessions' data surfacing in this
   // session as new exposure: scrub the model-bound excerpt through the
   // resolved project policy (default-on when unconfigured). Stores stay
@@ -404,7 +404,7 @@ export function renderHit(hit: RecallHit, policy?: Partial<RedactPolicy> | null)
   // full-session `recall` pulls scrub at this source too, so no tool
   // output places a secret into a turn. scrubToolContent fails closed to
   // a fixed refusal, never raw text.
-  const excerpt = `${RECALL_CROSS_EXCERPT_HEADER} ${scrubToolContent(hit.excerpt, policy ?? null)}`;
+  const excerpt = `${RECALL_CROSS_EXCERPT_HEADER} ${scrubToolContent(hit.excerpt, policy)}`;
   return [
     `- [${hit.record.sessionId}#seq=${hit.record.seq}] (${hit.record.harness}/${hit.record.kind}) ${excerpt}`,
     `  ${hit.record.howToPull}`,
@@ -463,7 +463,9 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
     const exactHits: RecallHit[] = exactRecords.slice(0, Math.max(0, topN)).map(record => ({
       record,
       score: Number.MAX_SAFE_INTEGER,
-      excerpt: cutExcerpt(record.text, options.keywords),
+      // Scrub before cutting, same as rankRecall below: a secret straddling
+      // the window edge would otherwise survive undetectable.
+      excerpt: cutExcerpt(scrubToolContent(record.text, options.redactPolicy), options.keywords),
     }));
     const exactPointers = new Set(exactHits.map(hit => hit.record.pointer));
     const hits = rankRecall(
@@ -471,6 +473,7 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
       {
         keywords: options.keywords,
         scope: { project: options.project, peers: options.peers },
+        redactPolicy: options.redactPolicy,
         harness: options.harness,
         topN,
       },
@@ -490,7 +493,7 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
     }
     return {
       exitCode: 0 as const,
-      output: merged.map(hit => renderHit(hit, options.redactPolicy ?? null)).join("\n"),
+      output: merged.map(hit => renderHit(hit, options.redactPolicy)).join("\n"),
       hits: merged,
     };
   } finally {
@@ -522,11 +525,11 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
   selection: RecallSelection | null,
   now: number,
   home: string,
-  opencodeDbPaths?: readonly string[],
-  // Resolved redaction policy for the model-bound pulls. Omitted means the
+  opencodeDbPaths: readonly string[] | null,
+  // Resolved redaction policy for the model-bound pulls. Null means the
   // default policy (the no-config contract); the adapters double-scrub at
   // their own boundary, so this source-side scrub is the second layer.
-  redactPolicy?: Partial<RedactPolicy> | null,
+  redactPolicy: Partial<RedactPolicy> | null,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const exists = yield* fileSystem.stat(paths.sqlite).pipe(
@@ -556,7 +559,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
       home,
       sessionId.startsWith("opencode:") ? "opencode" : undefined,
       now,
-      opencodeDbPaths,
+      opencodeDbPaths ?? undefined,
     );
     if (opencodeError !== null) {
       return { exitCode: 2 as const, output: opencodeError };
@@ -579,7 +582,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
       }
       const blocks = records.map(
         record =>
-          `[${record.sessionId}#seq=${record.seq}] (${record.harness}/${record.kind})\n${RECALL_CROSS_EXCERPT_HEADER} ${scrubToolContent(record.text, redactPolicy ?? null)}`,
+          `[${record.sessionId}#seq=${record.seq}] (${record.harness}/${record.kind})\n${RECALL_CROSS_EXCERPT_HEADER} ${scrubToolContent(record.text, redactPolicy)}`,
       );
       return { exitCode: 0 as const, output: blocks.join("\n\n") };
     }
@@ -653,7 +656,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
     const max = Math.max(...seqs);
     const blocks = shown.map(
       record =>
-        `[${record.sessionId}#seq=${record.seq}] (${record.harness}/${record.kind})\n${RECALL_CROSS_EXCERPT_HEADER} ${scrubToolContent(record.text, redactPolicy ?? null)}`,
+        `[${record.sessionId}#seq=${record.seq}] (${record.harness}/${record.kind})\n${RECALL_CROSS_EXCERPT_HEADER} ${scrubToolContent(record.text, redactPolicy)}`,
     );
     const footer =
       Number.isFinite(min) && Number.isFinite(max)
@@ -736,12 +739,16 @@ export const recallCrossRecall = Effect.fn("recallCrossRecall")(function* (
   selection: RecallSelection | null,
   root: string | null,
   now: number,
-  opencodeDbPaths?: readonly string[],
+  // Project whose `.vcc-brain/config.json` scopes the redaction policy.
+  // Explicit null means "no project": the default policy applies.
+  projectDir: string | null,
+  opencodeDbPaths: readonly string[] | null,
 ) {
   if (sessionId.trim() === "") {
     return {
       exitCode: 2 as const,
-      output: "Usage: recall-cross recall <session-id> [--seq N | --from-seq N [--to-seq M]]",
+      output:
+        "Usage: recall-cross recall <session-id> [--project-dir <path>] [--seq N | --from-seq N [--to-seq M]]",
     };
   }
   const paths = recallIndexPaths(context.home);
@@ -754,8 +761,9 @@ export const recallCrossRecall = Effect.fn("recallCrossRecall")(function* (
   yield* ensureRecallIndexPaths(paths);
   // Project-file redaction policy for the model-bound pulls (default-on
   // when unconfigured or broken). Resolved here, at the CLI boundary, so
-  // the recall core stays a pure function of its options.
-  const redactPolicy = yield* readProjectRedactPolicy(context.cwd);
+  // the recall core stays a pure function of its options. Same scope rule
+  // as `query`: the stated project, else the helper's cwd.
+  const redactPolicy = yield* readProjectRedactPolicy(projectDir ?? context.cwd);
   return yield* recallSessionTurns(
     paths,
     root ?? `${context.home}/.dsh/sessions`,

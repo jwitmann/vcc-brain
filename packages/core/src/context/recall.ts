@@ -19,6 +19,8 @@ import {
   truncateTokens,
   type MessageSource,
 } from "./compiler.ts";
+import { scrubToolContent } from "../redact/redact.ts";
+import type { RedactPolicy } from "../redact/policy.ts";
 import { isRecord } from "../utils.ts";
 import { sessionEventAt, sessionEvents } from "./session-compat.ts";
 
@@ -61,6 +63,10 @@ export type RecallEntry = {
 
 export type RecallConfig = {
   readonly maxRecallTokens: number;
+  // Redaction policy for the model-bound recall output. Scrubbing happens
+  // before truncation (a secret cut at the budget boundary would survive as
+  // an undetectable fragment); null means the default policy.
+  readonly redactPolicy: RedactPolicy | null;
 };
 
 export type RecallResult = {
@@ -335,10 +341,17 @@ export function recallSession(
       continue;
     }
     const message = deriveSessionMessage(session, event);
-    const body =
+    // Scrub before cutting: a secret straddling the JSON slice or the
+    // budget cut would otherwise survive as an undetectable fragment, so
+    // both see masked text.
+    const projected =
       message !== null
         ? `[seq ${seq}: ${message.role}]\n${projectMessageText(message)}`
-        : `[seq ${seq}: ${event.type}]\n${JSON.stringify(event.data ?? null).slice(0, maxRecallTokens * 4)}`;
+        : `[seq ${seq}: ${event.type}]\n${scrubToolContent(
+            JSON.stringify(event.data ?? null),
+            config.redactPolicy,
+          ).slice(0, maxRecallTokens * 4)}`;
+    const body = scrubToolContent(projected, config.redactPolicy);
     const kept = truncateTokens(body, budget, "recall budget");
     budget -= estimateEntryTokens(kept.text);
     if (kept.truncated) truncated = true;

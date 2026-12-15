@@ -26,16 +26,19 @@ const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const NO_RECALL_TITLE = "[no-recall]";
 
 // Adapter tool traffic that must never re-enter the index (self-pollution
-// guard). Covers every tool that returns session content: per-session
-// restore tools (whose outputs are this session's own already-live turns —
-// re-indexing them builds an echo chamber that regenerates redacted
-// material) and cross-session tools (whose excerpts would otherwise
-// recursively index). Matches the flat hyphenated names registered in
+// guard). Two classes: per-session restore tools, whose outputs are this
+// session's own already-live turns (re-indexing them builds an echo chamber
+// that regenerates masked bodies as if they were source text), and
+// cross-session tools, whose excerpts would otherwise index recursively.
+// Entries are the flat hyphenated tool names registered by
 // `packages/opencode-v2/src/tool.ts`, `packages/pi/src/context-handler.ts`,
-// `packages/pi/src/search-sessions.ts`, and the `tool-recall` bundle row in
-// `packages/deepseek/src/tool.ts`. Shared with `opencode.ts` and `pi.ts`:
-// the same tool names must never re-enter the index from any harness, so
-// the guard set lives here next to the DSH ingest that first defined it.
+// `packages/pi/src/search-sessions.ts`, and the tool definitions in
+// `packages/deepseek/src/tool.ts`, plus the DeepSeek tool bundle's own row
+// name (`tool-recall`): a log that records the plugin row rather than the
+// tool name must skip it too. Over-skipping is the safe direction here.
+// Shared with `opencode.ts` and `pi.ts`: the same tool names must never
+// re-enter the index from any harness, so the guard set lives here next to
+// the DSH ingest that first defined it.
 export const RECALL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "vcc-brain-recall",
   "vcc-brain-search",

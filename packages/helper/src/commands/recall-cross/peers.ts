@@ -1,9 +1,9 @@
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { projectConfigPaths } from "@jwitmann/vcc-brain-core/memory/roots";
-import { Effect, FileSystem } from "effect";
+import { Effect } from "effect";
 
+import { readProjectConfigText } from "../../project-config.ts";
 import { isRecord } from "../../utils.ts";
 import { normalizeProject } from "./dsh.ts";
 
@@ -31,23 +31,17 @@ function canonicalDir(dir: string): Effect.Effect<string | null> {
 }
 
 export const readPeerDirs = Effect.fn("readPeerDirs")(function* (projectDir: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  for (const candidate of projectConfigPaths(projectDir)) {
-    const text = yield* fileSystem
-      .readFileString(candidate)
-      .pipe(Effect.catch(() => Effect.succeed(null)));
-    if (text === null) {
-      continue;
-    }
-    try {
-      return peerDirsOf(JSON.parse(text) as unknown);
-    } catch {
-      // Unparsable first-readable file decides: fall back to no peers,
-      // like the adapters fall back to the base config. Never fatal.
-      return [];
-    }
+  const text = yield* readProjectConfigText(projectDir);
+  if (text === null) {
+    return [];
   }
-  return [];
+  try {
+    return peerDirsOf(JSON.parse(text) as unknown);
+  } catch {
+    // Unparsable first-readable file decides: fall back to no peers,
+    // like the adapters fall back to the base config. Never fatal.
+    return [];
+  }
 });
 
 export const resolveMutualPeers = Effect.fn("resolveMutualPeers")(function* (

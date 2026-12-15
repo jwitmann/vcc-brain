@@ -116,6 +116,12 @@ Declare peers in the project's `.vcc-brain/config.json`:
 
 Sharing is mutual: the other project must list this one back. Without a mutual declaration, recall stays scoped to the current project.
 
+### Redaction
+
+Memory, recall, search, and cross-session excerpts mask secret-shaped values by default before they enter a turn; restores keep their structure with only values masked. DeepSeek compaction is observed only, never shaped by VCC Brain on this host, so there is no compiled checkpoint body to mask. Configure with `redact` in the DeepSeek profile, merged over by the top-level `redact` block in `<project>/.vcc-brain/config.json`. The standalone tool bundle reads only the project block, per call. `allows` takes exact values that must never mask, such as example keys or test fixtures.
+
+DeepSeek's own file-reading tools are outside the contract: they only mask where VCC Brain renders.
+
 ### Update
 
 Rerun `vcc-brain-helper install deepseek`, or update a specific profile through DeepSeek:

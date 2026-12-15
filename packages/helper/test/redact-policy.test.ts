@@ -7,7 +7,7 @@ import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { Effect, type FileSystem, type Path, Layer } from "effect";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
-import { readProjectRedactPolicy } from "../src/commands/recall-cross/redact-policy.ts";
+import { readProjectRedactPolicy } from "../src/redact-policy.ts";
 
 const services = Layer.merge(NodeFileSystem.layer, NodePath.layer);
 

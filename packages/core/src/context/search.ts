@@ -10,6 +10,8 @@
 // (the original imports it but never calls it — carrying a dead import would
 // trip the linter).
 
+import { scrubToolContent } from "../redact/redact.ts";
+import type { RedactPolicy } from "../redact/policy.ts";
 import { estimateEntryTokens, sanitize, truncateTokens } from "./compiler.ts";
 import { deriveSessionMessage, projectMessageText } from "./recall.ts";
 import { sessionEvents } from "./session-compat.ts";
@@ -56,6 +58,10 @@ export type SearchHit = {
 export type SearchConfig = {
   readonly maxSearchHits: number;
   readonly maxRecallTokens: number;
+  // Redaction policy for the model-bound hit blocks. Scrubbing happens
+  // before truncation (a secret cut at the budget boundary would survive as
+  // an undetectable fragment); null means the default policy.
+  readonly redactPolicy: RedactPolicy | null;
 };
 
 export type SearchResult = {
@@ -114,7 +120,11 @@ export function searchSession(
       ...shown.map(match => `  ${match.line}: ${match.text}`),
       ...(more > 0 ? [`  ...(${more} more matching lines in this event)`] : []),
     ].join("\n");
-    const kept = truncateTokens(block, budget, "search budget");
+    const kept = truncateTokens(
+      scrubToolContent(block, config.redactPolicy),
+      budget,
+      "search budget",
+    );
     budget -= estimateEntryTokens(kept.text);
     if (kept.truncated) truncated = true;
     hits.push({ seq, kind: message !== null ? message.role : event.type, text: kept.text });

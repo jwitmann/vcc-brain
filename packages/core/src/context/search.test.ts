@@ -78,23 +78,41 @@ test("stage-4 vectors match the original", () => {
     patternFlags: compileSearchPattern("bug").flags,
     errEmpty: patternError("   "),
     errBadPrefix: patternError("([").slice(0, 44),
-    hitsBug: searchSession(SESSION4, "bug", { maxSearchHits: 50, maxRecallTokens: 16000 }),
+    hitsBug: searchSession(SESSION4, "bug", {
+      maxSearchHits: 50,
+      maxRecallTokens: 16000,
+      redactPolicy: null,
+    }),
     hitsRead: searchSession(SESSION4, "read", {
       maxSearchHits: 50,
       maxRecallTokens: 16000,
+      redactPolicy: null,
     }).hits.map(hit => hit.seq),
     hitsTrace: searchSession(SESSION4, "trace", {
       maxSearchHits: 50,
       maxRecallTokens: 16000,
+      redactPolicy: null,
     }).hits.map(hit => [hit.seq, hit.kind]),
     hitsNone: searchSession(SESSION4, "zzz-no-such-token", {
       maxSearchHits: 50,
       maxRecallTokens: 16000,
+      redactPolicy: null,
     }),
-    capHits: searchSession(SESSION4, "e", { maxSearchHits: 1, maxRecallTokens: 16000 }),
-    capBudget: searchSession(SESSION4, "e", { maxSearchHits: 50, maxRecallTokens: 20 }),
-    manyLines: searchSession(SESSION4, "needle", { maxSearchHits: 50, maxRecallTokens: 16000 })
-      .hits[0]?.text,
+    capHits: searchSession(SESSION4, "e", {
+      maxSearchHits: 1,
+      maxRecallTokens: 16000,
+      redactPolicy: null,
+    }),
+    capBudget: searchSession(SESSION4, "e", {
+      maxSearchHits: 50,
+      maxRecallTokens: 20,
+      redactPolicy: null,
+    }),
+    manyLines: searchSession(SESSION4, "needle", {
+      maxSearchHits: 50,
+      maxRecallTokens: 16000,
+      redactPolicy: null,
+    }).hits[0]?.text,
     consts: [DEFAULT_MAX_SEARCH_HITS, MAX_LINES_PER_HIT],
   };
   expect(JSON.parse(JSON.stringify(out))).toEqual({
@@ -160,10 +178,20 @@ test("stage-4 vectors match the original", () => {
 
 test("search core is deterministic across runs", () => {
   const first = JSON.stringify(
-    searchSession(SESSION4, "bug", { maxSearchHits: 50, maxRecallTokens: 16000 }),
+    searchSession(SESSION4, "bug", {
+      maxSearchHits: 50,
+      maxRecallTokens: 16000,
+      redactPolicy: null,
+    }),
   );
   expect(
-    JSON.stringify(searchSession(SESSION4, "bug", { maxSearchHits: 50, maxRecallTokens: 16000 })),
+    JSON.stringify(
+      searchSession(SESSION4, "bug", {
+        maxSearchHits: 50,
+        maxRecallTokens: 16000,
+        redactPolicy: null,
+      }),
+    ),
   ).toBe(first);
   expect(patternError("   ")).toContain("pattern is empty");
   expect(new InvalidSearchPatternError("x", "y").source).toBe("x");
@@ -193,6 +221,7 @@ test("search over a prototype-method session keeps the receiver", () => {
   const found = searchSession(new HostShapedSearchSession(), "bug", {
     maxSearchHits: 50,
     maxRecallTokens: 16000,
+    redactPolicy: null,
   });
   expect(found.totalMatches).toBeGreaterThan(0);
   expect(found.text).toContain("login bug");
@@ -212,7 +241,11 @@ test("dropPhantomSeqZeroHits drops a genuine seq-0 match and rebuilds the summar
       return null;
     },
   };
-  const out = searchSession(session, "needle", { maxSearchHits: 50, maxRecallTokens: 16000 });
+  const out = searchSession(session, "needle", {
+    maxSearchHits: 50,
+    maxRecallTokens: 16000,
+    redactPolicy: null,
+  });
   expect(out.hits.map(hit => hit.seq)).toEqual([0, 1]);
   const cleaned = dropPhantomSeqZeroHits(out);
   expect(cleaned.hits.map(hit => hit.seq)).toEqual([1]);

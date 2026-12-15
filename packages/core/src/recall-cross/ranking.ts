@@ -3,6 +3,7 @@
 // exactly one place): the helper returns BM25-ordered candidates with scores;
 // this module re-sorts once by the fixed rule below.
 
+import { scrubToolContent } from "../redact/redact.ts";
 import type { RecallHit, RecallQuery, SessionRecord } from "./types.ts";
 
 // Default result count, set once here and referenced by the helper CLI
@@ -152,6 +153,9 @@ export function rankRecall(
   return scored.slice(0, Math.max(0, topN)).map(({ record, score }) => ({
     record,
     score,
-    excerpt: cutExcerpt(record.text, keywords),
+    // Scrub before cutting: a secret straddling the window edge would
+    // otherwise survive as an undetectable fragment the detector cannot
+    // match. Scoring above still uses raw text; scores never leave.
+    excerpt: cutExcerpt(scrubToolContent(record.text, query.redactPolicy), keywords),
   }));
 }

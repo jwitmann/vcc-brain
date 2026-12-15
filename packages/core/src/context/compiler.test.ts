@@ -97,6 +97,7 @@ function stage2Config(): CompilerConfig {
     elidedBodyNote: DEFAULT_ELIDED_BODY_NOTE,
     framing: DEFAULT_CHECKPOINT_FRAMING,
     checkpointOrdinals: null,
+    redactPolicy: null,
     debug: false,
     debugSink: null,
   };
@@ -286,4 +287,70 @@ test("single-entry hard cap reports the truncated size", () => {
   expect(region.capped).toBe(true);
   // The reported total must describe the stored entry, not its pre-cut text.
   expect(region.stats.tokens).toBe(estimateEntryTokens(region.entries[0]?.text ?? ""));
+});
+
+// ── redaction: checkpoint bodies are model-bound ─────────────────────────
+test("compiled checkpoint bodies mask secrets and keep recall pointers", () => {
+  const config: CompilerConfig = { ...stage2Config(), textTokens: 64, userTextTokens: 64 };
+  const nodes: CompileNode[] = [
+    {
+      seq: 4,
+      message: {
+        role: "user",
+        content: [{ type: "text", text: 'deploy with AWS_KEY="AKIAIOSFODNN7EXAMPLE" now' }],
+      },
+    },
+  ];
+  const compiled = compileNodes(nodes, config, null);
+  const text = compiled.entries.map(entry => entry.text).join("\n");
+  expect(text).not.toContain("AKIAIOSFODNN7EXAMPLE");
+  expect(text).toContain("deploy with");
+});
+
+test("a checkpoint scrub failure keeps the seq pointer and drops the body", () => {
+  const config: CompilerConfig = {
+    ...stage2Config(),
+    redactPolicy: { enabled: true, preset: "toString" as "llm", allows: [] },
+  };
+  const nodes: CompileNode[] = [
+    {
+      seq: 7,
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "secret turn body" }],
+      },
+    },
+  ];
+  const compiled = compileNodes(nodes, config, null);
+  const text = compiled.entries.map(entry => entry.text).join("\n");
+  expect(text).not.toContain("secret turn body");
+  expect(text).toContain("(seq 7)");
+  expect(text).toContain("redaction failed");
+});
+
+test("scrub precedes truncation so a boundary-cut secret never leaks a fragment", () => {
+  // Truncation cuts inside the key at 2 tokens: truncate-then-scrub would
+  // leave `AKIAIOSFODNN`, which no detector recognizes, in the model's view.
+  const config: CompilerConfig = { ...stage2Config(), textTokens: 2, userTextTokens: 2 };
+  const nodes: CompileNode[] = [
+    {
+      seq: 1,
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "deploy AKIAIOSFODNN7EXAMPLE ok" }],
+      },
+    },
+    {
+      seq: 2,
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "token AKIAIOSFODNN7EXAMPLE here" }],
+      },
+    },
+  ];
+  const compiled = compileNodes(nodes, config, null);
+  const text = compiled.entries.map(entry => entry.text).join("\n");
+  expect(text).not.toContain("AKIAIOSFODNN");
+  expect(text).not.toContain("AKIAIOSFODNN7EXAMPLE");
+  expect(text).toContain("deploy");
 });

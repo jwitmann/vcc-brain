@@ -35,14 +35,17 @@ export const REFRESH_FLOOR_TOKENS = 4000;
 export async function fingerprintPreamble(
   projectDirectory: string,
   homeDirectory: string,
-  redactPolicy?: Partial<RedactPolicy> | null,
+  // Required-with-null: a caller that renders under a policy and
+  // fingerprints without it produces a fingerprint that never moves when
+  // the policy changes, so refresh would keep serving a stale render. State
+  // the policy explicitly; `null` means the default (the no-config contract).
+  redactPolicy: Partial<RedactPolicy> | null,
 ): Promise<Result<string, FingerprintError>> {
   const entries: string[] = [
     // Redactor version + resolved-policy hash: upgrades, preset switches,
     // toggles, and allowlist fixes move the fingerprint so refresh
-    // re-renders instead of serving a stale cached preamble. Omitted
-    // policy means the default policy (the no-config contract).
-    `redact:${redactConfigHash(resolveRedactPolicy(redactPolicy ?? null))}`,
+    // re-renders instead of serving a stale cached preamble.
+    `redact:${redactConfigHash(resolveRedactPolicy(redactPolicy))}`,
   ];
   const roots = await resolveBrainRoots(projectDirectory, homeDirectory);
   const sharedRoot = roots.sharedRoot;

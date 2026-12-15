@@ -35,10 +35,10 @@ export type BrainUpdatesDeps = Pick<
   readonly projectDirectory: string;
   readonly homeDirectory: string;
   readonly stateDirectory: string;
-  // Standalone-use policy (the assemble hook always passes the precomputed
-  // fingerprint, which already carries the effective policy). Omitted means
-  // the default policy.
-  readonly redactPolicy?: RedactPolicy | null;
+  // Policy the fingerprint is computed under. Required: the assemble hook
+  // passes a precomputed fingerprint, but the standalone path must state the
+  // same policy it renders under or refresh never notices a policy change.
+  readonly redactPolicy: RedactPolicy | null;
 };
 
 export async function maybeAppendBrainUpdateReminder(
@@ -64,7 +64,7 @@ export async function maybeAppendBrainUpdateReminder(
     const fingerprinted = await fingerprintPreamble(
       deps.projectDirectory,
       deps.homeDirectory,
-      deps.redactPolicy ?? null,
+      deps.redactPolicy,
     );
     if (!fingerprinted.ok) return content;
     fingerprint = fingerprinted.value;

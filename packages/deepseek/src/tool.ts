@@ -225,16 +225,15 @@ export function defineRecallTool() {
             resolved.errors.length > 0 ? resolved.errors.join("; ") : "Nothing to recall.",
           );
         }
+        const redactPolicy = await toolRedactPolicy(exec.agent);
         const recalled = recallSession(session, resolved.selections, {
           maxRecallTokens: DEFAULT_MAX_RECALL_TOKENS,
+          redactPolicy,
         });
         // Scrubbed: recalled content enters turns, and turns leave the
         // machine. Counts stay exact; only secret values are masked.
         return {
-          text: scrubToolContent(
-            formatRecallReply(args.type, args.id, recalled),
-            await toolRedactPolicy(exec.agent),
-          ),
+          text: scrubToolContent(formatRecallReply(args.type, args.id, recalled), redactPolicy),
           recalled: recalled.recalled,
           missing: recalled.missing,
           skipped: recalled.skipped,
@@ -293,16 +292,15 @@ export function defineSearchTool() {
         return emptySearch(args.pattern, "search requires a calling agent with a session.");
       }
       try {
+        const redactPolicy = await toolRedactPolicy(exec.agent);
         const found = searchSession(session, args.pattern, {
           maxSearchHits: DEFAULT_MAX_SEARCH_HITS,
           maxRecallTokens: DEFAULT_MAX_RECALL_TOKENS,
+          redactPolicy,
         });
         // Scrubbed (see recall above): hits enter turns.
         return {
-          text: scrubToolContent(
-            formatSearchReply(args.pattern, found),
-            await toolRedactPolicy(exec.agent),
-          ),
+          text: scrubToolContent(formatSearchReply(args.pattern, found), redactPolicy),
           pattern: found.pattern,
           totalMatches: found.totalMatches,
           omitted: found.omitted,
@@ -479,6 +477,12 @@ export function defineRecallSessionTool() {
         sequence = String(args.seq).trim();
       }
       const invocation = ["recall-cross", "recall", args.sessionId.trim()];
+      // Scope parity with the search tool above: the helper resolves the
+      // redaction policy from the stated project, not its inherited cwd.
+      const projectDir = readSessionCwd(exec.agent);
+      if (projectDir !== null) {
+        invocation.push("--project-dir", projectDir);
+      }
       if (sequence !== null) {
         invocation.push("--seq", sequence);
       }

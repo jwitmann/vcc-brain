@@ -275,6 +275,7 @@ test("sync indexes sessions, skips opt-out and polluted rows", async () => {
         peers: [],
         now: NOW,
         opencodeDbPaths: [sourceDb],
+        redactPolicy: null,
       },
       home(),
     ),
@@ -292,6 +293,7 @@ test("sync indexes sessions, skips opt-out and polluted rows", async () => {
         peers: [],
         now: NOW,
         opencodeDbPaths: [sourceDb],
+        redactPolicy: null,
       },
       home(),
     ),
@@ -330,6 +332,7 @@ test("unchanged db is a no-op; new messages reindex one session", async () => {
         peers: [],
         now: later + DAY,
         opencodeDbPaths: [sourceDb],
+        redactPolicy: null,
       },
       home(),
     ),
@@ -342,7 +345,7 @@ test("recall resolves the opaque pointer back to full text", async () => {
   const paths = await prime();
   await run(syncOpencodeIndex(paths, [sourceDb], NOW));
   const full = await run(
-    recallSessionTurns(paths, sessions, "opencode:ses_aaa", null, NOW, home(), [sourceDb]),
+    recallSessionTurns(paths, sessions, "opencode:ses_aaa", null, NOW, home(), [sourceDb], null),
   );
   expect(full.exitCode).toBe(0);
   expect(full.output).toContain("the atlas decision was hexagonal");
@@ -359,12 +362,13 @@ test("recall resolves the opaque pointer back to full text", async () => {
       NOW,
       home(),
       [sourceDb],
+      null,
     ),
   );
   expect(single.output).toContain("hexagonal layout chosen");
   expect(single.output).not.toContain("atlas decision was");
   const missing = await run(
-    recallSessionTurns(paths, sessions, "opencode:ses_nope", null, NOW, home(), [sourceDb]),
+    recallSessionTurns(paths, sessions, "opencode:ses_nope", null, NOW, home(), [sourceDb], null),
   );
   expect(missing.output).toBe("not-found");
 }, 30_000);
@@ -383,6 +387,7 @@ test("cold OpenCode store is a clean error on the query path", async () => {
         harness: "opencode",
         now: NOW,
         opencodeDbPaths: [sourceDb],
+        redactPolicy: null,
       },
       home(),
     ),
@@ -448,7 +453,7 @@ test("db without a parts table still syncs messages", async () => {
   const summary = await run(syncOpencodeIndex(paths, [noParts], NOW));
   expect(summary.turnsIndexed).toBe(1);
   const hit = await run(
-    recallSessionTurns(paths, sessions, "opencode:ses_np", null, NOW, home(), [noParts]),
+    recallSessionTurns(paths, sessions, "opencode:ses_np", null, NOW, home(), [noParts], null),
   );
   expect(hit.output).toContain("no parts here");
 }, 30_000);

@@ -1,6 +1,6 @@
 # Reference Implementation
 
-Last Updated: December 8, 2026
+Last Updated: December 15, 2026
 
 The complete adapter specification: what every harness adapter must do, and what the reference implementation looks like. Concrete bindings in `implementation.md` documents measure themselves against the Reference Adapter Shape section, not against one another. A binding may deviate only through the accepted pathways defined here or through an explicitly recorded deviation.
 
@@ -26,6 +26,14 @@ Session, command, and UI behavior belong in the adapter, not core.
 - On load failure, inject the diagnostic preamble only; surface a human-visible recovery cue when the harness allows it
 
 Composition, authority, warnings, and diagnostics are specified in [`preamble.md`](../preamble.md).
+
+#### Redaction
+
+- Every model-bound output scrubs through the resolved redaction policy before it leaves the adapter: the preamble (including diagnostics and guidance fragments), same-session recall/search/restore tool outputs, cross-session excerpts, and compiled compaction checkpoint bodies.
+- Where memory renders through Helper, masking happens at the Helper boundary and the adapter passes the result through unchanged: no adapter re-renders raw text, inspects output to un-mask it, or adds a raw escape hatch.
+- A scrub failure fails closed. Tool outputs return a fixed refusal, a preamble content scrub failure serves the redaction refusal rather than the load diagnostic, and a checkpoint entry drops its body while keeping its recall pointer.
+
+Contract: [`privacy-redaction.md`](../privacy-redaction.md).
 
 #### Agent-scoped preamble policy
 

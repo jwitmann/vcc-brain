@@ -85,7 +85,7 @@ describe("recall and search", () => {
     const space = placedConversation();
     const resolved = resolvePiPlacedSelections(space, "seq", "3");
     expect(resolved.errors).toEqual([]);
-    const recalled = recallFromPlacedPiSnapshot(space, resolved.selections);
+    const recalled = recallFromPlacedPiSnapshot(space, resolved.selections, null, null);
     expect(recalled.text).toContain("export function login() {}");
   });
 
@@ -97,7 +97,7 @@ describe("recall and search", () => {
 
   test("search finds hits with seq pointers recall can restore", () => {
     const space = placedConversation();
-    const found = searchPlacedPiSnapshot(space, "login");
+    const found = searchPlacedPiSnapshot(space, "login", null, null);
     expect(found.totalMatches).toBeGreaterThan(0);
     expect(found.text).toContain("(seq ");
   });

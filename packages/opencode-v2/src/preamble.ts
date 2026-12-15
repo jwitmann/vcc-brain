@@ -32,7 +32,7 @@ export function preambleCacheKey(sessionID: string, redactPolicy: RedactPolicy):
 
 // Prefix eviction: drops every versioned entry for the session, so a
 // redactor upgrade mid-process can never orphan a stale preamble.
-export function evictPreambleCache(cache: Map<string, unknown>, sessionID: string): void {
+export function evictPreambleCache<T>(cache: Map<string, T>, sessionID: string): void {
   for (const key of cache.keys()) {
     if (key === sessionID || key.startsWith(`${sessionID}:`)) {
       cache.delete(key);

@@ -1,6 +1,6 @@
 # Codex Adapter
 
-Last Updated: December 8, 2026
+Last Updated: December 15, 2026
 
 Codex CLI and Codex Desktop use the dependency-free `@jwitmann/vcc-brain-codex` legacy plugin package. Shared memory rendering remains in Helper; the adapter only binds Codex lifecycle events to `vcc-brain-helper preamble`. Behavioral deviations are recorded against [`../reference/implementation.md`](../reference/implementation.md), not other bindings.
 
@@ -10,6 +10,7 @@ Codex CLI and Codex Desktop use the dependency-free `@jwitmann/vcc-brain-codex` 
 - `resume` and `fork` skip reinjection unconditionally. This is a known gap against the reference retention-proof rule: reverting the first turn (or forking before it) discards the persisted preamble while reporting an ordinary `resume`, leaving the session with no preamble and the adapter silent. A transcript-verification fix exists at aerovato/operator-memory (#80); no port is scheduled because Codex is not used or verifiable here — no CLI, no local sessions, no reference clone.
 - `SubagentStart` injects current memory for delegated `ThreadSpawn` subagents. Codex does not expose start hooks for internal workers.
 - Every render runs Helper with the event `cwd` and passes successful stdout to Codex unchanged with no context-output limit.
+- Redaction is inherited, not re-implemented: `vcc-brain-helper preamble` resolves the project `redact` block and scrubs before stdout, including the fixed refusal it emits when the detector fails. Hooks expose no config surface, so for Codex the project file is the whole redaction surface (no harness-side setting; the `agents`-style parity gap does not apply). See [`../privacy-redaction.md`](../privacy-redaction.md).
 - The adapter keeps no cache.
 - Agent-scoped policy is not applicable: lifecycle hooks expose no agent identity (no named agent or class signal at `SessionStart` / `SubagentStart`), so there is nothing to resolve a policy against. `agents` blocks are accepted wherever config parses and ignored in effect.
 

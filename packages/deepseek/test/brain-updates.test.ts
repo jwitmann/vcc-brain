@@ -48,6 +48,7 @@ function seedCompletedCalls(
 function deps(project: string, home: string, state: string) {
   return {
     config: { enabled: true, toolCallThreshold: 25 },
+    redactPolicy: null,
     projectDirectory: project,
     homeDirectory: home,
     stateDirectory: state,

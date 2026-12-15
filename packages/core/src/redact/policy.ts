@@ -27,7 +27,7 @@ export type RedactPreset = Preset;
 // every scrub call (fail-closed DoS: all outputs become refusals). Own
 // properties only.
 function isKnownPreset(value: unknown): value is RedactPreset {
-  return typeof value === "string" && Object.prototype.hasOwnProperty.call(PRESETS, value);
+  return typeof value === "string" && Object.hasOwn(PRESETS, value);
 }
 
 export type RedactPolicy = {

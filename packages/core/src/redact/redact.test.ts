@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import { parseRedactBlock, redactConfigHash, resolveRedactPolicy } from "./policy.ts";
-import { isScrubFailure, scrubGuidanceText, scrubSummary, scrubText } from "./redact.ts";
+import { isScrubFailure, scrubCheckpointText, scrubGuidanceText, scrubText } from "./redact.ts";
 
 function scrubbed(input: string, allows: readonly string[] = []) {
   const result = scrubText(input, { allows });
@@ -26,7 +26,6 @@ test("masks provider keys, tokens, private keys, and connection URIs", () => {
     expect(result.text).not.toContain("AKIAIOSFODNN7EXAMPLE");
     expect(result.text).not.toContain("password123");
     expect(result.text).not.toContain("BEGIN PRIVATE KEY");
-    expect(result.count).toBeGreaterThan(0);
   }
 });
 
@@ -90,14 +89,30 @@ test("scrubs 500KB and 2MB inputs within budget (blocker 6)", () => {
     const start = performance.now();
     const result = scrubbed(input);
     const elapsed = performance.now() - start;
-    expect(result.masked).toBe(true);
-    expect(result.text).not.toContain("AKIAIOSFODNN7EXAMPLE");
-    expect(result.text).toContain("550e8400-e29b-41d4-a716-446655440000");
+    expect(result.masked, label).toBe(true);
+    expect(result.text, label).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    expect(result.text, label).toContain("550e8400-e29b-41d4-a716-446655440000");
     // Generous CI-safe bound: catches pathological blowup (ReDoS,
     // per-turn recompile), not a strict perf SLA. Steady-state target
     // stays <10ms per preamble; measure, don't gate, below 5s here.
     expect(elapsed).toBeLessThan(5_000);
   }
+});
+
+test("restore-path budget: a 1MiB dirty payload stays single-pass", () => {
+  // The tool boundary is synchronous and sits on multi-MB omission
+  // payloads, so a second detector pass over the same bytes would double
+  // the host's event-loop stall. Measured single-pass cost is roughly
+  // 330ms/MiB on this machine; the bound catches a re-introduced second
+  // pass (or detector blowup), not steady-state noise.
+  const line = `payload AWS_KEY="AKIAIOSFODNN7EXAMPLE"\n`;
+  const input = line.repeat(Math.ceil(1_048_576 / line.length)).slice(0, 1_048_576);
+  const start = performance.now();
+  const result = scrubbed(input);
+  const elapsed = performance.now() - start;
+  expect(result.masked).toBe(true);
+  expect(result.text).not.toContain("AKIAIOSFODNN7EXAMPLE");
+  expect(elapsed).toBeLessThan(1_500);
 });
 
 test("parseRedactBlock inherits the base on absent block", () => {
@@ -143,8 +158,9 @@ test("an unknown preset fails closed at the scrub boundary", () => {
   const preset = "toString" as "llm";
   const textResult = scrubText('AWS_KEY="AKIAIOSFODNN7EXAMPLE"', { preset });
   expect(isScrubFailure(textResult)).toBe(true);
-  const summaryResult = scrubSummary("anything", { preset });
-  expect(isScrubFailure(summaryResult)).toBe(true);
+  const checkpointResult = scrubCheckpointText('AWS_KEY="AKIAIOSFODNN7EXAMPLE"', 12, { preset });
+  expect(checkpointResult).toContain("(seq 12)");
+  expect(checkpointResult).not.toContain("AKIAIOSFODNN7EXAMPLE");
 });
 
 test("scrubGuidanceText masks the fragment and drops it on failure", () => {
@@ -158,13 +174,10 @@ test("scrubGuidanceText masks the fragment and drops it on failure", () => {
   expect(scrubGuidanceText("plain brief", { enabled: false })).toBe("plain brief");
 });
 
-test("scrubSummary counts without values and fails closed", () => {
-  const counted = scrubSummary('AWS_KEY="AKIAIOSFODNN7EXAMPLE"');
-  if (isScrubFailure(counted)) {
-    throw new Error("summary must not fail on valid input");
-  }
-  expect(counted.total).toBeGreaterThan(0);
-  expect(JSON.stringify(counted)).not.toContain("AKIAIOSFODNN7EXAMPLE");
-  expect(scrubSummary("plain text")).toMatchObject({ total: 0, byDetector: {} });
-  expect(scrubSummary("anything", { enabled: false })).toEqual({ total: 0, byDetector: {} });
+test("scrubCheckpointText masks the body and keeps the seq pointer", () => {
+  const masked = scrubCheckpointText('AWS_KEY="AKIAIOSFODNN7EXAMPLE" (seq 7 -> result 9)', 7, null);
+  expect(masked).not.toContain("AKIAIOSFODNN7EXAMPLE");
+  expect(masked).toContain("(seq 7 -> result 9)");
+  expect(scrubCheckpointText("plain turn text", 7, null)).toBe("plain turn text");
+  expect(scrubCheckpointText("plain turn text", 7, { enabled: false })).toBe("plain turn text");
 });

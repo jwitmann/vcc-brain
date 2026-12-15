@@ -111,7 +111,7 @@ export function registerPiRecallSession(pi: ExtensionAPI): void {
       fromSeq: Type.Optional(Type.String()),
       toSeq: Type.Optional(Type.String()),
     }),
-    execute: async (_toolCallId, params, signal, _onUpdate, _ctx) => {
+    execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
       const input = params as {
         readonly sessionId?: unknown;
         readonly seq?: unknown;
@@ -183,7 +183,15 @@ export function registerPiRecallSession(pi: ExtensionAPI): void {
           details: null,
         };
       }
-      const invocation = ["recall-cross", "recall", input.sessionId.trim()];
+      // Scope parity with the query tool above: the helper resolves the
+      // redaction policy from the stated project, not its inherited cwd.
+      const invocation = [
+        "recall-cross",
+        "recall",
+        input.sessionId.trim(),
+        "--project-dir",
+        projectOf(ctx),
+      ];
       if (sequence !== null) {
         invocation.push("--seq", sequence);
       } else if (fromSeq !== null) {

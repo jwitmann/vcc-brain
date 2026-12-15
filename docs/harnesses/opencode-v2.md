@@ -213,6 +213,12 @@ Declare peers in the project's `.vcc-brain/config.json`:
 
 Sharing is mutual: the other project must list this one back. Without a mutual declaration, recall stays scoped to the current project.
 
+### Redaction
+
+Memory, recall, search, cross-session excerpts, and compaction checkpoint bodies mask secret-shaped values by default before they enter a turn; restores keep their structure with only values masked. Configure with `"vcc-brain": { "redact": {…} }` in `opencode.json`, merged over by the top-level `redact` block in `<project>/.vcc-brain/config.json`. `allows` takes exact values that must never mask, such as example keys or test fixtures.
+
+OpenCode's own file-reading tools are outside the contract: they only mask where VCC Brain renders.
+
 ### Update
 
 OpenCode V2 owns plugin updates:

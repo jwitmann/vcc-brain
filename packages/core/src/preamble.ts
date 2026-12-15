@@ -140,15 +140,12 @@ Neither ${displayRoots.private}/index/index.md nor ${displayRoots.shared}/index/
   const scrubbed = scrubPreambleContent(rendered, redactPolicy);
   if (scrubbed === null) {
     // Fail-closed: a scrub failure must never release raw memory to the
-    // model, so fall back to the load-failure diagnostic shape (no memory
-    // injected, loaded:false, existing recovery UX). Per-turn
-    // skip-and-count lives at the index and tool-output boundaries, not
-    // here: one bad preamble must not silently leak.
+    // model. Name the real cause — reusing the load-failure diagnostic here
+    // would tell the user to initialize a Brain that is already loaded.
+    // Per-turn skip-and-count lives at the tool-output boundary, not here:
+    // one bad preamble must not silently leak.
     return {
-      content: scrubDiagnosticContent(
-        `${PREAMBLE_PROMPT}\n\n${renderLoadDiagnostic(memory)}`,
-        redactPolicy,
-      ),
+      content: PREAMBLE_SCRUB_REFUSAL,
       loaded: false,
       initialized: false,
     };
@@ -164,17 +161,20 @@ Neither ${displayRoots.private}/index/index.md nor ${displayRoots.shared}/index/
 // Render-time scrub: the last step before bytes reach the model. Applied
 // here so every adapter (opencode-v2, pi, deepseek, helper) inherits it
 // from one call site. Returns null on scrub failure so the caller can
-// fail closed (diagnostic, not raw content).
+// fail closed (refusal, not raw content).
 function scrubPreambleContent(
   content: string,
   redactPolicy?: Partial<RedactPolicy> | null,
 ): string | null {
   const result = scrubText(content, redactPolicy ?? null);
-  if (typeof result === "object" && "reason" in result) {
-    return null;
-  }
-  return result.text;
+  return isScrubFailure(result) ? null : result.text;
 }
+
+// A content scrub failure is not a load failure: the Brain loaded fine and
+// the detector threw. Serving the load diagnostic would send the operator
+// to project-init for a problem project-init cannot fix.
+export const PREAMBLE_SCRUB_REFUSAL =
+  "VCC Brain memory withheld: redaction failed while scrubbing memory content, so no memory was injected. Run `vcc-brain-helper memory check`, then start a new session; if it persists, report it.";
 
 // Diagnostics carry paths and error messages, not memory bodies, and are
 // already the last-resort fallback. Fail closed like every other

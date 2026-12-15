@@ -42,7 +42,7 @@ Fixed guidance embeds main-index, subindex, and catalog bodies from `@jwitmann/v
 
 ### Redaction
 
-The rendered preamble scrubs through the resolved redaction policy before it reaches the model, including anchor resume text and load-failure diagnostics. The resolved policy hash joins the preamble cache key and the refresh fingerprint. See [`privacy-redaction.md`](./privacy-redaction.md) for the full contract.
+The rendered preamble scrubs through the resolved redaction policy before it reaches the model, including anchor resume text, guidance fragments, and load-failure diagnostics. A content scrub failure serves the redaction refusal, never the load diagnostic: the Brain loaded and the detector threw, so pointing the operator at initialization would misdirect recovery. The resolved policy hash joins the preamble cache key and the refresh fingerprint, and `fingerprintPreamble` requires the policy argument (null means the default) so a render never moves while its fingerprint stands still. Tier 2 reaches this boundary through `vcc-brain-helper preamble`, which resolves the project `redact` block. See [`privacy-redaction.md`](./privacy-redaction.md) for the full contract.
 
 ## Instructions
 

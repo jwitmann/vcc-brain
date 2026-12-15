@@ -46,6 +46,7 @@ import {
   type CompilerConfig,
   type CompileStats,
 } from "@jwitmann/vcc-brain-core/context/compiler";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
 // Engine defaults: verbatim from the OpenCode port's DEFAULT_PLUGIN_CONFIG
@@ -61,8 +62,10 @@ export const DEFAULT_VCC_TOOL_RESULT_EXCERPT_TOKENS = 256;
 // key-field overrides today; unknown tools render name-only. Elision stays
 // off and debug stays off; both ride config for future use. The recall
 // guide names the operator tools (not bare `recall`/`search`): they are the
-// agent-callable recovery surface on this host.
-export function resolvePiCompilerConfig(): CompilerConfig {
+// agent-callable recovery surface on this host. `redactPolicy` scrubs the
+// compiled checkpoint bodies: the summary replaces history in the model's
+// view, so it is a model-read boundary like any other.
+export function resolvePiCompilerConfig(redactPolicy: RedactPolicy | null): CompilerConfig {
   return {
     textTokens: DEFAULT_VCC_TEXT_TOKENS,
     userTextTokens: DEFAULT_VCC_USER_TEXT_TOKENS,
@@ -92,6 +95,7 @@ export function resolvePiCompilerConfig(): CompilerConfig {
       recallGuide: PI_RECALL_GUIDE,
     },
     checkpointOrdinals: null,
+    redactPolicy,
     debug: false,
     debugSink: null,
   };

@@ -14,6 +14,7 @@ import {
   searchSession,
   type SearchResult,
 } from "@jwitmann/vcc-brain-core/context/search";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
 import { stringifyPiInput, toPiCompilerNode } from "./compaction-compiler.ts";
@@ -291,7 +292,8 @@ export function resolvePiPlacedSelections(
 export function recallFromPlacedPiSnapshot(
   space: readonly PiPlacedMessage[],
   selections: readonly SeqSelection[],
-  maxRecallTokens: number = DEFAULT_MAX_RECALL_TOKENS,
+  maxRecallTokens: number | null,
+  redactPolicy: RedactPolicy | null,
 ): RecallResult {
   const budget =
     typeof maxRecallTokens === "number" && Number.isFinite(maxRecallTokens) && maxRecallTokens > 0
@@ -302,6 +304,7 @@ export function recallFromPlacedPiSnapshot(
     selections,
     {
       maxRecallTokens: budget,
+      redactPolicy,
     },
   );
 }
@@ -309,15 +312,22 @@ export function recallFromPlacedPiSnapshot(
 export function searchPlacedPiSnapshot(
   space: readonly PiPlacedMessage[],
   patternSource: string,
-  config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } = {},
+  config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } | null,
+  redactPolicy: RedactPolicy | null,
 ): SearchResult {
-  return searchPiSnapshotEvents(toPlacedPiSnapshotEvents(space), patternSource, config);
+  return searchPiSnapshotEvents(
+    toPlacedPiSnapshotEvents(space),
+    patternSource,
+    config,
+    redactPolicy,
+  );
 }
 
 function searchPiSnapshotEvents(
   events: readonly PiSnapshotEvent[],
   patternSource: string,
-  config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } = {},
+  config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } | null,
+  redactPolicy: RedactPolicy | null,
 ): SearchResult {
   const input = config !== null && typeof config === "object" ? config : {};
   const maxSearchHits =
@@ -354,7 +364,11 @@ function searchPiSnapshotEvents(
       return inner.deriveEventMessage(event);
     },
   };
-  const out = searchSession(paddedSession, patternSource, { maxSearchHits, maxRecallTokens });
+  const out = searchSession(paddedSession, patternSource, {
+    maxSearchHits,
+    maxRecallTokens,
+    redactPolicy,
+  });
   return dropPhantomSeqZeroHits(out);
 }
 

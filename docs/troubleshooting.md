@@ -48,7 +48,7 @@ That is redaction working: the value matches a secret detector (key, token, conn
 }
 ```
 
-Entries compare exactly, never as patterns, and reordering them changes nothing. If the value is a real secret, read it from the file yourself: raw content lives on your disk (permission-locked stores) and in Helper CLI output, and the agent recovers it with shell access. Our tools never return secret values by design. To switch redaction off entirely, set `"redact": {"enabled": false}` — tool outputs then return verbatim, and secrets can enter model turns again.
+Entries compare exactly, never as patterns, and reordering them changes nothing. If the value is a real secret, read it from the file yourself: raw content lives on your disk behind permission-locked stores, and Helper CLI output prints local text for commands no adapter injects. Our tools never return secret values by design. To switch redaction off entirely, set `"redact": {"enabled": false}` — tool outputs then return verbatim, and secrets can enter model turns again.
 
 ### Context Management Is Inert
 

@@ -58,6 +58,18 @@ test("default render masks by default (enabled without explicit policy)", () => 
   expect(rendered.content).toContain("localhost");
 });
 
+test("a content scrub failure names redaction, not an uninitialized Brain", () => {
+  // Memory loads fine and the detector throws: the refusal must not send
+  // the operator to project-init for a problem project-init cannot fix.
+  const rendered = renderPreamble(memoryWithCatalog(`AWS_KEY="AKIAIOSFODNN7EXAMPLE"`), ROOTS, {
+    preset: "toString" as "llm",
+  });
+  expect(rendered.loaded).toBe(false);
+  expect(rendered.content).toContain("redaction failed");
+  expect(rendered.content).not.toContain("AKIAIOSFODNN7EXAMPLE");
+  expect(rendered.content).not.toContain("project-init");
+});
+
 test("a scrub failure on the diagnostic serves a fixed refusal, never raw text", () => {
   const failed: MemorySnapshot = {
     shared: failure({ path: ".vcc-brain-shared", cause: "boom" }),

@@ -7,6 +7,7 @@ import {
   CHECKPOINT_CLOSE_TAG,
   CHECKPOINT_OPEN_TAG,
 } from "@jwitmann/vcc-brain-core/context/compiler";
+import { storeOmission } from "@jwitmann/vcc-brain-core/context/store";
 
 import {
   appendPiCheckpointMapping,
@@ -17,7 +18,7 @@ import {
   readPiCheckpointStore,
   type PiCheckpointStore,
 } from "../src/checkpoint-map.ts";
-import { registerPiContextManagement } from "../src/context-handler.ts";
+import { registerPiContextManagement, piStateRoots } from "../src/context-handler.ts";
 import { toPiCompactionNodes, toPiSourcedNodes } from "../src/compaction-compiler.ts";
 import {
   cleanPiMessage,
@@ -344,7 +345,7 @@ describe("buildPiRecallSpace", () => {
     const space = buildPiRecallSpace(managerFor(branch), store);
     const resolved = resolvePiPlacedSelections(space, "seq", "2");
     expect(resolved.errors).toEqual([]);
-    const recalled = recallFromPlacedPiSnapshot(space, resolved.selections);
+    const recalled = recallFromPlacedPiSnapshot(space, resolved.selections, null, null);
     expect(recalled.text).toContain("original answer");
     expect(recalled.text).not.toContain("kept tail");
   });
@@ -373,7 +374,7 @@ describe("buildPiRecallSpace", () => {
     expect(space.map(item => item.seq)).toEqual([1, 3]);
     const resolved = resolvePiPlacedSelections(space, "seq", "1-3");
     expect(resolved.errors).toEqual([]);
-    const recalled = recallFromPlacedPiSnapshot(space, resolved.selections);
+    const recalled = recallFromPlacedPiSnapshot(space, resolved.selections, null, null);
     expect(recalled.missing).toBe(1);
     expect(recalled.text).toContain("original question");
     expect(recalled.text).toContain("kept tail");
@@ -393,7 +394,7 @@ describe("buildPiRecallSpace", () => {
   test("search finds hits with seq pointers recall can restore", () => {
     const branch = [messageEntry("m1", u1), messageEntry("m2", a1)];
     const space = buildPiRecallSpace(managerFor(branch), null);
-    const found = searchPlacedPiSnapshot(space, "question");
+    const found = searchPlacedPiSnapshot(space, "question", null, null);
     expect(found.totalMatches).toBeGreaterThan(0);
     expect(found.text).toContain("(seq ");
   });
@@ -425,15 +426,35 @@ describe("checkpoint ordinals and the unmapped-cut guard", () => {
   });
 });
 
+type RegisteredTool = {
+  execute: (
+    toolCallId: string,
+    params: unknown,
+    signal: unknown,
+    onUpdate: unknown,
+    ctx: unknown,
+  ) => Promise<{ readonly content: readonly { readonly text: string | undefined }[] }>;
+};
+
+function captureTools(): Map<string, RegisteredTool> {
+  const tools = new Map<string, RegisteredTool>();
+  registerPiContextManagement({
+    registerTool: (definition: { readonly name: string }) => {
+      tools.set(definition.name, definition as unknown as RegisteredTool);
+    },
+  } as never);
+  return tools;
+}
+
+function recallTool(): RegisteredTool {
+  const tool = captureTools().get("vcc-brain-recall");
+  if (tool === undefined) throw new Error("vcc-brain-recall not registered");
+  return tool;
+}
+
 describe("tool registration", () => {
   function registeredTools(): string[] {
-    const tools = new Map<string, unknown>();
-    registerPiContextManagement({
-      registerTool: (definition: { readonly name: string }) => {
-        tools.set(definition.name, definition);
-      },
-    } as never);
-    return [...tools.keys()];
+    return [...captureTools().keys()];
   }
 
   test("registers recall and search alongside read_omitted", () => {
@@ -468,21 +489,7 @@ describe("recall tool wiring", () => {
           { seq: 2, entryId: "m2", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
         ],
       });
-      const tools = new Map<string, (...args: never[]) => Promise<unknown>>();
-      registerPiContextManagement({
-        registerTool: (definition: { readonly name: string }) => {
-          tools.set(definition.name, definition as never);
-        },
-      } as never);
-      const recall = tools.get("vcc-brain-recall") as unknown as {
-        execute: (
-          toolCallId: string,
-          params: unknown,
-          signal: unknown,
-          onUpdate: unknown,
-          ctx: unknown,
-        ) => Promise<{ readonly content: readonly { readonly text: string | undefined }[] }>;
-      };
+      const recall = recallTool();
       const byId = new Map(branch.map(entry => [entry.id, entry]));
       const done = await recall.execute("t", { type: "seq", id: "2" }, null, null, {
         sessionManager: {
@@ -506,21 +513,7 @@ describe("recall tool wiring", () => {
         messageEntry("m1", userMessage("q")),
         compactionEntry("c1", framedSummary("first body"), "k"),
       ];
-      const tools = new Map<string, (...args: never[]) => Promise<unknown>>();
-      registerPiContextManagement({
-        registerTool: (definition: { readonly name: string }) => {
-          tools.set(definition.name, definition as never);
-        },
-      } as never);
-      const recall = tools.get("vcc-brain-recall") as unknown as {
-        execute: (
-          toolCallId: string,
-          params: unknown,
-          signal: unknown,
-          onUpdate: unknown,
-          ctx: unknown,
-        ) => Promise<{ readonly content: readonly { readonly text: string | undefined }[] }>;
-      };
+      const recall = recallTool();
       const byId = new Map(branch.map(entry => [entry.id, entry]));
       const done = await recall.execute("t", { type: "checkpoint", id: "1" }, null, null, {
         sessionManager: {
@@ -543,21 +536,7 @@ describe("recall tool wiring", () => {
         messageEntry("m1", userMessage("q")),
         compactionEntry("c1", framedSummary("orphaned body"), "k"),
       ];
-      const tools = new Map<string, (...args: never[]) => Promise<unknown>>();
-      registerPiContextManagement({
-        registerTool: (definition: { readonly name: string }) => {
-          tools.set(definition.name, definition as never);
-        },
-      } as never);
-      const recall = tools.get("vcc-brain-recall") as unknown as {
-        execute: (
-          toolCallId: string,
-          params: unknown,
-          signal: unknown,
-          onUpdate: unknown,
-          ctx: unknown,
-        ) => Promise<{ readonly content: readonly { readonly text: string | undefined }[] }>;
-      };
+      const recall = recallTool();
       const byId = new Map(branch.map(entry => [entry.id, entry]));
       const done = await recall.execute("t", { type: "seq", id: "1" }, null, null, {
         sessionManager: {
@@ -568,6 +547,89 @@ describe("recall tool wiring", () => {
         },
       });
       expect(done.content[0]?.text).toContain("without its seq mapping");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// Every Pi tool output re-enters a turn, and turns leave the machine: the
+// restored text must be masked while the recall structure stays intact.
+describe("tool output redaction", () => {
+  const SECRET = `ghp_${"e".repeat(36)}`;
+
+  function sessionContext(dir: string, branch: readonly unknown[]) {
+    const byId = new Map((branch as readonly { readonly id: string }[]).map(e => [e.id, e]));
+    return {
+      sessionManager: {
+        getSessionId: () => "tool-session",
+        getSessionDir: () => dir,
+        getBranch: () => branch,
+        getEntry: (id: string) => byId.get(id),
+      },
+    };
+  }
+
+  test("seq recall masks secrets and keeps the seq structure", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-tool-redact-"));
+    try {
+      const branch = [messageEntry("m1", userMessage(`deploy with token ${SECRET} now`))];
+      const recall = recallTool();
+      const done = await recall.execute(
+        "t",
+        { type: "seq", id: "1" },
+        null,
+        null,
+        sessionContext(dir, branch),
+      );
+      const text = done.content[0]?.text ?? "";
+      expect(text).toContain("deploy with");
+      expect(text).toContain("[seq 1:");
+      expect(text).not.toContain(SECRET);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("checkpoint recall masks the summary body", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-tool-redact-"));
+    try {
+      const branch = [
+        messageEntry("m1", userMessage("q")),
+        compactionEntry("c1", framedSummary(`checkpoint AWS_KEY="AKIAIOSFODNN7EXAMPLE"`), "k"),
+      ];
+      const recall = recallTool();
+      const done = await recall.execute(
+        "t",
+        { type: "checkpoint", id: "1" },
+        null,
+        null,
+        sessionContext(dir, branch),
+      );
+      const text = done.content[0]?.text ?? "";
+      expect(text).toContain("checkpoint");
+      expect(text).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("read_omitted masks the restored payload", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-tool-redact-"));
+    try {
+      const { omittedRoot } = piStateRoots(dir);
+      await storeOmission(omittedRoot, "tool-session", "toolu_1:output", `token ${SECRET} rotated`);
+      const readOmitted = captureTools().get("vcc-brain-read_omitted") as RegisteredTool;
+      const done = await readOmitted.execute(
+        "t",
+        { contentID: "omitted-001" },
+        null,
+        null,
+        sessionContext(dir, []),
+      );
+      const text = done.content[0]?.text ?? "";
+      expect(text).toContain("rotated");
+      expect(text).not.toContain(SECRET);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

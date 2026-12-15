@@ -9,6 +9,8 @@
 // counts, and slices. Oracle vectors live in `compiler.test.ts`, captured
 // from the original (port selftest run 2026-11-19).
 
+import { scrubCheckpointText } from "../redact/redact.ts";
+import type { RedactPolicy } from "../redact/policy.ts";
 import { isRecord } from "../utils.ts";
 
 const TOKEN_RE = /[a-zA-Z]+|[0-9]+|[^\sa-zA-Z0-9]|\s+/g;
@@ -636,6 +638,10 @@ export type CompilerConfig = {
   readonly elidedBodyNote: (length: number) => string;
   readonly framing: CheckpointFraming;
   readonly checkpointOrdinals: ReadonlyMap<number, number | string> | null;
+  // Runtime redaction policy for checkpoint bodies. Required-with-null so
+  // every config builder states its intent: `null` means the default policy
+  // (scrub on). See `scrubCheckpointText`.
+  readonly redactPolicy: RedactPolicy | null;
   readonly debug: boolean;
   readonly debugSink: ((text: string) => void) | null;
 };
@@ -765,11 +771,25 @@ export function compileNodes(
   // the cap-elision passes in compileRegion: `result`/`tool`/`media`/`note`
   // rows are dropped before `text`/`reasoning`/`checkpoint` rows, so when a
   // checkpoint must shrink, the conversation's words survive its logs.
+  // Checkpoint bodies are model-bound: instant compaction replaces history
+  // in the model's view, so every compiled entry scrubs like any other
+  // model-read boundary. Per entry, not once per checkpoint, so a detector
+  // failure costs that entry's body and never the skeleton.
   const pushEntry = (seq: number, text: string, kind: CompileEntryKind): void => {
-    entries.push({ seq, text, kind });
+    const kept = scrubCheckpointText(text, seq, config.redactPolicy);
+    entries.push({ seq, text: kept, kind });
     stats.entries += 1;
-    stats.tokens += estimateEntryTokens(text);
+    stats.tokens += estimateEntryTokens(kept);
   };
+  // Scrub before cutting: a secret straddling a truncation boundary would
+  // otherwise survive as an undetectable fragment (the detector needs the
+  // full shape), so the raw projected text scrubs first and the masked
+  // result is what gets truncated. `pushEntry` still scrubs the final entry:
+  // over already-masked text that is idempotent, and keeping it is the
+  // single fail-closed safety for every kind, truncated or not.
+  const scrubAndTruncate = (seq: number, text: string, limit: number) =>
+    truncateTokens(scrubCheckpointText(text, seq, config.redactPolicy), limit, seqRef(seq));
+
   const roleHeader = (role: string): string => {
     if (!open || lastRole !== role) {
       open = true;
@@ -795,7 +815,7 @@ export function compileNodes(
           const text = sanitize(block.text ?? "");
           if (text.trim().length === 0) continue;
           header = roleHeader("assistant");
-          const kept = truncateTokens(text, effective.textTokens, seqRef(node.seq));
+          const kept = scrubAndTruncate(node.seq, text, effective.textTokens);
           pushEntry(node.seq, `${header}${kept.text}`, "text");
           continue;
         }
@@ -807,7 +827,7 @@ export function compileNodes(
           const text = sanitize(block.text ?? "");
           if (text.trim().length === 0) continue;
           header = roleHeader("assistant");
-          const kept = truncateTokens(text, effective.textTokens, seqRef(node.seq));
+          const kept = scrubAndTruncate(node.seq, text, effective.textTokens);
           pushEntry(node.seq, `${header}${kept.text}`, "reasoning");
           continue;
         }
@@ -851,11 +871,18 @@ export function compileNodes(
             resultSeq === undefined
               ? seqRef(node.seq)
               : `${seqRef(node.seq)} -> result ${resultSeq}`;
-          const kept = truncateTokens(oneLine, effective.toolCallTokens, seqRef(node.seq));
+          const kept = scrubAndTruncate(node.seq, oneLine, effective.toolCallTokens);
+          // The debug sink is local-only (shipped adapters set debug false),
+          // but the line carries raw tool arguments: scrub it so enabling
+          // debug never routes secrets to the sink.
           debugLog(
             config,
             "tool",
-            `seq=${node.seq} name=${name} ${diag} line=${JSON.stringify(oneLine.slice(0, 80))} truncated=${kept.truncated} ref=${ref}`,
+            scrubCheckpointText(
+              `seq=${node.seq} name=${name} ${diag} line=${JSON.stringify(oneLine.slice(0, 80))} truncated=${kept.truncated} ref=${ref}`,
+              node.seq,
+              config.redactPolicy,
+            ),
           );
           pushEntry(node.seq, `${header}${kept.text} (${ref})`, "tool");
           continue;
@@ -887,7 +914,11 @@ export function compileNodes(
         // Excerpt to the configured budget: tool output is the bulk of a long
         // session, and the full text stays one recall away via the call
         // line's `-> result N` pointer.
-        const kept = excerptToolResult(body, effective.toolResultExcerptTokens, seqRef(node.seq));
+        const kept = excerptToolResult(
+          scrubCheckpointText(body, node.seq, config.redactPolicy),
+          effective.toolResultExcerptTokens,
+          seqRef(node.seq),
+        );
         pushEntry(node.seq, `${header}${kept}`, "result");
       }
       continue;
@@ -955,7 +986,7 @@ export function compileNodes(
           if (text.length === 0) continue;
           surviving += 1;
           header = roleHeader("user");
-          const kept = truncateTokens(text, effective.userTextTokens, seqRef(node.seq));
+          const kept = scrubAndTruncate(node.seq, text, effective.userTextTokens);
           pushEntry(node.seq, `${header}${kept.text}`, "text");
         } else if (block.type === "image") {
           stats.images += 1;
@@ -972,7 +1003,7 @@ export function compileNodes(
           if (text.length === 0) continue;
           surviving += 1;
           header = roleHeader("user");
-          const kept = truncateTokens(text, effective.userTextTokens, seqRef(node.seq));
+          const kept = scrubAndTruncate(node.seq, text, effective.userTextTokens);
           pushEntry(node.seq, `${header}${kept.text}`, "text");
         }
       }

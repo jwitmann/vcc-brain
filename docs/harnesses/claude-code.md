@@ -46,6 +46,12 @@ claude plugin update vcc-brain@vcc-brain
 
 Then restart Claude Code. Third-party marketplace auto-update is off by default; enable it in Claude's `/plugin` marketplace settings if wanted.
 
+### Redaction
+
+Memory reaches Claude Code through `vcc-brain-helper preamble`, which masks secret-shaped values by default before the text enters the system prompt or a subagent task prompt. There is no Claude-side setting: the only surface is the `redact` block in your project's `.vcc-brain/config.json`, read on every render. Add exact values to `allows` when a fixture key must stay readable.
+
+Claude Code's own file-reading tools are outside the contract: they only mask where VCC Brain renders, so reads Claude performs itself pass through unmodified.
+
 ### Troubleshooting
 
 - No injection: check the Claude Code version, confirm the plugin is enabled, and ensure `vcc-brain-helper` is on `PATH`.

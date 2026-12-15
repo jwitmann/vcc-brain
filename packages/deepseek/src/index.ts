@@ -238,6 +238,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
       const outcome = await maybeRefreshPreamble(
         {
           config: effective.preambleRefresh,
+          redactPolicy: effective.redact,
           stateDirectory,
           isBrainAvailable,
           reportReceiptFailure,
@@ -271,6 +272,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
       text = await maybeAppendBrainUpdateReminder(
         {
           config: effective.brainUpdates,
+          redactPolicy: effective.redact,
           projectDirectory,
           homeDirectory: homedir(),
           stateDirectory,

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 
 import {
   buildPiCompactionOverride,
@@ -154,19 +155,50 @@ describe("buildPiCompactionOverride", () => {
   }
 
   test("returns a verbatim override echoing the host cut", () => {
-    const override = buildPiCompactionOverride(preparation());
+    const override = buildPiCompactionOverride(preparation(), null);
     if (override === undefined) throw new Error("expected an override");
     expect(override.firstKeptEntryId).toBe("entry-9");
     expect(override.tokensBefore).toBe(10_000);
     expect(override.summary).toContain("[vcc-compaction");
   });
 
-  test("includes the turn prefix in the summarized scope", () => {
-    const override = buildPiCompactionOverride({
-      ...preparation(),
-      isSplitTurn: true,
-      turnPrefixMessages: [{ role: "user", content: "keep going", timestamp: 3 }],
+  test("honors the passed redaction policy for the compiled checkpoint", () => {
+    // The override summary replaces history in the model's view, so the
+    // adapter must hand the compiler the policy it renders everything else
+    // under. Both directions are asserted: masking under the default policy,
+    // and verbatim under an explicit off-switch -- which only holds if the
+    // parameter actually reaches the compiler instead of being ignored.
+    const secret = `ghp_${"b".repeat(36)}`;
+    const base = preparation();
+    const prep = {
+      ...base,
+      messagesToSummarize: [
+        { role: "user", content: `deploy with token ${secret}`, timestamp: 1 },
+        ...base.messagesToSummarize.slice(1),
+      ],
+    };
+    const masked = buildPiCompactionOverride(prep, DEFAULT_REDACT_POLICY);
+    if (masked === undefined) throw new Error("expected an override");
+    expect(masked.summary).toContain("deploy with token");
+    expect(masked.summary).not.toContain(secret);
+
+    const verbatim = buildPiCompactionOverride(prep, {
+      ...DEFAULT_REDACT_POLICY,
+      enabled: false,
     });
+    if (verbatim === undefined) throw new Error("expected an override");
+    expect(verbatim.summary).toContain(secret);
+  });
+
+  test("includes the turn prefix in the summarized scope", () => {
+    const override = buildPiCompactionOverride(
+      {
+        ...preparation(),
+        isSplitTurn: true,
+        turnPrefixMessages: [{ role: "user", content: "keep going", timestamp: 3 }],
+      },
+      null,
+    );
     if (override === undefined) throw new Error("expected an override");
     expect(override.summary).toContain("3 messages");
   });
@@ -190,13 +222,13 @@ describe("buildPiCompactionOverride", () => {
         },
       ],
     };
-    expect(buildPiCompactionOverride(tiny)).toBeUndefined();
+    expect(buildPiCompactionOverride(tiny, null)).toBeUndefined();
   });
 
   test("rejects negative and non-finite token counts", () => {
-    expect(buildPiCompactionOverride({ ...preparation(), tokensBefore: -5 })).toBeUndefined();
+    expect(buildPiCompactionOverride({ ...preparation(), tokensBefore: -5 }, null)).toBeUndefined();
     expect(
-      buildPiCompactionOverride({ ...preparation(), tokensBefore: Number.NaN }),
+      buildPiCompactionOverride({ ...preparation(), tokensBefore: Number.NaN }, null),
     ).toBeUndefined();
   });
 
@@ -205,7 +237,7 @@ describe("buildPiCompactionOverride", () => {
       ...preparation(),
       turnPrefixMessages: [{ role: "user", content: "keep going", timestamp: 3 }],
     };
-    const unsplit = buildPiCompactionOverride({ ...prefixed, isSplitTurn: false });
+    const unsplit = buildPiCompactionOverride({ ...prefixed, isSplitTurn: false }, null);
     if (unsplit === undefined) throw new Error("expected an override");
     expect(unsplit.summary).toContain("2 messages");
   });

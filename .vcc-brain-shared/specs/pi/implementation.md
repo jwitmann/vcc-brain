@@ -79,7 +79,7 @@ Thin helper-subprocess tools mirroring `packages/opencode-v2/src/tool.ts`: `vcc-
 
 ## Runtime Redaction
 
-Every model-bound reply scrubs through the resolved `redact` policy (`vcc-brain.redact` in the Pi settings file; default on, `llm` preset): preamble render (including guidance fragments), all same-session recall/search/restore tools, and both cross-session tools (double-scrub over the Helper's source-side excerpt masking). Tools load the policy per call and fall back to the default-on policy on a broken block (over-scrub, never under-scrub). The resolved policy hash joins the single-slot preamble cache key and the refresh fingerprint. See [`privacy-redaction.md`](../privacy-redaction.md) for the full contract.
+Every model-bound reply scrubs through the resolved `redact` policy (`vcc-brain.redact` in the Pi settings file; default on, `llm` preset): preamble render (including guidance fragments), all same-session recall/search/restore tools, both cross-session tools (double-scrub over the Helper's source-side excerpt masking), and per entry the compiled compaction checkpoint bodies (`resolvePiCompilerConfig` requires the policy; compaction shaping loads it per compaction and a failing entry keeps its `(seq N)` pointer). Tools load the policy per call and fall back to the default-on policy on a broken block (over-scrub, never under-scrub). The resolved policy hash joins the single-slot preamble cache key and the refresh fingerprint. See [`privacy-redaction.md`](../privacy-redaction.md) for the full contract.
 
 ## Remaining Gaps
 

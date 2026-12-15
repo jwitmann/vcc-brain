@@ -3,6 +3,8 @@
 // DSH, OpenCode, and Pi rows converge to `SessionRecord` at ingest, and
 // every consumer below the helper boundary speaks only these shapes.
 
+import type { RedactPolicy } from "../redact/policy.ts";
+
 export type RecallHarness = "dsh" | "opencode" | "pi";
 
 // One indexed turn. `pointer` is an opaque per-harness string the helper
@@ -35,6 +37,12 @@ export type RecallScope = {
 export type RecallQuery = {
   readonly keywords: readonly string[];
   readonly scope: RecallScope;
+  // Redaction policy for the model-bound excerpts. The excerpt window is cut
+  // from scrubbed text: a secret straddling the window edge would otherwise
+  // survive as an undetectable fragment. Null means the default policy.
+  // Partial, like every other scrub boundary: `resolveRedactPolicy` fills
+  // the defaults.
+  readonly redactPolicy: Partial<RedactPolicy> | null;
   readonly harness?: RecallHarness | "all";
   readonly topN?: number;
 };

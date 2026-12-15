@@ -403,11 +403,12 @@ const VccBrainPlugin = Plugin.define({
           context,
           {
             config,
+            redactPolicy: effectiveRedactPolicy,
             stateDirectory,
             brainPaths: DEFAULT_BRAIN_PATHS,
             isBrainAvailable,
             reportReceiptFailure,
-            refreshEnabled: refreshConfig.enabled,
+            refreshEnabled: effectiveRefreshConfig.enabled,
             isCurrent: isActive,
             onAnchorWritten: sessionID => {
               evictPreambleCache(cache, sessionID);

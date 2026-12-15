@@ -38,11 +38,18 @@ Read-only memory module with no barrel export.
 ### `packages/core/src/`
 
 - `preamble.ts` — Version-selected renderer for guidance, all-or-nothing memory injection, recovery diagnostics, and setup warnings
+- `preamble-refresh.ts` — Greeting gate, refresh floor, and policy-inclusive preamble fingerprint driving opt-in re-renders
 - `agent-policy.ts` — Shared per-agent preamble override contract: policy shape, base-threaded map parser, ordered-key resolution with `default` entry fallback, and guidance combination with character budget
 - `agent-policy.test.ts` — Policy defaults, merge-over-base, rejection, budget, resolution order, default entry, and guidance combination coverage
 - `preamble.test.ts` — Guidance, memory injection, recovery diagnostic, index formatting, warning, and deterministic rendering coverage
 - `preamble-rollout.ts`, `preamble-rollout.test.ts` — Machine-stable 80/20 preamble selection, beta override, OS identity reads, and fallback coverage
 - `utils.ts` — Generic result, type-guard, and error utilities shared across core modules
+
+#### `packages/core/src/redact/`
+
+- `redact.ts` — Single fail-closed scrub call for every model-read boundary: tool-output, guidance, and checkpoint-body wrappers over the detector, plus fixed refusals
+- `policy.ts` — Redaction policy shape, default-on resolution, own-property preset validation, shared `redact` block parser, and the cache/fingerprint config hash
+- `redact.test.ts`, `preamble-scrub.test.ts` — Masking, allowlist, preset rejection, failure-refusal, perf-budget, and render-time scrub coverage
 
 #### `packages/core/src/prompts/`
 

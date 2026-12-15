@@ -422,9 +422,10 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
           details: null,
         };
       }
-      const recalled = recallFromPlacedPiSnapshot(space, resolved.selections);
-      // Scrubbed (see read_omitted above): restores enter turns.
       const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+      // Scrubbed inside recall too (pre-truncation), and again at the
+      // formatted reply boundary: restores enter turns.
+      const recalled = recallFromPlacedPiSnapshot(space, resolved.selections, null, redactPolicy);
       return {
         content: [
           {
@@ -484,9 +485,10 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
         };
       }
       try {
-        const found = searchPlacedPiSnapshot(space, input.pattern);
-        // Scrubbed (see read_omitted above): hits enter turns.
         const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+        // Scrubbed inside search too (pre-truncation), and again at the
+        // formatted reply boundary: hits enter turns.
+        const found = searchPlacedPiSnapshot(space, input.pattern, null, redactPolicy);
         return {
           content: [
             {

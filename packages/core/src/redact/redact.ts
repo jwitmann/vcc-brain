@@ -1,21 +1,20 @@
 // Single scrub call for every model-read boundary. Synchronous, pure,
 // deterministic: same input plus same policy always yields the same output.
-// Findings carry kinds and counts only, never matched plaintext.
+// No findings escape this module: not the values, not the detectors, not a
+// count. Callers only ever learn whether something was masked.
 //
 // Callers scrub on the way out and store nothing new. Verbatim stores
 // (snapshots, omission payloads, logs) stay raw on disk behind 0700/0600;
 // their tool outputs pass through here on read. Never scrub tool-call
 // inputs in place.
 
-import { redact, scan, summary } from "flare-redact";
+import { redact } from "flare-redact";
 
 import { redactConfigHash, resolveRedactPolicy, type RedactPolicy } from "./policy.ts";
 
 export type ScrubResult = {
   readonly text: string;
   readonly masked: boolean;
-  readonly count: number;
-  readonly kinds: readonly string[];
 };
 
 export type ScrubFailure = {
@@ -27,29 +26,21 @@ export type ScrubFailure = {
 // the turn (counted) or return the diagnostic, never insert raw text.
 // This function itself never throws for policy reasons; unexpected
 // exceptions from the detector propagate as ScrubFailure for the caller
-// to count outside any write transaction.
+// to handle outside any write transaction.
 export function scrubText(
   input: string,
   partial?: Partial<RedactPolicy> | null,
 ): ScrubResult | ScrubFailure {
   const policy = resolveRedactPolicy(partial);
   if (!policy.enabled) {
-    return { text: input, masked: false, count: 0, kinds: [] };
+    return { text: input, masked: false };
   }
   try {
     const text = redact(input, {
       preset: policy.preset,
       allow: policy.allows.length > 0 ? [...policy.allows] : undefined,
     });
-    if (text === input) {
-      return { text: input, masked: false, count: 0, kinds: [] };
-    }
-    const findings = scan(input, {
-      preset: policy.preset,
-      allow: policy.allows.length > 0 ? [...policy.allows] : undefined,
-    });
-    const kinds = [...new Set(findings.map(finding => finding.detector))].sort();
-    return { text, masked: true, count: findings.length, kinds };
+    return { text, masked: text !== input };
   } catch (cause) {
     return { reason: "redact-failed", cause };
   }
@@ -88,25 +79,20 @@ export function scrubGuidanceText(
   return isScrubFailure(result) ? "" : result.text;
 }
 
-// Trusted diagnostics only: counts per detector and risk, no values. A
-// detector failure returns a failure sentinel instead of throwing, so the
-// first future caller on a model-bound or counting path fails closed.
-export function scrubSummary(
-  input: string,
-  partial?: Partial<RedactPolicy> | null,
-): { readonly total: number; readonly byDetector: Record<string, number> } | ScrubFailure {
-  const policy = resolveRedactPolicy(partial);
-  if (!policy.enabled) {
-    return { total: 0, byDetector: {} };
+// Checkpoint-body boundary: instant compaction replaces history in the
+// model's view, so compiled entries scrub like any other model-bound text.
+// A detector failure keeps the sequence pointer and drops the body, so the
+// entry stays recallable while its content never leaves unmasked.
+export function scrubCheckpointText(
+  text: string,
+  seq: number,
+  partial: Partial<RedactPolicy> | null,
+): string {
+  const result = scrubText(text, partial);
+  if (isScrubFailure(result)) {
+    return `* [content withheld: redaction failed] (seq ${seq})`;
   }
-  try {
-    return summary(input, {
-      preset: policy.preset,
-      allow: policy.allows.length > 0 ? [...policy.allows] : undefined,
-    });
-  } catch (cause) {
-    return { reason: "redact-summary-failed", cause };
-  }
+  return result.text;
 }
 
 export { redactConfigHash };

@@ -104,7 +104,7 @@ test("compiles a span with ids into an override", () => {
   );
   const compiled = compileCompaction(
     messages,
-    resolveVccCompilerConfig(),
+    resolveVccCompilerConfig(null),
     DEFAULT_VCC_KEEP_MESSAGES,
     20000,
   );
@@ -122,14 +122,14 @@ test("abstains when no message id exists at or after the cut", () => {
     content: [{ type: "text", text: `older history ${index} `.repeat(60) }],
   }));
   expect(
-    compileCompaction(messages, resolveVccCompilerConfig(), DEFAULT_VCC_KEEP_MESSAGES, 20000),
+    compileCompaction(messages, resolveVccCompilerConfig(null), DEFAULT_VCC_KEEP_MESSAGES, 20000),
   ).toBeUndefined();
 });
 
 test("abstains when the framed checkpoint would not shrink the request", () => {
   const compiled = compileCompaction(
     [textMessage("m1", "hi")],
-    resolveVccCompilerConfig(),
+    resolveVccCompilerConfig(null),
     DEFAULT_VCC_KEEP_MESSAGES,
     2,
   );
@@ -137,14 +137,14 @@ test("abstains when the framed checkpoint would not shrink the request", () => {
 });
 
 test("resolves engine defaults with elision off", () => {
-  const config = resolveVccCompilerConfig();
+  const config = resolveVccCompilerConfig(null);
   expect(config.elideCheckpointInjectedBodies).toBe(false);
   expect(config.elideSourceKinds).toEqual([]);
   expect(config.framing.recallGuide).toContain("RECALL");
 });
 
 test("recall guide disambiguates current vs other sessions", () => {
-  const config = resolveVccCompilerConfig();
+  const config = resolveVccCompilerConfig(null);
   expect(config.framing.recallGuide).toContain("vcc-brain-recall");
   expect(config.framing.recallGuide).toContain("vcc-brain-search");
   expect(config.framing.recallGuide).toContain("vcc-brain-read_omitted");

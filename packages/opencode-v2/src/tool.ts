@@ -280,7 +280,12 @@ export async function registerRecallTool(context: Context, deps: ReadOmittedDeps
             content: resolved.errors.length > 0 ? resolved.errors.join("; ") : "Nothing to recall.",
           };
         }
-        const recalled = recallFromSnapshot(classified.messages, resolved.selections);
+        const recalled = recallFromSnapshot(
+          classified.messages,
+          resolved.selections,
+          null,
+          deps.redactPolicy,
+        );
         // Scrubbed (see read_omitted above): restores are
         // structure-faithful but value-masked — no tool output places a
         // secret into a turn.
@@ -338,7 +343,7 @@ export async function registerSearchTool(context: Context, deps: ReadOmittedDeps
           };
         }
         try {
-          const found = searchSnapshot(classified.messages, input.pattern);
+          const found = searchSnapshot(classified.messages, input.pattern, null, deps.redactPolicy);
           // Scrubbed (see read_omitted above): hits enter turns.
           return {
             content: scrubToolContent(formatSearchReply(input.pattern, found), deps.redactPolicy),
@@ -495,7 +500,15 @@ export async function registerRecallSessionTool(
           }
           sequence = String(input.seq).trim();
         }
-        const invocation = ["recall-cross", "recall", input.sessionId.trim()];
+        const invocation = [
+          "recall-cross",
+          "recall",
+          input.sessionId.trim(),
+          // Scope parity with the query tool above: the helper resolves the
+          // redaction policy from the stated project, not its inherited cwd.
+          "--project-dir",
+          deps.projectDirectory,
+        ];
         if (sequence !== null) {
           invocation.push("--seq", sequence);
         }

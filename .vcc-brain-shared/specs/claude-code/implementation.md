@@ -1,6 +1,6 @@
 # Claude Code Binding
 
-Last Updated: December 8, 2026
+Last Updated: December 15, 2026
 
 ## Scope
 
@@ -11,6 +11,7 @@ Runtime injection, commands, Helper installation, release automation, and user-f
 - Use the Helper subprocess and transform pathways from the [reference implementation](../reference/implementation.md). Render `vcc-brain-helper preamble` with `$.session.cwd()` lazily once per process, coalescing concurrent requests. Cache successful output and failures without invalidation across `/clear`, `/resume`, or `/branch`.
 - Keep rendering in Helper: core requires Node APIs unavailable in Claude's mod runtime. Do not introduce a core portability abstraction for this adapter.
 - Append the unchanged successful output as `vcc-brain:preamble` with `session` scope through `prompt.compose`. Diagnostic output is canonical successful output; do not inspect it or invent a fallback.
+- Redaction is inherited, not re-implemented: `vcc-brain-helper preamble` resolves the project `redact` block and scrubs before stdout, including the fixed refusal it emits when the detector fails, so the cached bytes the adapter appends and prepends are already masked. The mod runtime exposes no config surface, so the project file is the whole redaction surface. See [`../privacy-redaction.md`](../privacy-redaction.md).
 - Subagents receive the same cached bytes prepended to their `agent.spawn` task prompt. This reaches the first user message rather than the subagent system prompt; the parent retains its original tool-call prompt. No settings-hook fallback is implemented.
 - Unexpected Helper failures inject nothing and emit one visible recovery cue per process. Compose cannot block a model call; proceeding without injection is an accepted binding consequence.
 - Agent-scoped policy is not applicable: the mod runtime exposes no agent identity (no named agent or class signal at compose time), so there is nothing to resolve a policy against. `agents` blocks are accepted wherever config parses and ignored in effect.

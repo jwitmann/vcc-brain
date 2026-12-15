@@ -40,6 +40,7 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 - `git.ts` — Effect child-process based global ignore configuration and tracked Private file detection
 - `lint.ts` — Effect Path/FileSystem recursive Project Index checks and safe structured lint findings
 - `templates.ts` — Typed in-package template registry used by init and guide commands
+- `redact-policy.ts` — Project `redact` block reader shared by recall-cross excerpts and the `preamble` command that Tier-2 adapters inject
 - `utils.ts` — CLI context, output result, formatting, and generic utilities
 - `update.ts` — Explicit upgrade installation-channel detection, version comparison, and timeout behavior
 
@@ -100,3 +101,11 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 
 - `init.ts` — Private and Shared main Project Index presence and setup guide output
 - `lint.ts` — Structured lint finding rendering and exit-code policy
+
+##### `commands/recall-cross/`
+
+- `query.ts` — Cross-session keyword query and session restore over the local index, sync scoping, peer scope, and per-project excerpt/pull masking
+- `index.ts`, `store.ts` — Index command entry point and sqlite storage layer
+- `dsh.ts`, `opencode.ts`, `pi.ts` — Per-harness session ingest into the shared index, including the recall-tool self-pollution guard
+- `peers.ts` — Mutual-peer scope resolution
+- `*.test.ts` — Index, sync, scope, masking, and CLI coverage (the fsync-heavy suite runs under `test:sqlite`)

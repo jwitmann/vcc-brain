@@ -294,7 +294,15 @@ test("recall-session restores by id with an optional seq", async () => {
   expect(out.exitCode).toBe(0);
   expect(out.text).toBe("full turns here");
   const [, invocation] = execFileMock.mock.calls[0] as [string, string[]];
-  expect(invocation).toEqual(["recall-cross", "recall", "dsh:abc", "--seq", "2"]);
+  expect(invocation).toEqual([
+    "recall-cross",
+    "recall",
+    "dsh:abc",
+    "--project-dir",
+    "/proj",
+    "--seq",
+    "2",
+  ]);
 });
 
 test("recall-session validates input without spawning", async () => {
@@ -328,4 +336,58 @@ test("session tools degrade to text when the helper is missing", async () => {
     { agent: { session: sessionWithCwd("/proj") } },
   )) as { text: string };
   expect(recall.text).toContain("vcc-brain-helper");
+});
+
+// ── redaction: every tool output re-enters the turn ──────────────────────
+const SECRET = `ghp_${"f".repeat(36)}`;
+
+const SECRET_LOG = makeSession([
+  { seq: 0, type: "session.created", data: {} },
+  {
+    seq: 1,
+    type: "user/message",
+    data: { message: { role: "user", content: [{ type: "text", text: `deploy ${SECRET} now` }] } },
+  },
+]);
+
+test("recall masks secrets from the durable log and keeps the seq header", async () => {
+  const out = (await defineRecallTool().execute(
+    { type: "seq", id: "1" },
+    execWith(SECRET_LOG),
+  )) as { text: string };
+
+  expect(out.text).toContain("**vcc-brain-recall seq 1**");
+  expect(out.text).toContain("deploy");
+  expect(out.text).not.toContain(SECRET);
+});
+
+test("search masks secrets in hits and keeps the seq pointer", async () => {
+  const out = (await defineSearchTool().execute({ pattern: "deploy" }, execWith(SECRET_LOG))) as {
+    text: string;
+  };
+
+  expect(out.text).toContain("seq 1");
+  expect(out.text).not.toContain(SECRET);
+});
+
+test("search-sessions masks secrets in helper output", async () => {
+  succeedWith(`token ${SECRET} rotated`);
+  const out = (await defineSearchSessionsTool().execute(
+    { keywords: "deploy" },
+    { agent: { session: sessionWithCwd("/proj") } },
+  )) as { text: string };
+
+  expect(out.text).toContain("rotated");
+  expect(out.text).not.toContain(SECRET);
+});
+
+test("recall-session masks secrets in helper output", async () => {
+  succeedWith(`token ${SECRET} rotated`);
+  const out = (await defineRecallSessionTool().execute(
+    { sessionId: "dsh:abc" },
+    { agent: { session: sessionWithCwd("/proj") } },
+  )) as { text: string };
+
+  expect(out.text).toContain("rotated");
+  expect(out.text).not.toContain(SECRET);
 });

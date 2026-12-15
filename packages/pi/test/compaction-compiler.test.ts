@@ -134,7 +134,7 @@ describe("compilePiCompaction", () => {
   ] as readonly unknown[];
 
   it("compiles a framed checkpoint smaller than the discarded range", () => {
-    const compiled = compilePiCompaction(messages, undefined, resolvePiCompilerConfig());
+    const compiled = compilePiCompaction(messages, undefined, resolvePiCompilerConfig(null));
     if (compiled === undefined) throw new Error("expected a checkpoint");
     expect(compiled.summary).toContain("[vcc-compaction");
     expect(compiled.summary).toContain("2 messages");
@@ -142,7 +142,7 @@ describe("compilePiCompaction", () => {
   });
 
   it("re-enters a previous summary as a compact-checkpoint node", () => {
-    const compiled = compilePiCompaction(messages, "old summary", resolvePiCompilerConfig());
+    const compiled = compilePiCompaction(messages, "old summary", resolvePiCompilerConfig(null));
     if (compiled === undefined) throw new Error("expected a checkpoint");
     expect(compiled.summary).toContain("[vcc-compaction");
     expect(compiled.summary).toContain("3 messages");
@@ -154,11 +154,11 @@ describe("compilePiCompaction", () => {
     // matter how large the kept tail is: the budget is the discarded
     // range itself, never whole-context tokens.
     const tiny = [userMessage("do the thing"), toolResultMessage("done")] as readonly unknown[];
-    expect(compilePiCompaction(tiny, undefined, resolvePiCompilerConfig())).toBeUndefined();
+    expect(compilePiCompaction(tiny, undefined, resolvePiCompilerConfig(null))).toBeUndefined();
   });
 
   it("abstains when there is nothing to compile", () => {
-    expect(compilePiCompaction([], undefined, resolvePiCompilerConfig())).toBeUndefined();
+    expect(compilePiCompaction([], undefined, resolvePiCompilerConfig(null))).toBeUndefined();
   });
 
   it("abstains when compilation yields zero entries", () => {
@@ -166,12 +166,12 @@ describe("compilePiCompaction", () => {
       assistantMessage([{ type: "thinking", thinking: "hmm" }]),
     ] as readonly unknown[];
     expect(
-      compilePiCompaction(reasoningOnly, undefined, resolvePiCompilerConfig()),
+      compilePiCompaction(reasoningOnly, undefined, resolvePiCompilerConfig(null)),
     ).toBeUndefined();
   });
 
   it("recall guide disambiguates current vs other sessions", () => {
-    const config = resolvePiCompilerConfig();
+    const config = resolvePiCompilerConfig(null);
     expect(config.framing.recallGuide).toContain("vcc-brain-recall");
     expect(config.framing.recallGuide).toContain("vcc-brain-read_omitted");
     expect(config.framing.recallGuide).toContain("vcc-brain-recall-session");

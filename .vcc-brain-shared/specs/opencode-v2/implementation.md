@@ -147,7 +147,7 @@ Both tools are thin: all sqlite FTS5 work lives in the helper (`recall-cross ind
 
 ## Runtime Redaction
 
-Every model-bound reply scrubs through the resolved `redact` policy (`vcc-brain.redact` in `opencode.json`, merged over by top-level `redact` in the project file; default on, `llm` preset): preamble, anchor resume, guidance fragments, all five recall/search/restore tools, and both cross-session tools (double-scrub over the Helper's source-side excerpt masking). Tool descriptions disclose masking. The resolved policy hash joins the preamble cache key and the refresh fingerprint. See [`privacy-redaction.md`](../privacy-redaction.md) for the full contract.
+Every model-bound reply scrubs through the resolved `redact` policy (`vcc-brain.redact` in `opencode.json`, merged over by top-level `redact` in the project file; default on, `llm` preset): preamble, anchor resume, guidance fragments, all five recall/search/restore tools, both cross-session tools (double-scrub over the Helper's source-side excerpt masking), and per entry the compiled compaction checkpoint bodies (`resolveVccCompilerConfig` requires the policy; a failing entry keeps its `(seq N)` pointer). Tool descriptions disclose masking. The resolved policy hash joins the preamble cache key and the refresh fingerprint; `fingerprintPreamble` requires the policy argument so refresh can never compare renders masked under a policy it did not hash. See [`privacy-redaction.md`](../privacy-redaction.md) for the full contract.
 
 ## Per-Project Override
 

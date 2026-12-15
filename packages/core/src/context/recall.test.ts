@@ -121,10 +121,22 @@ test("stage-3 vectors match the original", () => {
     refCheckpointSeq: resolveRecallReference(SESSION3, "checkpoint", "seq 5"),
     refCheckpointNotNode: resolveRecallReference(SESSION3, "checkpoint", "seq 2"),
     refBogus: resolveRecallReference(SESSION3, "bogus", "1"),
-    full: recallSession(SESSION3, [{ start: 1, end: 2 }], { maxRecallTokens: 16000 }),
-    missing: recallSession(SESSION3, [{ start: 99, end: 99 }], { maxRecallTokens: 16000 }),
-    logOnly: recallSession(SESSION3, [{ start: 6, end: 6 }], { maxRecallTokens: 16000 }),
-    tight: recallSession(SESSION3, [{ start: 1, end: 7 }], { maxRecallTokens: 30 }),
+    full: recallSession(SESSION3, [{ start: 1, end: 2 }], {
+      maxRecallTokens: 16000,
+      redactPolicy: null,
+    }),
+    missing: recallSession(SESSION3, [{ start: 99, end: 99 }], {
+      maxRecallTokens: 16000,
+      redactPolicy: null,
+    }),
+    logOnly: recallSession(SESSION3, [{ start: 6, end: 6 }], {
+      maxRecallTokens: 16000,
+      redactPolicy: null,
+    }),
+    tight: recallSession(SESSION3, [{ start: 1, end: 7 }], {
+      maxRecallTokens: 30,
+      redactPolicy: null,
+    }),
     consts: [DEFAULT_MAX_RECALL_TOKENS, MAX_RECALL_SPAN],
     access: [
       hasSessionEventAccess(SESSION3),
@@ -250,10 +262,15 @@ test("stage-3 vectors match the original", () => {
 
 test("recall core is deterministic across runs", () => {
   const first = JSON.stringify(
-    recallSession(SESSION3, [{ start: 1, end: 7 }], { maxRecallTokens: 16000 }),
+    recallSession(SESSION3, [{ start: 1, end: 7 }], { maxRecallTokens: 16000, redactPolicy: null }),
   );
   expect(
-    JSON.stringify(recallSession(SESSION3, [{ start: 1, end: 7 }], { maxRecallTokens: 16000 })),
+    JSON.stringify(
+      recallSession(SESSION3, [{ start: 1, end: 7 }], {
+        maxRecallTokens: 16000,
+        redactPolicy: null,
+      }),
+    ),
   ).toBe(first);
   expect(sessionEventAt(SESSION3, 1)?.seq).toBe(1);
   expect(sessionEvents(SESSION3)).toHaveLength(7);
@@ -291,7 +308,10 @@ test("prototype-method session accessors keep their receiver", () => {
   expect(sessionEvents(session)).toHaveLength(EVENTS3.length);
   expect(sessionEventAt(session, 2)?.type).toBe("assistant/message");
   expect(sessionEventAt(session, 99)).toBeUndefined();
-  const recalled = recallSession(session, [{ start: 1, end: 2 }], { maxRecallTokens: 16000 });
+  const recalled = recallSession(session, [{ start: 1, end: 2 }], {
+    maxRecallTokens: 16000,
+    redactPolicy: null,
+  });
   expect(recalled.missing).toBe(0);
   expect(recalled.text).toContain("hello world");
 });

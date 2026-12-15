@@ -84,6 +84,7 @@ test("MATCH hits return ranked excerpts with the header", async () => {
         project: "proj",
         peers: [],
         now: NOW,
+        redactPolicy: null,
       },
       join(directory, "home"),
     ),
@@ -111,15 +112,18 @@ test("query excerpts mask secret values at render, index stays raw", async () =>
         project: "proj",
         peers: [],
         now: NOW,
+        redactPolicy: null,
       },
       join(directory, "home"),
     ),
   );
   expect(result.exitCode).toBe(0);
   expect(result.hits).toHaveLength(1);
-  // Stored hit keeps the raw excerpt (disk stays raw, 0700/0600); the
-  // model-bound output must not carry the value into a turn.
-  expect(result.hits[0]?.excerpt).toContain(secret);
+  // The stored record stays raw on disk (0700/0600); the derived excerpt is
+  // cut from scrubbed text, so even the in-memory hit carries no raw value
+  // into the model-bound output.
+  expect(result.hits[0]?.record.text).toContain(secret);
+  expect(result.hits[0]?.excerpt).not.toContain(secret);
   expect(result.output).toContain(RECALL_CROSS_EXCERPT_HEADER);
   expect(result.output).not.toContain(secret);
 }, 15_000);
@@ -140,6 +144,7 @@ test("punctuation queries fall back to instr and still hit", async () => {
         project: "proj",
         peers: [],
         now: NOW,
+        redactPolicy: null,
       },
       join(directory, "home"),
     ),
@@ -164,6 +169,7 @@ test("out-of-scope projects report cleanly", async () => {
         project: "elsewhere",
         peers: [],
         now: NOW,
+        redactPolicy: null,
       },
       join(directory, "home"),
     ),
@@ -183,6 +189,7 @@ test("missing index is a clean error, not a stack trace", async () => {
         project: "proj",
         peers: [],
         now: NOW,
+        redactPolicy: null,
       },
       join(directory, "home"),
     ),
@@ -253,7 +260,7 @@ test("recall restores a session's turns and filters by seq", async () => {
   const paths = recallIndexPaths(join(directory, "home"));
   await run(syncDshIndex(paths, sessions, NOW));
   const full = await run(
-    recallSessionTurns(paths, sessions, "dsh:abc", null, NOW, join(directory, "home")),
+    recallSessionTurns(paths, sessions, "dsh:abc", null, NOW, join(directory, "home"), null, null),
   );
   expect(full.exitCode).toBe(0);
   expect(full.output).toContain("first decision");
@@ -266,13 +273,15 @@ test("recall restores a session's turns and filters by seq", async () => {
       { kind: "single", seq: 2 },
       NOW,
       join(directory, "home"),
+      null,
+      null,
     ),
   );
   expect(single.exitCode).toBe(0);
   expect(single.output).not.toContain("first decision");
   expect(single.output).toContain("second decision");
   const missing = await run(
-    recallSessionTurns(paths, sessions, "dsh:nope", null, NOW, join(directory, "home")),
+    recallSessionTurns(paths, sessions, "dsh:nope", null, NOW, join(directory, "home"), null, null),
   );
   expect(missing.exitCode).toBe(0);
   expect(missing.output).toBe("not-found");
@@ -286,7 +295,7 @@ test("recall scrubs secrets at the source, both pull shapes", async () => {
   const paths = recallIndexPaths(join(directory, "home"));
   await run(syncDshIndex(paths, sessions, NOW));
   const full = await run(
-    recallSessionTurns(paths, sessions, "dsh:abc", null, NOW, join(directory, "home")),
+    recallSessionTurns(paths, sessions, "dsh:abc", null, NOW, join(directory, "home"), null, null),
   );
   expect(full.exitCode).toBe(0);
   expect(full.output).not.toContain("AKIAIOSFODNN7EXAMPLE");
@@ -298,6 +307,8 @@ test("recall scrubs secrets at the source, both pull shapes", async () => {
       { kind: "single", seq: 1 },
       NOW,
       join(directory, "home"),
+      null,
+      null,
     ),
   );
   expect(single.exitCode).toBe(0);
@@ -328,7 +339,9 @@ test("recall wrapper refuses a fresh machine without creating an index", async (
   const home = join(directory, "fresh-home");
   const paths = recallIndexPaths(home);
   const context = { cwd: directory, home, xdgConfigHome: null, version: "test" };
-  const result = await run(recallCrossRecall(context, "pi:nothing", null, sessions, NOW));
+  const result = await run(
+    recallCrossRecall(context, "pi:nothing", null, sessions, NOW, null, null),
+  );
   expect(result.exitCode).toBe(2);
   expect(result.output).toContain("recall-cross index");
   expect(existsSync(paths.sqlite)).toBe(false);
@@ -374,7 +387,14 @@ test("pi-only query never invokes the DSH sync", async () => {
     queryRecall(
       paths,
       badDshRoot,
-      { keywords: ["zephyrquail"], project: "proj", peers: [], harness: "pi", now: 1000 },
+      {
+        keywords: ["zephyrquail"],
+        project: "proj",
+        peers: [],
+        harness: "pi",
+        now: 1000,
+        redactPolicy: null,
+      },
       home,
     ),
   );
@@ -414,7 +434,9 @@ test("pi-prefixed recall never invokes the DSH sync", async () => {
   await run(syncPiIndex(paths, piRoot, 1000));
   const badDshRoot = join(directory, "not-a-directory");
   writeFileSync(badDshRoot, "nope");
-  const result = await run(recallSessionTurns(paths, badDshRoot, "pi:solo", null, 1000, home));
+  const result = await run(
+    recallSessionTurns(paths, badDshRoot, "pi:solo", null, 1000, home, null, null),
+  );
   expect(result.exitCode).toBe(0);
   expect(result.output).toContain("recallable knowledge");
 }, 60000);
@@ -442,7 +464,7 @@ test("long sessions pull bounded pages with range and continuation metadata (Q3/
   // Unspecified: the first 200 turns plus the returned range, total, and
   // the next fromSeq. No silent newest-50 omission.
   const first = await run(
-    recallSessionTurns(paths, sessions, "dsh:big", null, NOW, join(directory, "home")),
+    recallSessionTurns(paths, sessions, "dsh:big", null, NOW, join(directory, "home"), null, null),
   );
   expect(first.exitCode).toBe(0);
   expect(first.output).toContain("turn number 1 records");
@@ -458,6 +480,8 @@ test("long sessions pull bounded pages with range and continuation metadata (Q3/
       { kind: "range", fromSeq: 201, toSeq: null },
       NOW,
       join(directory, "home"),
+      null,
+      null,
     ),
   );
   expect(rest.exitCode).toBe(0);
@@ -474,6 +498,8 @@ test("long sessions pull bounded pages with range and continuation metadata (Q3/
       { kind: "range", fromSeq: 50, toSeq: 60 },
       NOW,
       join(directory, "home"),
+      null,
+      null,
     ),
   );
   expect(slice.exitCode).toBe(0);
@@ -491,6 +517,8 @@ test("long sessions pull bounded pages with range and continuation metadata (Q3/
       { kind: "range", fromSeq: 251, toSeq: null },
       NOW,
       join(directory, "home"),
+      null,
+      null,
     ),
   );
   expect(past.output).toBe("not-found");
@@ -508,7 +536,16 @@ test("a duplicate-seq group never splits across page boundaries", async () => {
   const paths = recallIndexPaths(join(directory, "home"));
   await run(syncDshIndex(paths, sessions, NOW));
   const first = await run(
-    recallSessionTurns(paths, sessions, "dsh:dupseq", null, NOW, join(directory, "home")),
+    recallSessionTurns(
+      paths,
+      sessions,
+      "dsh:dupseq",
+      null,
+      NOW,
+      join(directory, "home"),
+      null,
+      null,
+    ),
   );
   expect(first.exitCode).toBe(0);
   // The whole boundary group moves to the continuation: neither half shows
@@ -524,6 +561,8 @@ test("a duplicate-seq group never splits across page boundaries", async () => {
       { kind: "range", fromSeq: 200, toSeq: null },
       NOW,
       join(directory, "home"),
+      null,
+      null,
     ),
   );
   expect(rest.output).toContain("boundary parent message");
@@ -548,7 +587,16 @@ test("an oversized single-seq group returns whole with no phantom continuation",
   const paths = recallIndexPaths(join(directory, "home"));
   await run(syncDshIndex(paths, sessions, NOW));
   const whole = await run(
-    recallSessionTurns(paths, sessions, "dsh:giant", null, NOW, join(directory, "home")),
+    recallSessionTurns(
+      paths,
+      sessions,
+      "dsh:giant",
+      null,
+      NOW,
+      join(directory, "home"),
+      null,
+      null,
+    ),
   );
   expect(whole.exitCode).toBe(0);
   expect(whole.output).toContain("giant group row 1");
@@ -563,6 +611,8 @@ test("an oversized single-seq group returns whole with no phantom continuation",
       { kind: "range", fromSeq: 1, toSeq: 1 },
       NOW,
       join(directory, "home"),
+      null,
+      null,
     ),
   );
   expect(capped.output).toContain("bounded group row 201");
@@ -594,6 +644,7 @@ test("exact session-id query finds the session across projects", async () => {
         project: "projB",
         peers: [],
         now: NOW,
+        redactPolicy: null,
       },
       join(directory, "home"),
     ),
@@ -618,6 +669,8 @@ test("recall resolves a bare session id to its prefixed rows", async () => {
       null,
       NOW,
       join(directory, "home"),
+      null,
+      null,
     ),
   );
   expect(result.exitCode).toBe(0);

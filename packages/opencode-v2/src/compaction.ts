@@ -1,4 +1,5 @@
 import { buildCompactionPrompt } from "@jwitmann/vcc-brain-core/context/compaction";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { failureBackoffClear } from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import { appendReceipt, type CompactReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
@@ -44,6 +45,11 @@ import {
 
 export type CompactionHookDeps = Omit<ContextManagementDeps, "requestCompaction"> & {
   readonly brainPaths: readonly string[];
+  // Policy for the compiled checkpoint bodies: the override summary
+  // replaces history in the model's view, so it scrubs like every other
+  // model-read boundary. Required -- a caller that omits it would publish a
+  // checkpoint built from raw session content.
+  readonly redactPolicy: RedactPolicy;
   // Preamble refresh runs its own opt-in switch; the compaction hook only
   // arms the post-compaction re-render when refresh is enabled.
   readonly refreshEnabled: boolean;
@@ -129,7 +135,7 @@ export function registerCompactionHook(
     // model call. Otherwise fall back to shaping the host's own summary.
     const vcc = compileCompaction(
       event.messages as readonly unknown[],
-      resolveVccCompilerConfig(),
+      resolveVccCompilerConfig(deps.redactPolicy),
       DEFAULT_VCC_KEEP_MESSAGES,
       Math.max(0, estimatedTokens),
     );

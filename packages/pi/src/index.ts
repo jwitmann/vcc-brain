@@ -124,6 +124,12 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
         message = null;
         pending = null;
       }
+      // Deliberately called even right after the cache-miss kickoff above:
+      // the second call returns the same in-flight promise (coalesced), and
+      // keeping the sync kickoff before the awaits below is what prevents a
+      // duplicate render. On a policy flip the first render is awaited past
+      // the settings read and then discarded; that wasted render is the
+      // price of never letting an event observe a half-resolved cache.
       pending ??= renderMessage(context.cwd);
       pending.catch(() => undefined);
       const warnGuidance = (warnedMessage: string): void => {

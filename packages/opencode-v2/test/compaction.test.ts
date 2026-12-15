@@ -1,4 +1,5 @@
 import { readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { vol } from "memfs";
 import { beforeEach, expect, test, vi } from "vitest";
 
@@ -122,6 +123,7 @@ type TestEvent = {
 
 const DEPS = {
   config: CONFIG,
+  redactPolicy: DEFAULT_REDACT_POLICY,
   stateDirectory: STATE,
   brainPaths: DEFAULT_BRAIN_PATHS,
   isBrainAvailable: () => true,
@@ -185,6 +187,45 @@ test("overrides with a compiled checkpoint and keepID when the span shrinks", as
   const summaryTokens =
     receipts.ok && receipts.value[0]?.kind === "compact" ? receipts.value[0].summaryTokens : null;
   expect(typeof summaryTokens).toBe("number");
+});
+
+test("honors the passed redaction policy for the compiled checkpoint", async () => {
+  // The override summary replaces history in the model's view, so the hook
+  // must hand the compiler the policy it renders everything else under.
+  // Both directions are asserted: masking under the default policy, and
+  // verbatim under an explicit off-switch -- only possible if the parameter
+  // actually reaches the compiler.
+  const secret = `ghp_${"a".repeat(36)}`;
+  const withSecret = (): TestEvent => {
+    const event = largeIdEvent();
+    event.messages.splice(20, 0, {
+      id: "m0",
+      role: "user",
+      content: [{ type: "text", text: `deploy with token ${secret}` }],
+    });
+    return event;
+  };
+
+  const masking = hookFake();
+  registerCompactionHook(masking.context, DEPS, createContextRuntime());
+  const maskingHook = masking.sessionHook.mock.calls[0]?.[1] as (event: TestEvent) => Promise<void>;
+  const masked = withSecret();
+  await maskingHook(masked);
+  expect(masked.result?.summary).toContain("deploy with token");
+  expect(masked.result?.summary).not.toContain(secret);
+
+  const verbatim = hookFake();
+  registerCompactionHook(
+    verbatim.context,
+    { ...DEPS, redactPolicy: { enabled: false, preset: "llm", allows: [] } },
+    createContextRuntime(),
+  );
+  const verbatimHook = verbatim.sessionHook.mock.calls[0]?.[1] as (
+    event: TestEvent,
+  ) => Promise<void>;
+  const raw = withSecret();
+  await verbatimHook(raw);
+  expect(raw.result?.summary).toContain(secret);
 });
 
 test("falls back to shaping when no message id exists at or after the cut", async () => {

@@ -30,10 +30,10 @@ export type RefreshDeps = Pick<
   "stateDirectory" | "isBrainAvailable" | "isCurrent" | "reportReceiptFailure"
 > & {
   readonly config: PreambleRefreshConfig;
-  // Standalone-use policy (the assemble hook always passes the precomputed
-  // fingerprint, which already carries the effective policy). Omitted means
-  // the default policy.
-  readonly redactPolicy?: RedactPolicy | null;
+  // Policy the fingerprint is computed under. Required: the assemble hook
+  // passes a precomputed fingerprint, but the standalone path must state the
+  // same policy it renders under or refresh never notices a policy change.
+  readonly redactPolicy: RedactPolicy | null;
 };
 
 export type RefreshOutcome =
@@ -65,7 +65,7 @@ export async function maybeRefreshPreamble(
     const fingerprinted = await fingerprintPreamble(
       projectDirectory,
       homeDirectory,
-      deps.redactPolicy ?? null,
+      deps.redactPolicy,
     );
     if (!fingerprinted.ok) return idle;
     fingerprint = fingerprinted.value;

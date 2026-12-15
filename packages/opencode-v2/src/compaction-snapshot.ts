@@ -43,6 +43,7 @@ import {
   searchSession,
   type SearchResult,
 } from "@jwitmann/vcc-brain-core/context/search";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { isSafePathSegment } from "@jwitmann/vcc-brain-core/context/store";
 import { failure, isRecord, type Result, success } from "@jwitmann/vcc-brain-core/utils";
 
@@ -465,13 +466,17 @@ export function resolveRecallSelections(
 export function recallFromSnapshot(
   messages: readonly CleanedMessage[],
   selections: readonly SeqSelection[],
-  maxRecallTokens: number = DEFAULT_MAX_RECALL_TOKENS,
+  maxRecallTokens: number | null,
+  redactPolicy: RedactPolicy | null,
 ): RecallResult {
   const budget =
     typeof maxRecallTokens === "number" && Number.isFinite(maxRecallTokens) && maxRecallTokens > 0
       ? maxRecallTokens
       : DEFAULT_MAX_RECALL_TOKENS;
-  return recallSession(makeSnapshotSession(messages), selections, { maxRecallTokens: budget });
+  return recallSession(makeSnapshotSession(messages), selections, {
+    maxRecallTokens: budget,
+    redactPolicy,
+  });
 }
 
 // Search a snapshot for a pattern: pad a dummy seq-0 entry so the core's
@@ -481,7 +486,8 @@ export function recallFromSnapshot(
 export function searchSnapshot(
   messages: readonly CleanedMessage[],
   patternSource: string,
-  config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } = {},
+  config: { readonly maxSearchHits?: number; readonly maxRecallTokens?: number } | null,
+  redactPolicy: RedactPolicy | null,
 ): SearchResult {
   const input = config !== null && typeof config === "object" ? config : {};
   const maxSearchHits =
@@ -515,7 +521,11 @@ export function searchSnapshot(
       return inner.deriveEventMessage(event);
     },
   };
-  const out = searchSession(paddedSession, patternSource, { maxSearchHits, maxRecallTokens });
+  const out = searchSession(paddedSession, patternSource, {
+    maxSearchHits,
+    maxRecallTokens,
+    redactPolicy,
+  });
   return dropPhantomSeqZeroHits(out);
 }
 

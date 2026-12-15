@@ -34,8 +34,8 @@ beforeEach(() => {
 });
 
 test("empty tree fingerprints stably", async () => {
-  const first = await fingerprintPreamble(PROJECT, HOME);
-  const second = await fingerprintPreamble(PROJECT, HOME);
+  const first = await fingerprintPreamble(PROJECT, HOME, null);
+  const second = await fingerprintPreamble(PROJECT, HOME, null);
 
   expect(first.ok && second.ok).toBe(true);
   expect(first.ok && first.value).toBe(second.ok ? second.value : null);
@@ -43,24 +43,24 @@ test("empty tree fingerprints stably", async () => {
 
 test("content changes move the fingerprint", async () => {
   seedBrain();
-  const before = await fingerprintPreamble(PROJECT, HOME);
+  const before = await fingerprintPreamble(PROJECT, HOME, null);
   expect(before.ok).toBe(true);
 
   fs.writeFileSync(`${PROJECT}/.operator/catalog.md`, "changed");
 
-  const after = await fingerprintPreamble(PROJECT, HOME);
+  const after = await fingerprintPreamble(PROJECT, HOME, null);
   expect(after.ok).toBe(true);
   expect(after.ok && after.value).not.toBe(before.ok ? before.value : null);
 });
 
 test("a new index file moves the fingerprint", async () => {
   seedBrain();
-  const before = await fingerprintPreamble(PROJECT, HOME);
+  const before = await fingerprintPreamble(PROJECT, HOME, null);
   expect(before.ok).toBe(true);
 
   fs.writeFileSync(`${PROJECT}/.operator/index/extra.md`, "subindex");
 
-  const after = await fingerprintPreamble(PROJECT, HOME);
+  const after = await fingerprintPreamble(PROJECT, HOME, null);
   expect(after.ok).toBe(true);
   expect(after.ok && after.value).not.toBe(before.ok ? before.value : null);
 });
@@ -70,7 +70,7 @@ test("a blocking index path fails the fingerprint instead of guessing", async ()
   fs.rmSync(`${PROJECT}/.operator/index`, { recursive: true });
   fs.writeFileSync(`${PROJECT}/.operator/index`, "not a directory");
 
-  const result = await fingerprintPreamble(PROJECT, HOME);
+  const result = await fingerprintPreamble(PROJECT, HOME, null);
 
   expect(result.ok).toBe(false);
 });
@@ -87,25 +87,25 @@ test("the refresh floor sits above preamble size", () => {
 
 test("a nested subindex moves the fingerprint like the loader sees it", async () => {
   seedBrain();
-  const before = await fingerprintPreamble(PROJECT, HOME);
+  const before = await fingerprintPreamble(PROJECT, HOME, null);
   expect(before.ok).toBe(true);
 
   fs.mkdirSync(`${PROJECT}/.operator/index/guides`, { recursive: true });
   fs.writeFileSync(`${PROJECT}/.operator/index/guides/deploy.md`, "subindex");
 
-  const after = await fingerprintPreamble(PROJECT, HOME);
+  const after = await fingerprintPreamble(PROJECT, HOME, null);
   expect(after.ok).toBe(true);
   expect(after.ok ? after.value : null).not.toBe(before.ok ? before.value : null);
 });
 
 test("a user observations change moves the fingerprint", async () => {
   seedBrain();
-  const before = await fingerprintPreamble(PROJECT, HOME);
+  const before = await fingerprintPreamble(PROJECT, HOME, null);
   expect(before.ok).toBe(true);
 
   fs.writeFileSync(`${HOME}/.operator/user/observations.md`, "- [2026-11-20] (scope:user) text");
 
-  const after = await fingerprintPreamble(PROJECT, HOME);
+  const after = await fingerprintPreamble(PROJECT, HOME, null);
   expect(after.ok).toBe(true);
   expect(after.ok ? after.value : null).not.toBe(before.ok ? before.value : null);
 });

@@ -6,23 +6,26 @@ No VCC Brain tool output ever places a machine-shaped secret into a model turn. 
 
 ## What counts as a secret
 
-Machine-shaped credentials: provider keys, tokens, private keys, connection URIs, `KEY=` and quoted assignments, and patterned PII under the active preset. Bare-prose weak passwords (`my password is hunter2`) are explicitly out of scope: unstructured prose is not worth false-positiving the whole index to chase. Weak single-dictionary-word values with no key nearby are best-effort and not promised. The `llm` preset additionally catches bare copulas (`my password is X`).
+Machine-shaped credentials: provider keys, tokens, private keys, connection URIs, `KEY=` and quoted assignments, and patterned PII under the active preset. Bare-prose weak passwords (`my password is hunter2`) are explicitly out of scope: unstructured prose is not worth false-positiving the whole index to chase. Weak single-dictionary-word values with no key nearby are best-effort and not promised. The `llm` preset additionally catches bare copulas (`my password is X`). Detection needs the shapes the detectors recognize: a key glued to surrounding word characters with no boundary (`passwordAKIA…`) misses the same way bare prose does, while every realistic separator (`=`, `:`, quotes, whitespace) masks.
 
 ## Scrubbed surfaces
 
 Every reply that enters a turn scrubs through the resolved policy:
 
-- Preamble render, including the anchor resume section, agent guidance fragments, and load-failure diagnostics.
+- Preamble render, including the anchor resume section, agent guidance fragments, and load-failure diagnostics. Tier 2 (`vcc-brain-helper preamble` stdout) inherits it at the Helper boundary that renders it.
 - Same-session recall, search, and omission-restore outputs on every adapter.
 - Cross-session query excerpts at the Helper source, double-scrubbed at each adapter boundary.
 - Full-session cross-session pulls at the Helper source and at each adapter boundary.
+- Compiled compaction checkpoint bodies, per entry, so the summary that replaces history in the model's view never carries a raw secret. A failing entry keeps its `(seq N)` pointer and drops its body, leaving it recallable through the masked restore path.
 
-Tool descriptions disclose masking (`secret values are masked`) so the model does not chase raw values in retry loops. A scrub failure fails closed: tool outputs return a fixed refusal (never raw text), a preamble scrub failure falls back to the load-failure diagnostic shape (and a diagnostic scrub failure serves a fixed refusal instead of the raw diagnostic), an anchor scrub failure fails the render, and a guidance scrub failure drops the fragment while keeping the already-scrubbed preamble. Findings carry detector kinds and counts only, never matched plaintext; no mask-to-original map exists anywhere. `preset` validation is own-property only: inherited names (`toString`, `constructor`) reject at parse, so no config can smuggle an unknown preset into a detector outage.
+Scrubbing precedes any truncation or excerpt windowing: token budgets and excerpt windows cut masked text, never raw text, so a secret split by a boundary never survives as a fragment the detector cannot match.
+
+Tool descriptions disclose masking (`secret values are masked`) so the model does not chase raw values in retry loops. A scrub failure fails closed: tool outputs return a fixed refusal (never raw text), a preamble content scrub failure serves a fixed redaction refusal (the Brain loaded fine, so the diagnostic must not point at initialization; a diagnostic scrub failure serves that same shape), an anchor scrub failure fails the render, a checkpoint entry drops its body, and a guidance scrub failure drops the fragment while keeping the already-scrubbed preamble. Callers learn only whether something masked: no values, detectors, kinds, or counts cross the boundary, and no mask-to-original map exists anywhere. `preset` validation is own-property only: inherited names (`toString`, `constructor`) reject at parse, so no config can smuggle an unknown preset into a detector outage.
 
 ## Raw surfaces (local only)
 
 - Snapshot, omission-payload, and log files stay raw on disk behind `0700`/`0600`.
-- Helper CLI stdout stays raw: the terminal is local, and the adapters scrub before anything enters a turn.
+- Helper CLI stdout is raw only for commands no adapter injects. `preamble` is the exception: Codex and Claude Code spawn it and inject stdout into a turn, so it resolves the project policy and renders scrubbed like the Tier-1 adapters. Operating a harness by hand (`status`, `memory check`) prints local text.
 - Shell access (`cat`, editor reads) is outside this contract and attributable to whoever ran it. Our tools offer no raw escape hatch: a `--raw` flag would put the secret into a turn with extra steps.
 
 ## Policy
@@ -34,9 +37,10 @@ Surfaces, in merge order:
 - OpenCode: `vcc-brain.redact` in `opencode.json` (legacy `operator.redact` accepted), merged over by top-level `redact` in `<project>/.vcc-brain/config.json`.
 - Pi: `vcc-brain.redact` in the Pi settings file; no project file.
 - DeepSeek main bundle: profile `redact` merged over by the project file. The standalone tool-recall bundle resolves the project file over the defaults per call: profile-level redact does not reach it.
-- Helper excerpts resolve the project file per query over the defaults.
+- Codex and Claude Code: no harness-side setting. The whole surface is the top-level `redact` in `<project>/.vcc-brain/config.json`, read by the `preamble` command that renders the text they inject. A Tier-2 operator allowlisting a fixture key or diagnosing over-masking edits that file.
+- Helper excerpts resolve the project file per query over the defaults. `recall-cross query` and `recall-cross recall` scope it the same way: `--project-dir` when stated (the adapters pass it on both), else the helper's working directory.
 
-The resolved policy hash joins every preamble cache key and the refresh fingerprint, so preset switches, toggles, and allowlist edits invalidate stale renders instead of serving them. The redactor version joins the same keys, so detector upgrades invalidate too.
+The resolved policy hash joins every preamble cache key and the refresh fingerprint, so preset switches, toggles, and allowlist edits invalidate stale renders instead of serving them. The redactor version joins the same keys, so detector upgrades invalidate too. `fingerprintPreamble` requires the policy argument (null means the default): an omitted policy on a fingerprint is the one silent failure mode available, since the render would move while the fingerprint stood still.
 
 ## Non-goals
 

@@ -202,7 +202,9 @@ test("forget tombstone purges rows even when the file is unchanged", async () =>
   // the session pulls as not-found, not just as zero new turns.
   const second = await run(syncPiIndex(paths, sessionsRoot, 1000));
   expect(second.turnsIndexed).toBe(0);
-  const pulled = await run(recallSessionTurns(paths, sessionsRoot, "pi:doomed", null, 1000, home));
+  const pulled = await run(
+    recallSessionTurns(paths, sessionsRoot, "pi:doomed", null, 1000, home, null, null),
+  );
   expect(pulled.output).toBe("not-found");
 }, 60000);
 
@@ -349,7 +351,7 @@ test("matching stat trusts the stored rows even when content is forged", async (
     expect(second.filesRead).toBe(0);
     expect(parseSpy.mock.calls.length).toBe(0);
     const pulled = await run(
-      recallSessionTurns(paths, sessionsRoot, "pi:steady", null, 2000, home),
+      recallSessionTurns(paths, sessionsRoot, "pi:steady", null, 2000, home, null, null),
     );
     expect(pulled.output).toContain("stable knowledge");
   } finally {
@@ -373,7 +375,9 @@ test("failed ingestion preserves previously indexed rows", async () => {
   writeFileSync(file, sessionFile([userMessage("header lost")]));
   const second = await run(syncPiIndex(paths, sessionsRoot, 2000));
   expect(second.filesSkipped).toHaveLength(1);
-  const pulled = await run(recallSessionTurns(paths, sessionsRoot, "pi:fragile", null, 2000, home));
+  const pulled = await run(
+    recallSessionTurns(paths, sessionsRoot, "pi:fragile", null, 2000, home, null, null),
+  );
   expect(pulled.output).toContain("durable knowledge");
 }, 60000);
 

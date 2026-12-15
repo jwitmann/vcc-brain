@@ -136,6 +136,8 @@ test("snapshot recall restores tool call and result", () => {
   const recalled = recallFromSnapshot(
     snap.messages,
     resolveRecallSelections(snap.messages, "seq", "2-3").selections,
+    null,
+    null,
   );
   expect(recalled.text.includes("[tool-call read]") && recalled.text.includes("42")).toBe(true);
   expect(resolveRecallSelections(snap.messages, "result", "3").selections).toEqual([
@@ -146,16 +148,24 @@ test("snapshot recall restores tool call and result", () => {
 
 test("snapshot search finds content with recall pointers", () => {
   const snap = buildSnapshot(SNAP_MSGS);
-  const searched = searchSnapshot(snap.messages, "login", {
-    maxSearchHits: 50,
-    maxRecallTokens: 16000,
-  });
+  const searched = searchSnapshot(
+    snap.messages,
+    "login",
+    {
+      maxSearchHits: 50,
+      maxRecallTokens: 16000,
+    },
+    null,
+  );
   expect(searched.totalMatches >= 1 && searched.text.includes("[seq 1")).toBe(true);
-  expect(searchSnapshot(snap.messages, "login").totalMatches >= 1).toBe(true);
+  expect(searchSnapshot(snap.messages, "login", null, null).totalMatches >= 1).toBe(true);
   expect(
-    searchSnapshot(snap.messages, "e", { maxSearchHits: 50, maxRecallTokens: 16000 }).hits.every(
-      hit => hit.seq !== 0,
-    ),
+    searchSnapshot(
+      snap.messages,
+      "e",
+      { maxSearchHits: 50, maxRecallTokens: 16000 },
+      null,
+    ).hits.every(hit => hit.seq !== 0),
   ).toBe(true);
 });
 
@@ -181,10 +191,12 @@ test("snapshot recall tolerates missing input and default budgets", () => {
   const recalled = recallFromSnapshot(
     [{ role: "assistant", content: [{ type: "tool-call", id: "c", name: "bash" }] }],
     [{ start: 1, end: 1 }],
+    null,
+    null,
   );
   expect(recalled.text.includes("null")).toBe(false);
   expect(
-    recallFromSnapshot(buildSnapshot(SNAP_MSGS).messages, [{ start: 1, end: 1 }], undefined)
+    recallFromSnapshot(buildSnapshot(SNAP_MSGS).messages, [{ start: 1, end: 1 }], null, null)
       .recalled,
   ).toBe(1);
 });
@@ -255,9 +267,12 @@ test("snapshot round-trips through the state directory", async () => {
   expect(read.ok && read.value?.lastID).toBe("m6");
   expect(read.ok && read.value?.writtenAt).toBe("2026-11-20T00:00:00Z");
 
-  const recalled = recallFromSnapshot(read.ok && read.value !== null ? read.value.messages : [], [
-    { start: 1, end: 1 },
-  ]);
+  const recalled = recallFromSnapshot(
+    read.ok && read.value !== null ? read.value.messages : [],
+    [{ start: 1, end: 1 }],
+    null,
+    null,
+  );
   expect(recalled.text).toContain("please fix login");
 });
 
@@ -274,9 +289,9 @@ test("checkpoint and snapshot seqs agree when the request has skippable messages
   const events = toSnapshotEvents(snap.messages);
   expect(nodes.map(node => node.seq)).toEqual(events.map(event => event.seq));
   expect(nodes).toHaveLength(5);
-  const recalled = recallFromSnapshot(snap.messages, [{ start: 1, end: 1 }]);
+  const recalled = recallFromSnapshot(snap.messages, [{ start: 1, end: 1 }], null, null);
   expect(recalled.text).toContain("please fix login");
-  const searched = searchSnapshot(snap.messages, "login");
+  const searched = searchSnapshot(snap.messages, "login", null, null);
   expect(searched.hits.some(hit => hit.seq === 1)).toBe(true);
 });
 

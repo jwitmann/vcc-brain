@@ -29,6 +29,7 @@ function query(overrides: Partial<RecallQuery> = {}): RecallQuery {
   return {
     keywords: ["alpha"],
     scope: { project: "home", peers: ["tvmrss"] },
+    redactPolicy: null,
     ...overrides,
   };
 }
@@ -160,4 +161,19 @@ test("ranked hits carry excerpts of their own record", () => {
   );
   expect(hits).toHaveLength(1);
   expect(hits[0]?.excerpt).toContain("alpha");
+});
+
+test("excerpt scrubs before cutting so a window-edge secret leaves no fragment", () => {
+  // The keyword sits at the head; the spaced padding pushes the key so the
+  // 500-char window ends mid-key. Cut-then-scrub would keep the raw
+  // `AKIAIOSFODNN` prefix the detector cannot match (reconstructable across
+  // excerpts with different windows); scrub-then-cut masks the whole key
+  // first, leaving only the detector's own stable `AKIA***` placeholder.
+  const secret = "AKIAIOSFODNN7EXAMPLE";
+  const text = `alpha ${"y ".repeat(240)}${secret} tail`;
+  const hits = rankRecall([record({ sessionId: "s", text })], query(), NOW);
+  expect(hits).toHaveLength(1);
+  expect(hits[0]?.excerpt).toContain("alpha");
+  expect(hits[0]?.excerpt).not.toContain("AKIAIOSFODNN");
+  expect(hits[0]?.excerpt).not.toContain(secret);
 });

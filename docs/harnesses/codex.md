@@ -32,6 +32,12 @@ Codex plugins cannot register slash commands. The VCC Brain workflows are plugin
 
 See [Getting Started](../getting-started.md#appendix-commands) for what each workflow does.
 
+### Redaction
+
+VCC Brain injects memory through `vcc-brain-helper preamble`, which masks secret-shaped values by default before Codex sees the text. There is no Codex-side setting: the only surface is the `redact` block in your project's `.vcc-brain/config.json`, which `preamble` reads on every render. Add exact values to `allows` when a fixture key must stay readable.
+
+Codex's file-reading tools are outside the contract: they only mask where VCC Brain renders. Reads that Codex performs itself pass through unmodified.
+
 ### Update
 
 Codex has no native update flow for marketplace plugins. Rerun:

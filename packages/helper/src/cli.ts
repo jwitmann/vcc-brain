@@ -273,7 +273,7 @@ export function runCli(
       }
       if (arguments_[1] === "recall") {
         const usage =
-          "Usage: recall-cross recall <session-id> [--seq N | --from-seq N [--to-seq M]]";
+          "Usage: recall-cross recall <session-id> [--project-dir <path>] [--seq N | --from-seq N [--to-seq M]]";
         const seqFlag = arguments_.indexOf("--seq");
         const fromFlag = arguments_.indexOf("--from-seq");
         const toFlag = arguments_.indexOf("--to-seq");
@@ -327,11 +327,29 @@ export function runCli(
           return {
             exitCode: 2,
             output:
-              "Usage: recall-cross recall <session-id> [--root <path>] [--seq N | --from-seq N [--to-seq M]]",
+              "Usage: recall-cross recall <session-id> [--root <path>] [--project-dir <path>] [--seq N | --from-seq N [--to-seq M]]",
           };
         }
         const root =
           rootFlag >= 0 ? ((arguments_[rootFlag + 1] as string | undefined) ?? null) : null;
+        // Redaction policy scope, mirroring `query`: resolution follows the
+        // stated project rather than whatever cwd the helper inherited.
+        const projectDirFlag = arguments_.indexOf("--project-dir");
+        if (
+          projectDirFlag >= 0
+          && (arguments_[projectDirFlag + 1] === undefined
+            || (arguments_[projectDirFlag + 1] as string).startsWith("--"))
+        ) {
+          return {
+            exitCode: 2,
+            output:
+              "Usage: recall-cross recall <session-id> [--root <path>] [--project-dir <path>] [--seq N | --from-seq N [--to-seq M]]",
+          };
+        }
+        const projectDir =
+          projectDirFlag >= 0
+            ? ((arguments_[projectDirFlag + 1] as string | undefined) ?? null)
+            : null;
         const positional = arguments_.filter(
           (argument, at) =>
             at > 1
@@ -339,21 +357,23 @@ export function runCli(
             && argument !== "--from-seq"
             && argument !== "--to-seq"
             && argument !== "--root"
+            && argument !== "--project-dir"
             && (seqFlag < 0 || (at !== seqFlag && at !== seqFlag + 1))
             && (fromFlag < 0 || (at !== fromFlag && at !== fromFlag + 1))
             && (toFlag < 0 || (at !== toFlag && at !== toFlag + 1))
-            && (rootFlag < 0 || (at !== rootFlag && at !== rootFlag + 1)),
+            && (rootFlag < 0 || (at !== rootFlag && at !== rootFlag + 1))
+            && (projectDirFlag < 0 || (at !== projectDirFlag && at !== projectDirFlag + 1)),
         );
         const id = positional[0];
         if (id === undefined || positional.length > 1) {
           return { exitCode: 2, output: usage };
         }
-        return yield* recallCrossRecall(context, id, selection, root, Date.now());
+        return yield* recallCrossRecall(context, id, selection, root, Date.now(), projectDir, null);
       }
       return {
         exitCode: 2,
         output:
-          "Usage: recall-cross index [--root <path>] | recall-cross forget [--harness dsh|opencode|pi] <session-id> | recall-cross query [--harness dsh|opencode|pi|all] <keywords> | recall-cross recall <session-id> [--seq N | --from-seq N [--to-seq M]]",
+          "Usage: recall-cross index [--root <path>] | recall-cross forget [--harness dsh|opencode|pi] <session-id> | recall-cross query [--harness dsh|opencode|pi|all] <keywords> | recall-cross recall <session-id> [--project-dir <path>] [--seq N | --from-seq N [--to-seq M]]",
       };
     }
     if (

@@ -453,6 +453,33 @@ test("memory check accepts loadable partitions with missing core files and inval
   expect(result.output).toContain("No memory load failures detected.");
 });
 
+test("preamble scrubs memory and honors the project redact block", async () => {
+  // Codex and Claude Code inject this stdout into a turn, so the command is
+  // a model-read boundary, not a terminal preview: secrets mask by default
+  // and the project file's `redact` block still governs.
+  const secret = `ghp_${"c".repeat(36)}`;
+  seed({
+    "/project/.vcc-brain/catalog.md": `deploy token ${secret}`,
+  });
+  const masked = await executeCli(["preamble"], context);
+  expect(masked.output).not.toContain(secret);
+  expect(masked.output).toContain("deploy token");
+
+  fs.writeFileSync(
+    resolvePath("/project/.vcc-brain/config.json"),
+    JSON.stringify({ redact: { allows: [secret] } }),
+  );
+  const allowed = await executeCli(["preamble"], context);
+  expect(allowed.output).toContain(secret);
+
+  fs.writeFileSync(
+    resolvePath("/project/.vcc-brain/config.json"),
+    JSON.stringify({ redact: { enabled: false } }),
+  );
+  const disabled = await executeCli(["preamble"], context);
+  expect(disabled.output).toContain(secret);
+});
+
 test("renders the canonical preamble for normal and failed memory loads", async () => {
   seed({
     "/project/.vcc-brain/vcc-brain.md": "private instructions",
@@ -579,4 +606,15 @@ test("recall-cross recall rejects conflicting or incomplete range flags", async 
   const bad = await executeCli(["recall-cross", "recall", "pi:x", "--from-seq", "nope"], context);
   expect(bad.exitCode).toBe(2);
   expect(bad.output).toContain("Usage:");
+});
+
+test("recall-cross recall rejects a dangling --project-dir", async () => {
+  // Same flag shape as `query`: the policy scope must be stated or absent,
+  // never half-parsed into the session id position.
+  const result = await executeCli(
+    ["recall-cross", "recall", "pi:x", "--project-dir", "--seq", "1"],
+    context,
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.output).toContain("--project-dir");
 });

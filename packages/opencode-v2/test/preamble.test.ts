@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "vitest";
 
 import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 
-import { loadPreamble } from "../src/preamble.ts";
+import { evictPreambleCache, loadPreamble } from "../src/preamble.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -122,3 +122,39 @@ async function temporaryDirectory(prefix: string): Promise<string> {
   temporaryDirectories.push(path);
   return path;
 }
+
+test("a policy flip re-renders instead of serving the cached preamble", async () => {
+  const projectDirectory = await temporaryDirectory("vcc-brain-v2-project-");
+  const homeDirectory = await temporaryDirectory("vcc-brain-v2-home-");
+  const privateRoot = join(projectDirectory, ".vcc-brain");
+  await mkdir(privateRoot);
+  await writeFile(join(privateRoot, "catalog.md"), 'deploy AWS_KEY="AKIAIOSFODNN7EXAMPLE"');
+
+  const cache = new Map<string, ReturnType<typeof loadPreamble>>();
+  const options = {
+    sessionID: "session-flip",
+    projectDirectory,
+    homeDirectory,
+    stateDirectory: projectDirectory,
+    cache,
+  };
+  // Disabled first: the cached render carries verbatim text. A policy flip
+  // must not keep serving it — the cache key carries the policy hash.
+  const disabled = await loadPreamble({
+    ...options,
+    redactPolicy: { enabled: false, preset: "llm", allows: [] },
+  });
+  expect(disabled.ok && disabled.value.content).toContain("AKIAIOSFODNN7EXAMPLE");
+
+  const enabled = await loadPreamble({ ...options, redactPolicy: DEFAULT_REDACT_POLICY });
+  expect(enabled.ok).toBe(true);
+  if (!enabled.ok) return;
+  expect(enabled.value.content).not.toContain("AKIAIOSFODNN7EXAMPLE");
+  expect(enabled.value.content).toContain("deploy");
+
+  // The stale entry is gone: both renders coexist only through their keys,
+  // and eviction drops every versioned entry for the session.
+  expect(cache.size).toBe(2);
+  evictPreambleCache(cache, "session-flip");
+  expect(cache.size).toBe(0);
+});

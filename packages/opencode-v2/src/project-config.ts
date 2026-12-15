@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { projectConfigPaths } from "@jwitmann/vcc-brain-core/memory/roots";
 
 import { resolveProjectField } from "@jwitmann/vcc-brain-core/agent-policy";
-import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 
 import { parseAgentsBlock, type AgentPreamblePolicyMap } from "./agent-config.ts";
 import { parseBrainUpdatesBlock, type BrainUpdatesConfig } from "./brain-updates-config.ts";
