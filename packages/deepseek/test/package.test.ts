@@ -155,6 +155,7 @@ describe("DeepSeek adapter package", () => {
     const [first, second] = await Promise.all([firstPending, secondPending]);
     expect(first.sections[0]).toEqual({
       name: "vcc-brain:memory",
+      order: -1100,
       text: "operator preamble",
       interpolate: false,
     });
@@ -217,6 +218,7 @@ describe("DeepSeek adapter package", () => {
     const recovered = await runtime.assemble(agent);
     expect(recovered.sections[0]).toEqual({
       name: "vcc-brain:memory",
+      order: -1100,
       text: "recovered",
       interpolate: false,
     });
@@ -249,6 +251,7 @@ describe("DeepSeek adapter package", () => {
     expect(assembly.sections).toEqual([
       {
         name: "vcc-brain:memory",
+        order: -1100,
         text: "<vcc-brain-agent-guidance>\nScout brief.\n</vcc-brain-agent-guidance>",
         interpolate: false,
       },
@@ -342,6 +345,7 @@ function createSubAgent(cwd: string): TestAgent {
 type TestAssembly = {
   readonly sections: Array<{
     readonly name: string;
+    readonly order: number;
     readonly text: string;
     readonly interpolate?: boolean;
   }>;

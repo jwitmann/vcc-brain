@@ -38,6 +38,25 @@ export const name = "vcc-brain";
 /** Service required for asynchronous system-prompt contribution. */
 export const inject = ["systemPrompt"];
 
+/** System-prompt section carrying the rendered VCC Brain preamble. */
+const VCC_BRAIN_SECTION = "vcc-brain:memory";
+
+/**
+ * Placement before the harness identity section (`HARNESS_IDENTITY`, -1000)
+ * in the host's central order, preserving the old unshift-first placement.
+ * The order is finite because DeepSeek persists the assembled section in the
+ * `system/message` source and rejects absent non-JSON values.
+ */
+const VCC_BRAIN_SECTION_ORDER = -1100;
+
+/** Structural twin of the host's assembled section; DSH 0.3 requires `order`. */
+type InjectedPromptSection = {
+  readonly name: string;
+  readonly order: number;
+  readonly text: string;
+  readonly interpolate: boolean;
+};
+
 /**
  * Start the VCC Brain Host plugin for this DeepSeek Harness runtime.
  *
@@ -295,8 +314,9 @@ export function apply(context: Context, rawConfig?: unknown): void {
       text = text === "" ? scrubbedGuidance : `${text}\n\n${scrubbedGuidance}`;
     }
 
-    assembly.sections.unshift({
-      name: "vcc-brain:memory",
+    (assembly.sections as unknown as InjectedPromptSection[]).unshift({
+      name: VCC_BRAIN_SECTION,
+      order: VCC_BRAIN_SECTION_ORDER,
       text,
       interpolate: false,
     });
