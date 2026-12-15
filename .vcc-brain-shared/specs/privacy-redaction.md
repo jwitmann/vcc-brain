@@ -6,7 +6,7 @@ No VCC Brain tool output ever places a machine-shaped secret into a model turn. 
 
 ## What counts as a secret
 
-Machine-shaped credentials: provider keys, tokens, private keys, connection URIs, `KEY=` and quoted assignments, and patterned PII under the active preset. Bare-prose weak passwords (`my password is hunter2`) are explicitly out of scope: unstructured prose is not worth false-positiving the whole index to chase. Weak single-dictionary-word values with no key nearby are best-effort and not promised. The `llm` preset additionally catches bare copulas (`my password is X`). Detection needs the shapes the detectors recognize: a key glued to surrounding word characters with no boundary (`passwordAKIA…`) misses the same way bare prose does, while every realistic separator (`=`, `:`, quotes, whitespace) masks.
+Machine-shaped credentials: provider keys, tokens, private keys, connection URIs, `KEY=` and quoted assignments, and patterned PII under the active preset. Bare-prose weak passwords (`my password is hunter2`) are explicitly out of scope: unstructured prose is not worth false-positiving the whole index to chase. Weak single-dictionary-word values with no key nearby are best-effort and not promised. The `llm` preset additionally catches bare copulas (`my password is X`).
 
 ## Scrubbed surfaces
 
