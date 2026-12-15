@@ -5,6 +5,17 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v0.11.0] - 2026-12-15
+
+### Fixes
+
+- order injected preamble section for DSH 0.3 ([`0a7687b`](https://github.com/jwitmann/vcc-brain/commit/0a7687b164556ec83f3d93376f33d7708677b2ec))
+- align peers and runtime with DSH 0.3 ([`662c0ce`](https://github.com/jwitmann/vcc-brain/commit/662c0cea68db433a754283c078ffa0d894b264fc))
+
+### Documentation
+
+- require DSH 0.3 and correct adapter notes ([`c557907`](https://github.com/jwitmann/vcc-brain/commit/c557907df771c25c15d5d2a19d003538d4dd56d6))
+
 ## [v0.10.0] - 2026-12-15
 
 ### Features
