@@ -5,6 +5,13 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.9.0] - 2026-12-15
+
+### Features
+
+- fail-closed runtime secret scrubbing at model-read boundaries ([`649939b`](https://github.com/jwitmann/vcc-brain/commit/649939be459c271890716e95558c9d2e9c681eeb))
+- scrub-before-cut everywhere, tier-2 parity, review fixes ([`a996687`](https://github.com/jwitmann/vcc-brain/commit/a996687f6bb172eb5591530767d1152d046bbd1c))
+
 ## [v1.8.0] - 2026-12-08
 
 ### Features
