@@ -112,14 +112,11 @@ export async function dispatchSessionEvent(
       return;
     }
     case "assistant/message": {
-      const message = event.data.message;
-      const usage =
-        typeof message === "object" && message !== null && "usage" in message
-          ? ((message as Record<string, unknown>).usage as Record<string, unknown> | undefined)
-          : undefined;
+      // DSH records provider usage on the event payload, beside the message.
+      const usage = event.data.usage;
       if (usage === undefined || usage === null || typeof usage !== "object") return;
       const entry = sessionRuntime(runtime, session.id);
-      const cacheRead = usage.cacheReadTokens;
+      const cacheRead = (usage as Record<string, unknown>).cacheReadTokens;
       entry.lastStepCacheRead =
         typeof cacheRead === "number" && Number.isFinite(cacheRead) ? cacheRead : 0;
       return;

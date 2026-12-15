@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -99,6 +99,26 @@ describe("session-event tool counter", () => {
     expect(sessionRuntime(runtime, session.id).pendingCompaction).toBe(null);
   });
 
+  test("assistant/message records provider cache reads from the event payload", async () => {
+    const runtime = createDshRuntime();
+    const d = deps();
+    await dispatchSessionEvent(
+      session,
+      {
+        type: "assistant/message",
+        data: {
+          turn: 1,
+          step: 1,
+          message: { role: "assistant" },
+          usage: { inputTokens: 50, outputTokens: 10, cacheReadTokens: 4 },
+        },
+      },
+      d,
+      runtime,
+    );
+    expect(sessionRuntime(runtime, session.id).lastStepCacheRead).toBe(4);
+  });
+
   test("malformed events are ignored, never fatal", async () => {
     const runtime = createDshRuntime();
     const d = deps();
@@ -126,8 +146,6 @@ describe("session-event tool counter", () => {
     const entry = sessionRuntime(runtime, session.id);
     expect(entry.lastEstimate).toBe(5000);
     expect(entry.preambleRefreshPending).toBe(true);
-    const { readFile } = await import("node:fs/promises");
-    const { join } = await import("node:path");
     const log = await readFile(
       join("/tmp/vcc-brain-dsh-test-state", "context-log", `${session.id}.log`),
       "utf8",
@@ -170,8 +188,6 @@ describe("session-event tool counter", () => {
         d,
         runtime,
       );
-      const { readFile } = await import("node:fs/promises");
-      const { join } = await import("node:path");
       const log = await readFile(
         join("/tmp/vcc-brain-dsh-test-state", "context-log", `${session.id}.log`),
         "utf8",
@@ -198,8 +214,6 @@ describe("session-event tool counter", () => {
       d,
       runtime,
     );
-    const { readFile } = await import("node:fs/promises");
-    const { join } = await import("node:path");
     const log = await readFile(
       join("/tmp/vcc-brain-dsh-test-state", "context-log", `${session.id}.log`),
       "utf8",

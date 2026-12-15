@@ -49,14 +49,6 @@ const VCC_BRAIN_SECTION = "vcc-brain:memory";
  */
 const VCC_BRAIN_SECTION_ORDER = -1100;
 
-/** Structural twin of the host's assembled section; DSH 0.3 requires `order`. */
-type InjectedPromptSection = {
-  readonly name: string;
-  readonly order: number;
-  readonly text: string;
-  readonly interpolate: boolean;
-};
-
 /**
  * Start the VCC Brain Host plugin for this DeepSeek Harness runtime.
  *
@@ -314,7 +306,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
       text = text === "" ? scrubbedGuidance : `${text}\n\n${scrubbedGuidance}`;
     }
 
-    (assembly.sections as unknown as InjectedPromptSection[]).unshift({
+    assembly.sections.unshift({
       name: VCC_BRAIN_SECTION,
       order: VCC_BRAIN_SECTION_ORDER,
       text,
@@ -564,13 +556,13 @@ function isCompactionServiceLike(value: unknown): value is CompactionService {
   return typeof (value as Record<string, unknown>).compactIfNeeded === "function";
 }
 
-// Session identity off an untyped agent record. Fail closed: null callers
-// skip per-session tracking rather than keying under a substitute.
 function isCommandsLike(value: unknown): value is CommandsService {
   if (typeof value !== "object" || value === null) return false;
   return typeof (value as Record<string, unknown>).execute === "function";
 }
 
+// Session identity off an untyped agent record. Fail closed: null callers
+// skip per-session tracking rather than keying under a substitute.
 function readRecordSessionId(record: Record<string, unknown>): string | null {
   const session = record.session;
   if (typeof session !== "object" || session === null) return null;
