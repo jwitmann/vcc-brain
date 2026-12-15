@@ -10,7 +10,9 @@ import {
 } from "@jwitmann/vcc-brain-core/context/tokens";
 import { join } from "node:path";
 
-import { loadPreamble, type LoadPreambleOptions } from "./preamble.ts";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
+
+import { loadPreamble, evictPreambleCache, type LoadPreambleOptions } from "./preamble.ts";
 import {
   isContextStale,
   sessionRuntime,
@@ -31,6 +33,7 @@ export type RefreshDeps = Pick<
   "stateDirectory" | "isBrainAvailable" | "isCurrent"
 > & {
   readonly config: PreambleRefreshConfig;
+  readonly redactPolicy: RedactPolicy;
 };
 
 export type RefreshOutcome =
@@ -52,7 +55,11 @@ export async function maybeRefreshPreamble(
   }
   const session = sessionRuntime(runtime, sessionID);
 
-  const fingerprinted = await fingerprintPreamble(projectDirectory, homeDirectory);
+  const fingerprinted = await fingerprintPreamble(
+    projectDirectory,
+    homeDirectory,
+    deps.redactPolicy,
+  );
   if (!fingerprinted.ok) {
     // Cannot tell whether anything changed; skip silently and retry next
     // request rather than re-rendering blindly.
@@ -93,19 +100,20 @@ export async function maybeRefreshPreamble(
     }
   }
 
-  cache.delete(sessionID);
+  evictPreambleCache(cache, sessionID);
   const rendered = await loadPreamble({
     sessionID,
     projectDirectory,
     homeDirectory,
     stateDirectory: deps.stateDirectory,
+    redactPolicy: deps.redactPolicy,
     cache,
   });
   if (!rendered.ok || !rendered.value.loaded) {
     // Evict the failed render: the next request's initial load must attempt
     // a genuinely fresh render (which doubles as the retry) instead of
     // throwing the cached failure out of the preamble hook.
-    cache.delete(sessionID);
+    evictPreambleCache(cache, sessionID);
     return { refreshed: false, failed: true };
   }
 
@@ -126,6 +134,7 @@ export type PreambleRefreshDeps = Pick<
   "stateDirectory" | "isBrainAvailable" | "isCurrent"
 > & {
   readonly config: PreambleRefreshConfig;
+  readonly redactPolicy: RedactPolicy;
   readonly reportFailure: (sessionID: string) => void;
   readonly failureNotices: Set<string>;
 };

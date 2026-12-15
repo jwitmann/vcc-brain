@@ -30,11 +30,14 @@
     "./memory/roots": "./src/memory/roots.ts",
     "./preamble": "./src/preamble.ts",
     "./preamble-refresh": "./src/preamble-refresh.ts",
+    "./redact": "./src/redact/redact.ts",
+    "./redact/policy": "./src/redact/policy.ts",
     "./templates/project-index": "./src/templates/project-index.ts",
     "./templates/project-subindex": "./src/templates/project-subindex.ts",
     "./templates/catalog": "./src/templates/catalog.ts"
   },
   "dependencies": {
+    "flare-redact": "^1.15.1",
     "gpt-tokenizer": "^4.0.0",
     "yaml": "^2.9.0"
   }

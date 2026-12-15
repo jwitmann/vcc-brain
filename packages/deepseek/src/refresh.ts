@@ -6,6 +6,7 @@ import {
   REFRESH_FLOOR_TOKENS,
 } from "@jwitmann/vcc-brain-core/preamble-refresh";
 import type { PreambleRefreshConfig } from "./config.ts";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import {
   reportReceiptFailureOnce,
   type DshDeps,
@@ -29,6 +30,10 @@ export type RefreshDeps = Pick<
   "stateDirectory" | "isBrainAvailable" | "isCurrent" | "reportReceiptFailure"
 > & {
   readonly config: PreambleRefreshConfig;
+  // Standalone-use policy (the assemble hook always passes the precomputed
+  // fingerprint, which already carries the effective policy). Omitted means
+  // the default policy.
+  readonly redactPolicy?: RedactPolicy | null;
 };
 
 export type RefreshOutcome =
@@ -57,7 +62,11 @@ export async function maybeRefreshPreamble(
     if (precomputedFingerprint === null) return idle;
     fingerprint = precomputedFingerprint;
   } else {
-    const fingerprinted = await fingerprintPreamble(projectDirectory, homeDirectory);
+    const fingerprinted = await fingerprintPreamble(
+      projectDirectory,
+      homeDirectory,
+      deps.redactPolicy ?? null,
+    );
     if (!fingerprinted.ok) return idle;
     fingerprint = fingerprinted.value;
   }

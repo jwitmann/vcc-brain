@@ -3,6 +3,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 
 import type { RequestMessage } from "@jwitmann/vcc-brain-core/context/tokens";
 import { readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 
 import { createContextRuntime, sessionRuntime } from "../src/runtime.ts";
 import { maybeAppendBrainUpdateReminder } from "../src/brain-updates.ts";
@@ -69,6 +70,7 @@ function rewriteCatalog(text: string): void {
 function deps(overrides: Record<string, unknown> = {}) {
   return {
     config: { enabled: true, toolCallThreshold: 25 },
+    redactPolicy: DEFAULT_REDACT_POLICY,
     projectDirectory: PROJECT,
     homeDirectory: HOME,
     stateDirectory: STATE,

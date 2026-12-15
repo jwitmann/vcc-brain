@@ -1,6 +1,6 @@
 # OpenCode V2 Adapter Implementation
 
-Last Updated: December 8, 2026
+Last Updated: December 15, 2026
 
 How `@jwitmann/vcc-brain-opencode-v2` binds the general adapter contract as the default OpenCode integration. V2 is an incompatible plugin platform and therefore remains a separate package; the unversioned npm package and source directory still belong to legacy V1. Behavioral deviations are recorded against [`../reference/implementation.md`](../reference/implementation.md), not other bindings.
 
@@ -144,6 +144,10 @@ The adapter counts distinct completed tool calls since the last Brain fingerprin
 The adapter registers `vcc-brain-search-sessions` (keyword search over OTHER sessions, scoped to the setup-time project directory plus mutual peers) and `vcc-brain-recall-session` (restore one indexed session's turns by stored id like `dsh:<uuid>` or `opencode:ses_...`, optional single turn by seq). Same-conversation lookup stays on the context-management `vcc-brain-recall` / `vcc-brain-search` snapshot tools; the cross-session pair never reads the live session.
 
 Both tools are thin: all sqlite FTS5 work lives in the helper (`recall-cross index|query|recall|forget` under `~/.vcc-brain/state/recall-index/`, 0700 dir / 0600 file, 30-day retention plus explicit `forget`). Each tool shells `vcc-brain-helper` with a 60s cooperative timeout, validates keywords, harness, sessionId, and seq without spawning, and degrades to plain text when the helper is missing. OpenCode results require one `vcc-brain-helper recall-cross index` run on the machine first; a cold index with an explicit OpenCode scope reports that instead of guessing.
+
+## Runtime Redaction
+
+Every model-bound reply scrubs through the resolved `redact` policy (`vcc-brain.redact` in `opencode.json`, merged over by top-level `redact` in the project file; default on, `llm` preset): preamble, anchor resume, guidance fragments, all five recall/search/restore tools, and both cross-session tools (double-scrub over the Helper's source-side excerpt masking). Tool descriptions disclose masking. The resolved policy hash joins the preamble cache key and the refresh fingerprint. See [`privacy-redaction.md`](../privacy-redaction.md) for the full contract.
 
 ## Per-Project Override
 

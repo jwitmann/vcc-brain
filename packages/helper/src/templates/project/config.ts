@@ -1,8 +1,10 @@
 // Optional per-project VCC Brain config: `<project>/.vcc-brain/config.json` (legacy `<project>/.operator/config.json` also checked).
 // Scaffolds stock thresholds with everything disabled — absent config
-// behaves identically. `peers` declares cross-session recall sharing by
-// project directory; empty keeps recall project-scoped. Sharing is mutual:
-// a peer counts only when its own config lists this project back.
+// behaves identically — except `redact`, which defaults on: the scaffolded
+// block states the default explicitly so the off switch is discoverable.
+// `peers` declares cross-session recall sharing by project directory; empty
+// keeps recall project-scoped. Sharing is mutual: a peer counts only when
+// its own config lists this project back.
 export const PROJECT_CONFIG_TEMPLATE = `{
   "contextManagement": {
     "enabled": false,
@@ -18,6 +20,11 @@ export const PROJECT_CONFIG_TEMPLATE = `{
   },
   "preambleRefresh": {
     "enabled": false
+  },
+  "redact": {
+    "enabled": true,
+    "preset": "llm",
+    "allows": []
   },
   "peers": []
 }

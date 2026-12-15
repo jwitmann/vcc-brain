@@ -7,6 +7,8 @@ import {
   type MemoryStatusSnapshot,
 } from "@jwitmann/vcc-brain-core/memory/load";
 import { resolveStateDirectory } from "@jwitmann/vcc-brain-core/memory/roots";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
+import { scrubGuidanceText } from "@jwitmann/vcc-brain-core/redact";
 import { Plugin } from "@opencode/plugin";
 import packageJson from "../package.json" with { type: "json" };
 import { DEFAULT_AGENTS_CONFIG, parseAgentsConfig, resolveAgentPolicy } from "./agent-config.ts";
@@ -32,11 +34,12 @@ import {
   type VccBrainStatus,
   type VccBrainToast,
 } from "./notifications.ts";
-import { loadPreamble } from "./preamble.ts";
+import { evictPreambleCache, loadPreamble } from "./preamble.ts";
 import { resolveProjectConfig } from "./project-config.ts";
 import { findExternalCompactionProvider } from "./provider-detect.ts";
 import { refreshPreambleContent } from "./refresh.ts";
 import { DEFAULT_PREAMBLE_REFRESH_CONFIG, parsePreambleRefreshConfig } from "./refresh-config.ts";
+import { parseRedactConfig } from "./redact-config.ts";
 import { sharedContextRuntime } from "./runtime.ts";
 import {
   SHAPING_TOOL_NAMES,
@@ -103,6 +106,19 @@ const VccBrainPlugin = Plugin.define({
     const brainUpdatesConfig = brainUpdatesParsed.ok
       ? brainUpdatesParsed.value
       : DEFAULT_BRAIN_UPDATES_CONFIG;
+    // Runtime redaction is on by default (render-time only, non-destructive):
+    // absent block means the default policy. Parsed here so the preamble,
+    // refresh, fingerprint, and tool boundaries below all scrub through one
+    // resolved policy.
+    const redactParsed = parseRedactConfig(context.options);
+    if (!redactParsed.ok) {
+      await showToast({
+        title: "VCC Brain Error",
+        message: redactParsed.error.message,
+        variant: "error",
+      }).catch(() => undefined);
+    }
+    const redactBase = redactParsed.ok ? redactParsed.value : DEFAULT_REDACT_POLICY;
     // Per-agent preamble overrides: which agents receive the memory
     // context and the brain-update maintenance reminder at all, plus
     // agent-specific guidance. Parsed up front so the preamble hook below
@@ -141,6 +157,7 @@ const VccBrainPlugin = Plugin.define({
       contextManagement: contextManagementBase,
       brainUpdates: brainUpdatesConfig,
       preambleRefresh: refreshConfig,
+      redact: redactBase,
       agents: agentPolicies,
     });
     for (const warning of projectOverride.warnings) {
@@ -153,6 +170,7 @@ const VccBrainPlugin = Plugin.define({
     const effectiveRefreshConfig = projectOverride.config.preambleRefresh;
     const effectiveBrainUpdatesConfig = projectOverride.config.brainUpdates;
     const effectiveContextManagement = projectOverride.config.contextManagement;
+    const effectiveRedactPolicy = projectOverride.config.redact;
     const effectiveAgents = projectOverride.config.agents;
     // Agent-specific guidance text, resolved once per setup against the
     // session project directory. Failures warn and drop the affected
@@ -237,6 +255,7 @@ const VccBrainPlugin = Plugin.define({
         projectDirectory: context.location.directory,
         homeDirectory: homedir(),
         stateDirectory: resolveStateDirectory(homedir()),
+        redactPolicy: effectiveRedactPolicy,
         cache,
       });
       brainAvailable.set(
@@ -261,7 +280,13 @@ const VccBrainPlugin = Plugin.define({
         }).catch(() => undefined);
       }
       const policy = resolveAgentPolicy(effectiveAgents, event.agent);
-      const guidanceText = guidanceForAgent(agentGuidanceTexts, event.agent);
+      // Guidance enters the turn verbatim (briefs, inline config): scrub
+      // the fragment through the effective policy. A detector failure drops
+      // the fragment, never the turn.
+      const guidanceText = scrubGuidanceText(
+        guidanceForAgent(agentGuidanceTexts, event.agent),
+        effectiveRedactPolicy,
+      );
       if (!policy.memoryContext && guidanceText === "") {
         // The agent opted out of memory context for this session and has
         // no guidance of its own: nothing to inject.
@@ -272,6 +297,7 @@ const VccBrainPlugin = Plugin.define({
         content = await refreshPreambleContent(
           {
             config: effectiveRefreshConfig,
+            redactPolicy: effectiveRedactPolicy,
             stateDirectory: resolveStateDirectory(homedir()),
             isBrainAvailable: sessionID => brainAvailable.get(sessionID) === true,
             isCurrent,
@@ -297,6 +323,7 @@ const VccBrainPlugin = Plugin.define({
         content = await maybeAppendBrainUpdateReminder(
           {
             config: effectiveBrainUpdatesConfig,
+            redactPolicy: effectiveRedactPolicy,
             projectDirectory: context.location.directory,
             homeDirectory: homedir(),
             stateDirectory: resolveStateDirectory(homedir()),
@@ -383,23 +410,40 @@ const VccBrainPlugin = Plugin.define({
             refreshEnabled: refreshConfig.enabled,
             isCurrent: isActive,
             onAnchorWritten: sessionID => {
-              cache.delete(sessionID);
+              evictPreambleCache(cache, sessionID);
             },
           },
           runtime,
         );
         registerCompletionTrigger(context, deps, runtime, { signal: controller.signal });
-        await registerReadOmittedTool(context, { stateDirectory });
-        await registerPruneTool(context, { stateDirectory });
+        await registerReadOmittedTool(context, {
+          stateDirectory,
+          redactPolicy: effectiveRedactPolicy,
+        });
+        await registerPruneTool(context, { stateDirectory, redactPolicy: effectiveRedactPolicy });
         if (isShapingActive()) {
-          await registerRecallTool(context, { stateDirectory });
-          await registerSearchTool(context, { stateDirectory });
-          await registerAnchorTool(context, { stateDirectory, runtime });
+          await registerRecallTool(context, {
+            stateDirectory,
+            redactPolicy: effectiveRedactPolicy,
+          });
+          await registerSearchTool(context, {
+            stateDirectory,
+            redactPolicy: effectiveRedactPolicy,
+          });
+          await registerAnchorTool(context, {
+            stateDirectory,
+            runtime,
+            redactPolicy: effectiveRedactPolicy,
+          });
         }
         await registerSearchSessionsTool(context, {
           projectDirectory: context.location.directory,
+          redactPolicy: effectiveRedactPolicy,
         });
-        await registerRecallSessionTool(context);
+        await registerRecallSessionTool(context, {
+          projectDirectory: context.location.directory,
+          redactPolicy: effectiveRedactPolicy,
+        });
       } else {
         // Refresh-only telemetry: step anchoring without triggers.
         registerStepTracking(

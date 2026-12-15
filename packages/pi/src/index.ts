@@ -11,6 +11,8 @@ import {
   resolveAgentGuidanceText,
   type AgentPolicy,
 } from "@jwitmann/vcc-brain-core/agent-policy";
+import { DEFAULT_REDACT_POLICY, redactConfigHash } from "@jwitmann/vcc-brain-core/redact/policy";
+import { scrubGuidanceText } from "@jwitmann/vcc-brain-core/redact";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import packageJson from "../package.json" with { type: "json" };
@@ -19,6 +21,7 @@ import { loadPiBrainConfigs } from "./brain-config.ts";
 import { registerCommands } from "./commands.ts";
 import { registerPiCompactionShaping } from "./compaction-shaping.ts";
 import {
+  loadPiRedactPolicy,
   maybeTrimPiContext,
   memoPiSettingsBlock,
   piStateRoots,
@@ -107,16 +110,33 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
       } catch {
         // Keep the default policy: current behavior.
       }
+      // Render-time policy, shared with the cache check below: the memoized
+      // settings block serves both with one settings read per event. A
+      // broken block falls back to default-on (safe direction).
+      const redactPolicy = await loadPiRedactPolicy(homedir(), loadSettingsBlock).catch(
+        () => DEFAULT_REDACT_POLICY,
+      );
+      // Policy-flip eviction: the single-slot cache carries the hash it was
+      // rendered under (like the opencode-v2 cache key). A flip drops the
+      // stale render so the kickoff below re-renders under the new policy
+      // instead of serving verbatim secrets the new policy no longer allows.
+      if (message !== null && message.policyHash !== redactConfigHash(redactPolicy)) {
+        message = null;
+        pending = null;
+      }
+      pending ??= renderMessage(context.cwd);
+      pending.catch(() => undefined);
       const warnGuidance = (warnedMessage: string): void => {
         if (context.hasUI) {
           context.ui.notify(warnedMessage, "warning");
         }
       };
-      const guidanceText = await resolveAgentGuidanceText(
-        policy,
-        context.cwd,
-        warnedGuidanceFiles,
-        warnGuidance,
+      // Guidance enters the turn verbatim (briefs, inline config): scrub
+      // the fragment through the render-time policy. A detector failure
+      // drops the fragment, never the turn.
+      const guidanceText = scrubGuidanceText(
+        await resolveAgentGuidanceText(policy, context.cwd, warnedGuidanceFiles, warnGuidance),
+        redactPolicy,
       );
       // Trim runs for every agent class: reduction is not a memory
       // surface. Shared with the normal path below.
@@ -209,6 +229,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
           // cache and the availability mark below must reflect what the
           // fresh render actually saw, never a hardcoded true.
           let freshInitialized: boolean | null = null;
+          let freshPolicyHash: string | null = null;
           const composed = await maybeRefreshPiPreambleAndRemind(
             {
               sessionID,
@@ -222,6 +243,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
               renderFresh: async () => {
                 const fresh = await renderMessage(context.cwd);
                 freshInitialized = fresh.initialized;
+                freshPolicyHash = fresh.policyHash;
                 return {
                   loaded: fresh.loaded,
                   initialized: fresh.initialized,
@@ -244,6 +266,10 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
               loaded: true,
               initialized,
               text: composed.cacheable,
+              // The fresh render's own hash: the text above was scrubbed
+              // under it. Falls back to this event's policy hash only when
+              // the refresh path never rendered (same source, same content).
+              policyHash: freshPolicyHash ?? redactConfigHash(redactPolicy),
               existingRoots: message.existingRoots,
               value: {
                 role: "user" as const,
@@ -335,16 +361,25 @@ async function renderMessage(projectDirectory: string) {
   const home = homedir();
   const snapshotPromise = loadMemorySnapshot(projectDirectory, home, true);
   const roots = await resolveBrainRoots(projectDirectory, home);
-  const preamble = renderPreamble(await snapshotPromise, {
-    shared: roots.sharedDisplay,
-    private: roots.privateDisplay,
-    user: roots.userDisplay,
-    legacyIgnored: {
-      private: roots.privateLegacyAlsoExists,
-      shared: roots.sharedLegacyAlsoExists,
-      user: roots.userLegacyAlsoExists,
+  // Render-time policy: a broken redact block falls back to default-on
+  // (over-scrub, never under-scrub); a mid-session flip takes effect on
+  // the next render, and the refresh fingerprint carries the resolved
+  // policy so an enabled refresh re-renders on change.
+  const redactPolicy = await loadPiRedactPolicy(home, undefined).catch(() => DEFAULT_REDACT_POLICY);
+  const preamble = renderPreamble(
+    await snapshotPromise,
+    {
+      shared: roots.sharedDisplay,
+      private: roots.privateDisplay,
+      user: roots.userDisplay,
+      legacyIgnored: {
+        private: roots.privateLegacyAlsoExists,
+        shared: roots.sharedLegacyAlsoExists,
+        user: roots.userLegacyAlsoExists,
+      },
     },
-  });
+    redactPolicy,
+  );
   // Roots present at render time: the revalidation below only watches
   // these, so a root that never existed cannot force a re-render.
   const candidates = [roots.privateRoot, roots.sharedRoot, roots.userRoot];
@@ -362,6 +397,9 @@ async function renderMessage(projectDirectory: string) {
     loaded: preamble.loaded,
     initialized: preamble.initialized === true,
     text: preamble.content,
+    // Policy hash the render was scrubbed under: the single-slot cache
+    // re-renders on mismatch instead of serving stale verbatim secrets.
+    policyHash: redactConfigHash(redactPolicy),
     existingRoots: candidates.filter((_, index) => presence[index] === true),
     value: {
       role: "user" as const,

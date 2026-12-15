@@ -36,6 +36,20 @@ A stale Project Index surfaces as a warning, not an error: ask the agent to refr
 
 Run `vcc-brain-helper project status` to inspect ignore and tracking status. Project initialization ensures the exact `.vcc-brain/` entry is in the global Git ignore, but does not untrack files already committed or staged.
 
+#### A Value I Need Keeps Coming Back Masked
+
+That is redaction working: the value matches a secret detector (key, token, connection URI, `KEY=` assignment). If it is a placeholder that must never mask — an `EXAMPLE` key, a test fixture — add the exact value to the `allows` list in your project's `.vcc-brain/config.json`:
+
+```json
+{
+  "redact": {
+    "allows": ["sk-test-fixture-123"]
+  }
+}
+```
+
+Entries compare exactly, never as patterns, and reordering them changes nothing. If the value is a real secret, read it from the file yourself: raw content lives on your disk (permission-locked stores) and in Helper CLI output, and the agent recovers it with shell access. Our tools never return secret values by design. To switch redaction off entirely, set `"redact": {"enabled": false}` — tool outputs then return verbatim, and secrets can enter model turns again.
+
 ### Context Management Is Inert
 
 Context management, preamble refresh, and brain-update nudges require an initialized Brain (`/vcc-brain:user-init` or `/vcc-brain:project-init`) and stay off without one — by design, never silently degraded. When a trigger fires while Brainless, the adapter records a refusal receipt instead of acting. Check the session context log at `~/.vcc-brain/state/context-log/<sessionID>.log`: `refusal reason=brain-unavailable` means the Brain gate, not a bug. Trim and compaction receipts in the same file show what fired, what was removed, and which engine ran. On the DeepSeek Harness there is additionally no trim by design (the host owns tool-result reduction), so only compaction receipts appear.

@@ -7,6 +7,12 @@ import type { ToolResultMessage } from "@earendil-works/pi-ai";
 
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
+  DEFAULT_REDACT_POLICY,
+  parseRedactBlock,
+  type RedactPolicy,
+} from "@jwitmann/vcc-brain-core/redact/policy";
+import { scrubToolContent } from "@jwitmann/vcc-brain-core/redact";
+import {
   DEFAULT_RETENTION,
   pruneOmissions,
   readOmission,
@@ -151,6 +157,28 @@ export async function loadPiContextConfig(
   return result.value;
 }
 
+// Redaction policy for model-bound tool outputs. Same fail-loud parse as
+// the block above (a wrong-typed redact block throws); tool call sites
+// catch and fall back to the default-on policy, which is the safe
+// direction — a broken block over-scrubs, never under-scrubs. The policy
+// loads per tool call (no shared loader reaches tool execute closures),
+// matching the per-event reads on the trigger and compaction paths.
+export async function loadPiRedactPolicy(
+  home: string = homedir(),
+  loadBlock?: () => Promise<unknown>,
+): Promise<RedactPolicy> {
+  const block = await (loadBlock ?? (() => readPiVccBrainBlock(home)))();
+  const redact =
+    typeof block === "object" && block !== null && "redact" in block
+      ? (block as { readonly redact?: unknown }).redact
+      : undefined;
+  const result = parseRedactBlock(redact, undefined, "vcc-brain.redact");
+  if (!result.ok) {
+    throw new Error(`VCC Brain: ${result.error.message}`);
+  }
+  return result.value;
+}
+
 export function piStateRoots(sessionDir: string): {
   readonly base: string;
   readonly omittedRoot: string;
@@ -265,7 +293,8 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
     label: "VCC Brain Read Omitted",
     description:
       "Restore a trimmed tool-result payload from this session's omission store by content ID. "
-      + "The omission notices left in context name the content ID to pass here.",
+      + "The omission notices left in context name the content ID to pass here. "
+      + "Secret values are masked in the returned payload.",
     parameters: Type.Object({ contentID: Type.String() }),
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const contentID = (params as { readonly contentID?: unknown }).contentID;
@@ -304,7 +333,15 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
           details: null,
         };
       }
-      return { content: [{ type: "text", text: result.value }], details: null };
+      // Scrubbed like every other tool output: omission payloads
+      // enter turns, and turns leave the machine. A broken redact block
+      // falls back to the default-on policy (over-scrub, never
+      // under-scrub).
+      const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+      return {
+        content: [{ type: "text", text: scrubToolContent(result.value, redactPolicy) }],
+        details: null,
+      };
     },
   });
 
@@ -312,10 +349,10 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
     name: "vcc-brain-recall",
     label: "VCC Brain Recall",
     description:
-      "Restore the exact original content of this session's history. "
+      "Restore this session's history content. "
       + 'Takes a reference type and id: type "seq" with a seq selection like "3-7"; '
       + 'type "result" with a tool-result seq like "3"; type "checkpoint" with an '
-      + 'ordinal like "1" (1 = oldest). Checkpoint `(seq N)` pointers stay stable across compactions. '
+      + 'ordinal like "1" (1 = oldest). Restores are structure-faithful but secret values are masked. Checkpoint `(seq N)` pointers stay stable across compactions. '
       + "Use vcc-brain-recall-session (not this tool) for other sessions.",
     parameters: Type.Object({ type: Type.String(), id: Type.String() }),
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
@@ -344,7 +381,16 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
         };
       }
       if (input.type === "checkpoint") {
-        return recallCheckpointText(resolvedSpace.branch, input.id);
+        // Scrubbed at the boundary: checkpoint texts enter turns.
+        const reply = recallCheckpointText(resolvedSpace.branch, input.id);
+        const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+        return {
+          content: reply.content.map(part => ({
+            type: "text" as const,
+            text: scrubToolContent(part.text, redactPolicy),
+          })),
+          details: null,
+        };
       }
       if (hasUnmappedVccCheckpoint(resolvedSpace.branch, resolvedSpace.store)) {
         return {
@@ -377,8 +423,18 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
         };
       }
       const recalled = recallFromPlacedPiSnapshot(space, resolved.selections);
+      // Scrubbed (see read_omitted above): restores enter turns.
+      const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
       return {
-        content: [{ type: "text", text: formatPiRecallReply(input.type, input.id, recalled) }],
+        content: [
+          {
+            type: "text",
+            text: scrubToolContent(
+              formatPiRecallReply(input.type, input.id, recalled),
+              redactPolicy,
+            ),
+          },
+        ],
         details: null,
       };
     },
@@ -390,7 +446,7 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
     description:
       "Search this session's history by keyword or regex. "
       + "Returns matching events with (seq N) pointers; use vcc-brain-recall to "
-      + "restore any hit's full original content. Works across compactions.",
+      + "restore any hit's content. Secret values are masked in hits and restores. Works across compactions.",
     parameters: Type.Object({ pattern: Type.String() }),
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const input = params as { readonly pattern?: unknown };
@@ -429,8 +485,15 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
       }
       try {
         const found = searchPlacedPiSnapshot(space, input.pattern);
+        // Scrubbed (see read_omitted above): hits enter turns.
+        const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
         return {
-          content: [{ type: "text", text: formatPiSearchReply(input.pattern, found) }],
+          content: [
+            {
+              type: "text",
+              text: scrubToolContent(formatPiSearchReply(input.pattern, found), redactPolicy),
+            },
+          ],
           details: null,
         };
       } catch (error) {

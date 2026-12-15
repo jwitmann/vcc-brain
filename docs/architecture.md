@@ -27,6 +27,10 @@ The preamble is the lightweight entrypoint. At the start of every conversation, 
 
 Everything else — specifications, plans, research, guides — stays on disk and is read deliberately when the task calls for it. Loading is deterministic: the same session start produces the same orientation, every time.
 
+### Secrets Never Leave The Machine
+
+No VCC Brain tool output ever places a machine-shaped secret (API keys, tokens, private keys, connection URIs) into a model turn: turns leave the machine, so the preamble, recall and search results, and cross-session excerpts all scrub secret values through a redaction policy before the model sees them. Restores stay structure-faithful — same layout, same pointers, same counts — with only the values masked. Raw content stays on your disk (permission-locked) and in your terminal; retrieving a secret value means reading the file yourself, never asking the agent. Redaction is on by default and configurable per project (`redact: {enabled, preset, allows[]}`); a broken redaction block falls back to masking, never to raw. Bare-prose passwords with no key or structure are not covered — use a password manager, not chat, for those.
+
 ### User Observations
 
 The User partition may hold an `observations.md` file: durable notes about how you work, each proposed by an agent in conversation and kept only with your approval. It loads in the preamble after the User Catalog. When the file is absent, nothing loads.

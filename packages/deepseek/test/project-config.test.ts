@@ -8,6 +8,7 @@ import {
   parseProjectConfig,
   type VccBrainDeepseekConfig,
 } from "../src/config.ts";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { cachedProjectConfig, resolveProjectConfig } from "../src/project-config.ts";
 
 const PROFILE: VccBrainDeepseekConfig = {
@@ -21,6 +22,7 @@ const PROFILE: VccBrainDeepseekConfig = {
   },
   brainUpdates: { enabled: true, toolCallThreshold: 25 },
   preambleRefresh: { enabled: true },
+  redact: DEFAULT_REDACT_POLICY,
   agents: new Map(),
 };
 
@@ -65,6 +67,15 @@ describe("parseProjectConfig", () => {
     expect(outcome.warnings).toEqual([]);
     expect(outcome.config.contextManagement.enabled).toBe(false);
     expect(outcome.config.contextManagement.ratio).toBe(0.8);
+  });
+
+  it("merges the redact block over the profile", () => {
+    const outcome = parseProjectConfig({ redact: { allows: ["sk-test-fixture"] } }, PROFILE);
+    expect(outcome.warnings).toEqual([]);
+    expect(outcome.config.redact).toEqual({
+      ...PROFILE.redact,
+      allows: ["sk-test-fixture"],
+    });
   });
 
   it("falls back per block on validation failure and warns", () => {

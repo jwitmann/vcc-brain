@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 import { afterEach, expect, test } from "vitest";
 
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
+
 import { loadPreamble } from "../src/preamble.ts";
 
 const temporaryDirectories: string[] = [];
@@ -27,6 +29,7 @@ test("returns an immutable preamble for each session", async () => {
     projectDirectory,
     homeDirectory,
     stateDirectory: projectDirectory,
+    redactPolicy: DEFAULT_REDACT_POLICY,
     cache,
   });
   expect(first.ok).toBe(true);
@@ -39,6 +42,7 @@ test("returns an immutable preamble for each session", async () => {
     projectDirectory,
     homeDirectory,
     stateDirectory: projectDirectory,
+    redactPolicy: DEFAULT_REDACT_POLICY,
     cache,
   });
   expect(repeated).toEqual(first);
@@ -48,6 +52,7 @@ test("returns an immutable preamble for each session", async () => {
     projectDirectory,
     homeDirectory,
     stateDirectory: projectDirectory,
+    redactPolicy: DEFAULT_REDACT_POLICY,
     cache,
   });
   expect(other.ok).toBe(true);
@@ -80,6 +85,7 @@ test("appends the task anchor resume section when a record exists", async () => 
     projectDirectory,
     homeDirectory,
     stateDirectory,
+    redactPolicy: DEFAULT_REDACT_POLICY,
     cache,
   });
   expect(rendered.ok).toBe(true);
@@ -103,6 +109,7 @@ test("renders unchanged when no anchor record exists", async () => {
     projectDirectory,
     homeDirectory,
     stateDirectory,
+    redactPolicy: DEFAULT_REDACT_POLICY,
     cache,
   });
   expect(rendered.ok).toBe(true);

@@ -11,6 +11,7 @@ import {
   parsePiBrainUpdatesBlock,
   parsePiPreambleRefreshBlock,
 } from "../src/brain-config.ts";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 
 let home = "";
 
@@ -108,15 +109,17 @@ describe("loadPiBrainConfigs", () => {
     expect(configs).toEqual({
       brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
       preambleRefresh: DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,
+      redact: DEFAULT_REDACT_POLICY,
       agents: new Map(),
     });
   });
 
-  test("reads all three blocks from the vcc-brain object", async () => {
+  test("reads all four blocks from the vcc-brain object", async () => {
     await writeSettings({
       "vcc-brain": {
         brainUpdates: { enabled: true, toolCallThreshold: 3 },
         preambleRefresh: { enabled: true },
+        redact: { enabled: false },
         agents: { reviewer: { maintenance: false } },
       },
     });
@@ -124,6 +127,7 @@ describe("loadPiBrainConfigs", () => {
     expect(configs).toEqual({
       brainUpdates: { enabled: true, toolCallThreshold: 3 },
       preambleRefresh: { enabled: true },
+      redact: { ...DEFAULT_REDACT_POLICY, enabled: false },
       agents: new Map([
         ["reviewer", { memoryContext: true, maintenance: false, guidance: [], guidanceFiles: [] }],
       ]),
@@ -137,6 +141,8 @@ describe("loadPiBrainConfigs", () => {
     await expect(loadPiBrainConfigs(home, undefined)).rejects.toThrow("not valid JSON");
     await writeSettings({ "vcc-brain": { brainUpdates: { enabled: "yes" } } });
     await expect(loadPiBrainConfigs(home, undefined)).rejects.toThrow("brainUpdates.enabled");
+    await writeSettings({ "vcc-brain": { redact: { preset: "nope" } } });
+    await expect(loadPiBrainConfigs(home, undefined)).rejects.toThrow("redact.preset");
   });
 });
 
@@ -181,6 +187,7 @@ describe("settings-file errors and agent directory (R5/H8)", () => {
       expect(configs).toEqual({
         brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
         preambleRefresh: DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,
+        redact: DEFAULT_REDACT_POLICY,
         agents: new Map(),
       });
     } finally {
@@ -190,6 +197,29 @@ describe("settings-file errors and agent directory (R5/H8)", () => {
         process.env.PI_CODING_AGENT_DIR = previous;
       }
     }
+  });
+});
+
+describe("loadPiRedactPolicy", () => {
+  test("missing block means the default-on policy", async () => {
+    const { loadPiRedactPolicy } = await import("../src/context-handler.ts");
+    await expect(loadPiRedactPolicy(home, async () => undefined)).resolves.toEqual(
+      DEFAULT_REDACT_POLICY,
+    );
+  });
+
+  test("reads the vcc-brain.redact block", async () => {
+    const { loadPiRedactPolicy } = await import("../src/context-handler.ts");
+    await expect(
+      loadPiRedactPolicy(home, async () => ({ redact: { preset: "strict" } })),
+    ).resolves.toEqual({ ...DEFAULT_REDACT_POLICY, preset: "strict" });
+  });
+
+  test("wrong-typed values throw fail-loud", async () => {
+    const { loadPiRedactPolicy } = await import("../src/context-handler.ts");
+    await expect(
+      loadPiRedactPolicy(home, async () => ({ redact: { enabled: "yes" } })),
+    ).rejects.toThrow("vcc-brain.redact.enabled");
   });
 });
 

@@ -2,6 +2,9 @@ import { homedir } from "node:os";
 import { loadMemorySnapshot } from "@jwitmann/vcc-brain-core/memory/load";
 import { resolveBrainRoots, resolveStateDirectory } from "@jwitmann/vcc-brain-core/memory/roots";
 import { renderPreamble } from "@jwitmann/vcc-brain-core/preamble";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
+import { DEFAULT_REDACT_POLICY, redactConfigHash } from "@jwitmann/vcc-brain-core/redact/policy";
+import { scrubGuidanceText } from "@jwitmann/vcc-brain-core/redact";
 import {
   resolveAgentGuidanceText,
   resolveAgentPolicy,
@@ -129,16 +132,43 @@ export function apply(context: Context, rawConfig?: unknown): void {
   // A rejected render is never cached: the entry is evicted and the section
   // is skipped with a diagnostic warn, so one transient IO failure cannot
   // permanently kill the section for the agent's lifetime.
-  const renders = new WeakMap<Agent, Promise<{ text: string; available: boolean }>>();
+  const renders = new WeakMap<Agent, Promise<AgentPreambleRender>>();
   const warnedGuidanceFiles = new Set<string>();
   context.on("system-prompt/assemble", async (assembly, { agent }, next) => {
     if (agent === undefined) return next();
 
-    let rendered: { text: string; available: boolean };
+    // Effective config for this session's project: the profile config with
+    // the project's `.vcc-brain/config.json` merged over it. One stat when
+    // unchanged, re-parse only on content moves. The render kickoff stays
+    // synchronous (coalescing relies on it): the policy resolves
+    // concurrently with the Brain load and the render awaits both, so the
+    // preamble still scrubs through the effective policy. The per-agent
+    // render cache keeps the existing staleness semantics (a policy flip
+    // re-renders via refresh, like a Brain edit).
+    const projectDirectory = readAgentCwd(agent);
+    const effectivePromise = resolveEffectiveConfig(projectDirectory);
+    const policyPromise = effectivePromise.then(
+      effective => effective.redact,
+      () => DEFAULT_REDACT_POLICY,
+    );
+
+    let rendered: AgentPreambleRender;
     try {
-      const pending = renders.get(agent) ?? renderAgentPreamble(agent);
+      const pending = renders.get(agent) ?? renderAgentPreamble(agent, policyPromise);
       renders.set(agent, pending);
       rendered = await pending;
+      // The per-agent cache is keyed by policy hash (like the opencode-v2
+      // cache key): a mid-session flip (preset, allows, enable) re-renders
+      // under the new policy instead of serving stale verbatim secrets.
+      // The kickoff above stays synchronous so concurrent assembles still
+      // coalesce; the policy is resolved by now (concurrent with the
+      // render flight), so this comparison costs no extra IO.
+      if (rendered.policyHash !== redactConfigHash(await policyPromise)) {
+        renders.delete(agent);
+        const fresh = await renderAgentPreamble(agent, await policyPromise);
+        renders.set(agent, Promise.resolve(fresh));
+        rendered = fresh;
+      }
     } catch (error) {
       renders.delete(agent);
       try {
@@ -152,17 +182,12 @@ export function apply(context: Context, rawConfig?: unknown): void {
     }
     let text: string;
     const sessionId = readAgentSessionId(agent);
-    const projectDirectory = readAgentCwd(agent);
 
     if (sessionId !== null) {
       brainAvailable.set(sessionId, rendered.available);
       sessionCwds.set(sessionId, projectDirectory);
     }
-
-    // Effective config for this session's project: the profile config with
-    // the project's `.vcc-brain/config.json` merged over it. One stat when
-    // unchanged, re-parse only on content moves.
-    const effective = await resolveEffectiveConfig(projectDirectory);
+    const effective = await effectivePromise;
 
     // Per-agent override: agents without memory context and without
     // resolvable guidance of their own receive nothing; the rest compose
@@ -193,9 +218,11 @@ export function apply(context: Context, rawConfig?: unknown): void {
       sessionId !== null
       && (effective.preambleRefresh.enabled || effective.brainUpdates.enabled)
     ) {
-      const fingerprinted = await fingerprintPreamble(projectDirectory, homedir()).catch(
-        () => null,
-      );
+      const fingerprinted = await fingerprintPreamble(
+        projectDirectory,
+        homedir(),
+        effective.redact,
+      ).catch(() => null);
       if (fingerprinted?.ok) {
         sharedFingerprint = fingerprinted.value;
         const entry = sessionRuntime(runtime, sessionId);
@@ -222,7 +249,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
         async () => {
           renders.delete(agent);
           try {
-            const fresh = await renderAgentPreamble(agent);
+            const fresh = await renderAgentPreamble(agent, effective.redact);
             renders.set(agent, Promise.resolve(fresh));
             if (sessionId !== null) brainAvailable.set(sessionId, fresh.available);
             return { ok: true, content: fresh.text };
@@ -257,8 +284,13 @@ export function apply(context: Context, rawConfig?: unknown): void {
       ).catch(() => text);
     }
 
-    if (guidance !== "") {
-      text = text === "" ? guidance : `${text}\n\n${guidance}`;
+    // Guidance enters the turn verbatim (briefs, inline config): scrub the
+    // fragment through the effective policy. A detector failure drops the
+    // fragment, never the turn. Appended last: a refresh above replaces
+    // `text` with memory-only content, and the reminder keys off it.
+    const scrubbedGuidance = scrubGuidanceText(guidance, effective.redact);
+    if (scrubbedGuidance !== "") {
+      text = text === "" ? scrubbedGuidance : `${text}\n\n${scrubbedGuidance}`;
     }
 
     assembly.sections.unshift({
@@ -559,20 +591,41 @@ function readAgentCwd(agent: Agent): string {
   return process.cwd();
 }
 
-async function renderAgentPreamble(agent: Agent): Promise<{ text: string; available: boolean }> {
+type AgentPreambleRender = {
+  readonly text: string;
+  readonly available: boolean;
+  // Policy hash the render was scrubbed under: the per-agent cache
+  // re-renders on mismatch instead of serving stale verbatim secrets.
+  readonly policyHash: string;
+};
+
+async function renderAgentPreamble(
+  agent: Agent,
+  redactPolicy: RedactPolicy | Promise<RedactPolicy>,
+): Promise<AgentPreambleRender> {
   const projectDirectory = readAgentCwd(agent);
   const home = homedir();
   const snapshotPromise = loadMemorySnapshot(projectDirectory, home, true);
-  const roots = await resolveBrainRoots(projectDirectory, home);
-  const rendered = renderPreamble(await snapshotPromise, {
-    shared: roots.sharedDisplay,
-    private: roots.privateDisplay,
-    user: roots.userDisplay,
-    legacyIgnored: {
-      private: roots.privateLegacyAlsoExists,
-      shared: roots.sharedLegacyAlsoExists,
-      user: roots.userLegacyAlsoExists,
+  const rootsPromise = resolveBrainRoots(projectDirectory, home);
+  const policy = await redactPolicy;
+  const roots = await rootsPromise;
+  const rendered = renderPreamble(
+    await snapshotPromise,
+    {
+      shared: roots.sharedDisplay,
+      private: roots.privateDisplay,
+      user: roots.userDisplay,
+      legacyIgnored: {
+        private: roots.privateLegacyAlsoExists,
+        shared: roots.sharedLegacyAlsoExists,
+        user: roots.userLegacyAlsoExists,
+      },
     },
-  });
-  return { text: rendered.content, available: rendered.loaded && rendered.initialized };
+    policy,
+  );
+  return {
+    text: rendered.content,
+    available: rendered.loaded && rendered.initialized,
+    policyHash: redactConfigHash(policy),
+  };
 }

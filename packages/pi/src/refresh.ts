@@ -154,7 +154,11 @@ export async function maybeRefreshPiPreambleAndRemind(
     await ensurePiBrainRefusal(runtime, options.receiptRoot, options.sessionID);
     return base;
   }
-  const fingerprinted = await fingerprintPreamble(options.projectDirectory, options.homeDirectory);
+  const fingerprinted = await fingerprintPreamble(
+    options.projectDirectory,
+    options.homeDirectory,
+    configs.redact,
+  );
   if (!fingerprinted.ok) {
     // The Brain cannot even be fingerprinted: fail closed from here even
     // though the cached preamble still claims otherwise. The next context

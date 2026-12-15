@@ -94,6 +94,36 @@ test("MATCH hits return ranked excerpts with the header", async () => {
   expect(result.output).toContain("dsh:abc");
 }, 15_000);
 
+test("query excerpts mask secret values at render, index stays raw", async () => {
+  const secret = `ghp_${"b".repeat(36)}`;
+  writeSession("s", "11111111-2222-3333-4444-555555555555", [
+    header("abc", "/proj"),
+    userMessage(1, NOW - DAY, `the deploy token ${secret} was rotated`),
+  ]);
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncDshIndex(paths, sessions, NOW));
+  const result = await run(
+    queryRecall(
+      paths,
+      sessions,
+      {
+        keywords: ["deploy", "rotated"],
+        project: "proj",
+        peers: [],
+        now: NOW,
+      },
+      join(directory, "home"),
+    ),
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.hits).toHaveLength(1);
+  // Stored hit keeps the raw excerpt (disk stays raw, 0700/0600); the
+  // model-bound output must not carry the value into a turn.
+  expect(result.hits[0]?.excerpt).toContain(secret);
+  expect(result.output).toContain(RECALL_CROSS_EXCERPT_HEADER);
+  expect(result.output).not.toContain(secret);
+}, 15_000);
+
 test("punctuation queries fall back to instr and still hit", async () => {
   writeSession("s", "11111111-2222-3333-4444-555555555555", [
     header("abc", "/proj"),
@@ -246,6 +276,32 @@ test("recall restores a session's turns and filters by seq", async () => {
   );
   expect(missing.exitCode).toBe(0);
   expect(missing.output).toBe("not-found");
+}, 15_000);
+
+test("recall scrubs secrets at the source, both pull shapes", async () => {
+  writeSession("s", "11111111-2222-3333-4444-555555555555", [
+    header("abc", "/proj"),
+    userMessage(1, NOW - DAY, 'deploy key AWS_KEY="AKIAIOSFODNN7EXAMPLE" here'),
+  ]);
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncDshIndex(paths, sessions, NOW));
+  const full = await run(
+    recallSessionTurns(paths, sessions, "dsh:abc", null, NOW, join(directory, "home")),
+  );
+  expect(full.exitCode).toBe(0);
+  expect(full.output).not.toContain("AKIAIOSFODNN7EXAMPLE");
+  const single = await run(
+    recallSessionTurns(
+      paths,
+      sessions,
+      "dsh:abc",
+      { kind: "single", seq: 1 },
+      NOW,
+      join(directory, "home"),
+    ),
+  );
+  expect(single.exitCode).toBe(0);
+  expect(single.output).not.toContain("AKIAIOSFODNN7EXAMPLE");
 }, 15_000);
 
 // Phase 4 (R7): the wrappers refuse on a fresh machine WITHOUT creating the

@@ -268,6 +268,7 @@ test("scaffolds a disabled project config and preserves user edits", async () =>
   });
   expect(scaffolded.brainUpdates).toEqual({ enabled: false, toolCallThreshold: 25 });
   expect(scaffolded.preambleRefresh).toEqual({ enabled: false });
+  expect(scaffolded.redact).toEqual({ enabled: true, preset: "llm", allows: [] });
 
   fs.writeFileSync(configPath, JSON.stringify({ contextManagement: { enabled: true } }));
   const repeated = await executeCli(["project", "init"], context);

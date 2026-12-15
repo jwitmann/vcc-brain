@@ -9,6 +9,7 @@ import {
 } from "@jwitmann/vcc-brain-core/context/receipts";
 import type { RequestMessage } from "@jwitmann/vcc-brain-core/context/tokens";
 import { fingerprintPreamble } from "@jwitmann/vcc-brain-core/preamble-refresh";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { join } from "node:path";
 
 import {
@@ -29,6 +30,7 @@ import type { BrainUpdatesConfig } from "./brain-updates-config.ts";
 // refresh in the session log.
 export type BrainUpdatesDeps = Pick<ContextManagementDeps, "isBrainAvailable" | "isCurrent"> & {
   readonly config: BrainUpdatesConfig;
+  readonly redactPolicy: RedactPolicy;
   readonly projectDirectory: string;
   readonly homeDirectory: string;
   readonly stateDirectory: string;
@@ -46,7 +48,11 @@ export async function maybeAppendBrainUpdateReminder(
   }
 
   const session = sessionRuntime(runtime, sessionID);
-  const fingerprinted = await fingerprintPreamble(deps.projectDirectory, deps.homeDirectory);
+  const fingerprinted = await fingerprintPreamble(
+    deps.projectDirectory,
+    deps.homeDirectory,
+    deps.redactPolicy,
+  );
   if (!fingerprinted.ok) {
     // Cannot tell whether the Brain changed; stay quiet and retry on the next
     // request rather than guessing about staleness.

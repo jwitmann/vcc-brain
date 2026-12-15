@@ -7,6 +7,8 @@ import {
   readOmission,
 } from "@jwitmann/vcc-brain-core/context/store";
 import { runHelperBinary } from "@jwitmann/vcc-brain-core/helper-binary";
+import { scrubToolContent } from "@jwitmann/vcc-brain-core/redact";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { isRecord, isStringArray } from "@jwitmann/vcc-brain-core/utils";
 import type { Context } from "@opencode/plugin/promise/plugin";
 import {
@@ -25,6 +27,9 @@ import type { ContextRuntime } from "./runtime.ts";
 export type ReadOmittedDeps = {
   // ~/.vcc-brain/state (legacy ~/.operator/state also checked); the adapter computes it from the user home.
   readonly stateDirectory: string;
+  // Resolved redaction policy (opencode.json merged with the project file).
+  // Every model-bound reply scrubs through it; disabled means verbatim.
+  readonly redactPolicy: RedactPolicy;
 };
 
 const OMISSION_ID_PATTERN = /^omitted-\d+$/;
@@ -72,7 +77,7 @@ export async function registerReadOmittedTool(
       description:
         "Read original tool output content omitted by VCC Brain trimming or compaction. "
         + "This reads the snapshot of previously executed tool I/O; contents should be expected "
-        + "to be stale. Only use it when stale content is strictly required and similar "
+        + "to be stale. Secret values are masked in the returned content. Only use it when stale content is strictly required and similar "
         + "information cannot be obtained via new tool calls.",
       input: {
         type: "object",
@@ -104,8 +109,14 @@ export async function registerReadOmittedTool(
         if (!stored.ok) {
           return { content: `Could not read omitted content for Content ID: ${contentID}.` };
         }
+        // Scrubbed, not verbatim: tool results enter turns, and turns
+        // leave the machine. No vcc-brain tool output ever places a
+        // secret into a turn; secrets are retrievable outside our tools.
         return {
-          content: stored.value ?? `No omitted content found for Content ID: ${contentID}`,
+          content: scrubToolContent(
+            stored.value ?? `No omitted content found for Content ID: ${contentID}`,
+            deps.redactPolicy,
+          ),
         };
       },
     });
@@ -204,10 +215,10 @@ export async function registerRecallTool(context: Context, deps: ReadOmittedDeps
       // Directly callable (see above).
       options: { codemode: false },
       description:
-        "Restore exact original content compacted away by VCC Brain instant-compaction in THIS session. "
+        "Restore content compacted away by VCC Brain instant-compaction in THIS session. "
         + 'Takes a reference type and id: type "seq" with a seq selection like "3-7"; '
         + 'type "result" with a tool-result seq like "3"; type "checkpoint" with an '
-        + 'ordinal like "1" (1 = oldest). Only works after the first compaction in this session. '
+        + 'ordinal like "1" (1 = oldest). Restores are structure-faithful but secret values are masked. Only works after the first compaction in this session. '
         + "Use vcc-brain-recall-session (not this tool) for other sessions.",
       input: {
         type: "object",
@@ -270,7 +281,15 @@ export async function registerRecallTool(context: Context, deps: ReadOmittedDeps
           };
         }
         const recalled = recallFromSnapshot(classified.messages, resolved.selections);
-        return { content: formatRecallReply(input.type, input.id, recalled) };
+        // Scrubbed (see read_omitted above): restores are
+        // structure-faithful but value-masked — no tool output places a
+        // secret into a turn.
+        return {
+          content: scrubToolContent(
+            formatRecallReply(input.type, input.id, recalled),
+            deps.redactPolicy,
+          ),
+        };
       },
     });
   });
@@ -289,7 +308,7 @@ export async function registerSearchTool(context: Context, deps: ReadOmittedDeps
       description:
         "Search this session's compacted history by keyword or regex. "
         + "Returns matching events with (seq N) pointers; use vcc-brain-recall to "
-        + "restore any hit's full original content. Only works after the first compaction in this session.",
+        + "restore any hit's full content. Secret values are masked in hits and restores. Only works after the first compaction in this session.",
       input: {
         type: "object",
         properties: {
@@ -320,7 +339,10 @@ export async function registerSearchTool(context: Context, deps: ReadOmittedDeps
         }
         try {
           const found = searchSnapshot(classified.messages, input.pattern);
-          return { content: formatSearchReply(input.pattern, found) };
+          // Scrubbed (see read_omitted above): hits enter turns.
+          return {
+            content: scrubToolContent(formatSearchReply(input.pattern, found), deps.redactPolicy),
+          };
         } catch (error) {
           if (error instanceof InvalidSearchPatternError) {
             return { content: `Invalid search pattern: ${error.source}.` };
@@ -336,6 +358,9 @@ export type SearchSessionsDeps = {
   // Setup-time project directory (one setup per project directory):
   // passed as `--project` so scope ordering matches this project.
   readonly projectDirectory: string;
+  // Resolved redaction policy; helper output enters turns, so it scrubs
+  // here as well as at the helper source.
+  readonly redactPolicy: RedactPolicy;
 };
 
 // Cross-session recall shells to `vcc-brain-helper` (core `helper-binary`:
@@ -410,7 +435,10 @@ export async function registerSearchSessionsTool(
         invocation.push(...words);
         try {
           const result = await runHelperBinary(invocation, null);
-          return { content: result.output };
+          // Helper scrubs cross-session excerpts at the source (other
+          // sessions' data surfacing here is new exposure); scrub again
+          // here so the model-bound reply never depends on one layer.
+          return { content: scrubToolContent(result.output, deps.redactPolicy) };
         } catch {
           return { content: "Could not run the recall index. Is vcc-brain-helper installed?" };
         }
@@ -422,7 +450,10 @@ export async function registerSearchSessionsTool(
 // Registers vcc-brain-recall-session: restore the full turns of one indexed
 // past session by stored id, optionally a single turn by seq. Same
 // helper-subprocess backing as the search companion above.
-export async function registerRecallSessionTool(context: Context): Promise<void> {
+export async function registerRecallSessionTool(
+  context: Context,
+  deps: SearchSessionsDeps,
+): Promise<void> {
   await context.tool.transform(editor => {
     editor.add({
       name: "vcc-brain-recall-session",
@@ -430,6 +461,7 @@ export async function registerRecallSessionTool(context: Context): Promise<void>
       description:
         "Restore the full turns of one indexed past session by its stored session id "
         + "(like opencode:ses_..., dsh:<uuid>, or pi:<id>), optionally a single turn by sequence number. "
+        + "Secret values are masked in the restored turns. "
         + "Use vcc-brain-recall (not this tool) for the current conversation.",
       input: {
         type: "object",
@@ -469,7 +501,11 @@ export async function registerRecallSessionTool(context: Context): Promise<void>
         }
         try {
           const result = await runHelperBinary(invocation, null);
-          return { content: result.output };
+          // Scrubbed like every other tool output: full-session pulls
+          // enter turns, and turns leave the machine. Helper already
+          // scrubs query excerpts at the source; the adapter re-scrubs
+          // so the model-bound reply never depends on one layer.
+          return { content: scrubToolContent(result.output, deps.redactPolicy) };
         } catch {
           return { content: "Could not run the recall index. Is vcc-brain-helper installed?" };
         }

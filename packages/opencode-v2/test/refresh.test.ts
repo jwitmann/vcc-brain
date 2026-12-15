@@ -1,4 +1,5 @@
 import { readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { fs, vol } from "memfs";
 import { beforeEach, expect, test, vi } from "vitest";
 
@@ -38,6 +39,7 @@ function seedBrain(): void {
 function deps(overrides: Record<string, unknown> = {}) {
   return {
     config: { enabled: true },
+    redactPolicy: DEFAULT_REDACT_POLICY,
     stateDirectory: STATE,
     isBrainAvailable: () => true,
     ...overrides,

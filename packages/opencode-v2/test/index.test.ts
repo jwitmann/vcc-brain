@@ -17,7 +17,16 @@ const { emitToast, loadMemorySnapshot, loadPreamble } = vi.hoisted(() => ({
 }));
 
 vi.mock("@jwitmann/vcc-brain-core/memory/load", () => ({ loadMemorySnapshot }));
-vi.mock("../src/preamble.ts", () => ({ loadPreamble }));
+vi.mock("../src/preamble.ts", () => ({
+  loadPreamble,
+  evictPreambleCache: (cache: Map<string, unknown>, sessionID: string) => {
+    for (const key of cache.keys()) {
+      if (key === sessionID || key.startsWith(`${sessionID}:`)) {
+        cache.delete(key);
+      }
+    }
+  },
+}));
 vi.mock("node:fs/promises", async () => {
   const { fs: memoryFileSystem } = await import("memfs");
   return {
@@ -161,6 +170,36 @@ test("applies the default entry to agents without one", async () => {
       text: "operator preamble\n\n<vcc-brain-agent-guidance>\nShared note.\n</vcc-brain-agent-guidance>",
     },
   ]);
+});
+
+test("scrubs secrets in agent guidance before injection", async () => {
+  loadPreamble.mockResolvedValue({
+    ok: true as const,
+    value: { content: "operator preamble", loaded: true, initialized: true },
+  });
+  const sessionHook = vi.fn();
+  const context = {
+    location: { directory: "/project" },
+    options: {
+      "vcc-brain": {
+        agents: { build: { memoryContext: false, guidance: 'key AWS_KEY="AKIAIOSFODNN7EXAMPLE"' } },
+      },
+    },
+    command: {
+      list: () => Promise.resolve({ data: [], location: { directory: "/project" } }),
+      transform: vi.fn(),
+    },
+    rpc: { register: vi.fn(() => Promise.resolve({ events: { emit: emitToast } })) },
+    session: { hook: sessionHook },
+  } as unknown as Context;
+
+  await VccBrainPlugin.setup(context);
+  const hook = sessionHook.mock.calls[0]?.[1];
+  const event = { sessionID: "ses-agent-guidance-secret", agent: "build", system: [] };
+  await hook(event);
+  const text = (event.system[0] as { text: string }).text;
+  expect(text).not.toContain("AKIAIOSFODNN7EXAMPLE");
+  expect(text).toContain("<vcc-brain-agent-guidance>");
 });
 
 test("emits one recovery toast for a failed session", async () => {

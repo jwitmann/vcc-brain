@@ -1,6 +1,10 @@
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { helperReply, runHelperBinary } from "@jwitmann/vcc-brain-core/helper-binary";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
+import { scrubToolContent } from "@jwitmann/vcc-brain-core/redact";
+
+import { loadPiRedactPolicy } from "./context-handler.ts";
 
 // Cross-session recall tools for the Pi adapter: thin helper-subprocess
 // bindings, mirroring packages/opencode-v2/src/tool.ts (and the DeepSeek
@@ -67,7 +71,14 @@ export function registerPiSearchSession(pi: ExtensionAPI): void {
       invocation.push(...words);
       try {
         const result = await runHelperBinary(invocation, { signal });
-        return { content: [{ type: "text", text: helperReply(result) }], details: null };
+        // Cross-session excerpts are other sessions' data surfacing here as
+        // new exposure: scrubbed at the helper and again here so the
+        // model-bound reply never depends on one layer holding.
+        const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+        return {
+          content: [{ type: "text", text: scrubToolContent(helperReply(result), redactPolicy) }],
+          details: null,
+        };
       } catch {
         return {
           content: [
@@ -92,6 +103,7 @@ export function registerPiRecallSession(pi: ExtensionAPI): void {
       + "(like pi:<id>, dsh:<uuid>, or opencode:ses_...), optionally a single turn by sequence number "
       + "or a seq range via fromSeq/toSeq (e.g. the next fromSeq a truncated pull reports). "
       + "Unspecified pulls return the first 200 turns with range, total, and continuation metadata. "
+      + "Secret values are masked in the restored turns. "
       + "Use vcc-brain-recall (not this tool) for the current conversation.",
     parameters: Type.Object({
       sessionId: Type.String(),
@@ -182,7 +194,13 @@ export function registerPiRecallSession(pi: ExtensionAPI): void {
       }
       try {
         const result = await runHelperBinary(invocation, { signal });
-        return { content: [{ type: "text", text: helperReply(result) }], details: null };
+        // Scrubbed like every other tool output: full-session pulls
+        // enter turns, and turns leave the machine.
+        const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+        return {
+          content: [{ type: "text", text: scrubToolContent(helperReply(result), redactPolicy) }],
+          details: null,
+        };
       } catch {
         return {
           content: [

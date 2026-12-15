@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -254,6 +255,22 @@ describe("DeepSeek adapter package", () => {
     ]);
   });
 
+  test("scrubs secrets in agent guidance before injection", async () => {
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble.mockReturnValue({ loaded: true, content: "operator preamble" });
+    const runtime = createRuntime();
+    apply(runtime.context, {
+      agents: {
+        subagent: { memoryContext: false, guidance: 'key AWS_KEY="AKIAIOSFODNN7EXAMPLE"' },
+      },
+    });
+
+    const assembly = await runtime.assemble(createSubAgent("/project"));
+    const text = assembly.sections[0]?.text as string;
+    expect(text).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    expect(text).toContain("<vcc-brain-agent-guidance>");
+  });
+
   test("applies the default entry to agents without one", async () => {
     core.loadMemorySnapshot.mockResolvedValue({});
     core.renderPreamble.mockReturnValue({ loaded: true, content: "operator preamble" });
@@ -278,6 +295,35 @@ describe("DeepSeek adapter package", () => {
     const assembly = await runtime.assemble(createSubAgent("/project"));
 
     expect(assembly.sections).toEqual([]);
+  });
+
+  test("re-renders the cached preamble when the project redact policy flips", async () => {
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble.mockReturnValue({ loaded: true, content: "operator preamble" });
+    const project = await mkdtemp(join(tmpdir(), "vcc-brain-dsh-redact-"));
+    try {
+      const runtime = createRuntime();
+      apply(runtime.context);
+      const agent = createAgent(project);
+      await runtime.assemble(agent);
+      await runtime.assemble(agent);
+      expect(core.loadMemorySnapshot).toHaveBeenCalledOnce();
+
+      // A mid-session policy flip must not keep serving the render
+      // scrubbed under the old policy.
+      await mkdir(join(project, ".vcc-brain"), { recursive: true });
+      await writeFile(
+        join(project, ".vcc-brain", "config.json"),
+        JSON.stringify({ redact: { preset: "strict" } }),
+      );
+      await runtime.assemble(agent);
+      expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
+
+      await runtime.assemble(agent);
+      expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
   });
 });
 

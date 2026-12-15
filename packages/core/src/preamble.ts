@@ -10,6 +10,8 @@ import type { UserPartitionSnapshot } from "./memory/user.ts";
 import { selectPreambleVersion } from "./preamble-rollout.ts";
 import * as preambleV1 from "./prompts/preamble-v1.ts";
 import * as preambleV2 from "./prompts/preamble-v2.ts";
+import { isScrubFailure, scrubText } from "./redact/redact.ts";
+import type { RedactPolicy } from "./redact/policy.ts";
 import { getErrorMessage } from "./utils.ts";
 
 export type LegacyIgnoredFlags = {
@@ -42,12 +44,16 @@ type LoadedMemorySnapshot = {
 export function renderPreamble(
   memory: MemorySnapshot,
   displayRoots: PreambleDisplayRoots,
+  redactPolicy?: Partial<RedactPolicy> | null,
 ): RenderedPreamble {
   const { PREAMBLE_PROMPT, PREAMBLE_TENETS } =
     selectPreambleVersion() === "2.0" ? preambleV2 : preambleV1;
   if (!memory.shared.ok || !memory.user.ok || !memory.private.ok) {
     return {
-      content: `${PREAMBLE_PROMPT}\n\n${renderLoadDiagnostic(memory)}`,
+      content: scrubDiagnosticContent(
+        `${PREAMBLE_PROMPT}\n\n${renderLoadDiagnostic(memory)}`,
+        redactPolicy,
+      ),
       loaded: false,
       initialized: false,
     };
@@ -130,11 +136,62 @@ Neither ${displayRoots.private}/index/index.md nor ${displayRoots.shared}/index/
     sections.push(warning);
   }
 
+  const rendered = sections.join("\n\n");
+  const scrubbed = scrubPreambleContent(rendered, redactPolicy);
+  if (scrubbed === null) {
+    // Fail-closed: a scrub failure must never release raw memory to the
+    // model, so fall back to the load-failure diagnostic shape (no memory
+    // injected, loaded:false, existing recovery UX). Per-turn
+    // skip-and-count lives at the index and tool-output boundaries, not
+    // here: one bad preamble must not silently leak.
+    return {
+      content: scrubDiagnosticContent(
+        `${PREAMBLE_PROMPT}\n\n${renderLoadDiagnostic(memory)}`,
+        redactPolicy,
+      ),
+      loaded: false,
+      initialized: false,
+    };
+  }
+
   return {
-    content: sections.join("\n\n"),
+    content: scrubbed,
     loaded: true,
     initialized: loaded.shared.exists || loaded.user.exists || loaded.private.exists,
   };
+}
+
+// Render-time scrub: the last step before bytes reach the model. Applied
+// here so every adapter (opencode-v2, pi, deepseek, helper) inherits it
+// from one call site. Returns null on scrub failure so the caller can
+// fail closed (diagnostic, not raw content).
+function scrubPreambleContent(
+  content: string,
+  redactPolicy?: Partial<RedactPolicy> | null,
+): string | null {
+  const result = scrubText(content, redactPolicy ?? null);
+  if (typeof result === "object" && "reason" in result) {
+    return null;
+  }
+  return result.text;
+}
+
+// Diagnostics carry paths and error messages, not memory bodies, and are
+// already the last-resort fallback. Fail closed like every other
+// model-bound boundary: a scrub failure serves a fixed refusal instead of
+// the raw diagnostic, never raw text.
+const DIAGNOSTIC_SCRUB_REFUSAL =
+  "VCC Brain memory unavailable: redaction failed for this diagnostic. Run `vcc-brain-helper memory check`.";
+
+function scrubDiagnosticContent(
+  content: string,
+  redactPolicy?: Partial<RedactPolicy> | null,
+): string {
+  const result = scrubText(content, redactPolicy ?? null);
+  if (isScrubFailure(result)) {
+    return DIAGNOSTIC_SCRUB_REFUSAL;
+  }
+  return result.text;
 }
 
 function hasMainIndex(memory: LoadedMemorySnapshot): boolean {

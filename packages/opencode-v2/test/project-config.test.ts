@@ -7,12 +7,14 @@ import type { AgentPreamblePolicy } from "../src/agent-config.ts";
 import { DEFAULT_BRAIN_UPDATES_CONFIG } from "../src/brain-updates-config.ts";
 import { DEFAULT_CONTEXT_MANAGEMENT_CONFIG } from "../src/context-config.ts";
 import { parseProjectConfig, resolveProjectConfig } from "../src/project-config.ts";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { DEFAULT_PREAMBLE_REFRESH_CONFIG } from "../src/refresh-config.ts";
 
 const BASE = {
   contextManagement: { ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG, enabled: true },
   brainUpdates: { ...DEFAULT_BRAIN_UPDATES_CONFIG, enabled: true },
   preambleRefresh: { ...DEFAULT_PREAMBLE_REFRESH_CONFIG, enabled: true },
+  redact: DEFAULT_REDACT_POLICY,
   agents: new Map<string, AgentPreamblePolicy>(),
 };
 
@@ -118,6 +120,20 @@ describe("parseProjectConfig", () => {
 
     expect(outcome.warnings).toHaveLength(1);
     expect(outcome.config.agents).toEqual(BASE.agents);
+  });
+
+  it("merges the redact block over the base", () => {
+    const outcome = parseProjectConfig({ redact: { allows: ["sk-test-fixture"] } }, BASE);
+
+    expect(outcome.warnings).toEqual([]);
+    expect(outcome.config.redact).toEqual({ ...BASE.redact, allows: ["sk-test-fixture"] });
+  });
+
+  it("falls back per redact block on validation failure and warns", () => {
+    const outcome = parseProjectConfig({ redact: { preset: "nope" } }, BASE);
+
+    expect(outcome.warnings).toHaveLength(1);
+    expect(outcome.config.redact).toEqual(BASE.redact);
   });
 });
 

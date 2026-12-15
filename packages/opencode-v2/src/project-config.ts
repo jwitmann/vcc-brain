@@ -3,10 +3,12 @@ import { readFile } from "node:fs/promises";
 import { projectConfigPaths } from "@jwitmann/vcc-brain-core/memory/roots";
 
 import { resolveProjectField } from "@jwitmann/vcc-brain-core/agent-policy";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 
 import { parseAgentsBlock, type AgentPreamblePolicyMap } from "./agent-config.ts";
 import { parseBrainUpdatesBlock, type BrainUpdatesConfig } from "./brain-updates-config.ts";
 import { parseContextManagementBlock, type ContextManagementConfig } from "./context-config.ts";
+import { parseRedactBlock, type RedactPolicy } from "./redact-config.ts";
 import { parsePreambleRefreshBlock, type PreambleRefreshConfig } from "./refresh-config.ts";
 import { failure, success, type Result } from "./utils.ts";
 
@@ -28,6 +30,7 @@ export type ProjectFileConfigs = {
   readonly contextManagement: ContextManagementConfig;
   readonly brainUpdates: BrainUpdatesConfig;
   readonly preambleRefresh: PreambleRefreshConfig;
+  readonly redact: RedactPolicy;
   readonly agents: AgentPreamblePolicyMap;
 };
 
@@ -67,8 +70,9 @@ export function parseProjectConfig(raw: unknown, base: ProjectFileConfigs): Proj
   const contextBlock = readProjectBlock(input, "contextManagement");
   const brainBlock = readProjectBlock(input, "brainUpdates");
   const refreshBlock = readProjectBlock(input, "preambleRefresh");
+  const redactBlock = readProjectBlock(input, "redact");
   const agentsBlock = readProjectBlock(input, "agents");
-  for (const block of [contextBlock, brainBlock, refreshBlock, agentsBlock]) {
+  for (const block of [contextBlock, brainBlock, refreshBlock, redactBlock, agentsBlock]) {
     if (!block.ok) warnings.push(block.error.message);
   }
   const contextManagement = resolveProjectField(
@@ -89,9 +93,10 @@ export function parseProjectConfig(raw: unknown, base: ProjectFileConfigs): Proj
     parsePreambleRefreshBlock,
     warnings,
   );
+  const redact = resolveProjectField(redactBlock, base.redact, parseRedactBlock, warnings);
   const agents = resolveProjectField(agentsBlock, base.agents, parseAgentsBlock, warnings);
   return {
-    config: { contextManagement, brainUpdates, preambleRefresh, agents },
+    config: { contextManagement, brainUpdates, preambleRefresh, redact, agents },
     warnings,
   };
 }

@@ -1,6 +1,6 @@
 # DeepSeek Harness Adapter Implementation
 
-Last Updated: December 8, 2026
+Last Updated: December 15, 2026
 
 How `@jwitmann/vcc-brain-deepseek` binds the general adapter contract to DeepSeek Harness. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md).
 
@@ -23,6 +23,7 @@ The plugin takes an optional second `apply` argument validated with defaults. Ev
 - `contextManagement`: `enabled`, `ratio`, `hardCapTokens`, `keepRecentTurns`, `compactOnComplete`, `compactFloorTokens`. Knobs match the opencode adapters' semantics; `keepRecentTurns` is parsed for compatibility but reserved (no trim path exists yet in this adapter).
 - `brainUpdates`: `enabled`, `toolCallThreshold` (positive integer).
 - `preambleRefresh`: `enabled`.
+- `redact`: `enabled` (default true), `preset` (`llm` default; one of the `flare-redact` presets), `allows` (exact values never masked). Profile block merged over by the project file's top-level `redact`.
 - `agents`: per-agent `memoryContext` / `maintenance` switches plus `guidance` / `guidanceFiles`, with the `default` entry covering unnamed agents (shared core policy). Identity resolves from the live Agent: the session-creation `agentPreset` name when exposed, else the `subagent` / `main` class from origin, parent linkage, or fork lineage. Guidance files resolve against the session project directory per request; failures warn once per path and drop the file. Absent block or no match means the permissive default, so unconfigured assemblies are unchanged.
 
 Wrong-typed or out-of-range values (`ratio` outside `(0, 1]`, negative token counts) fail loudly at startup with a warning; the plugin falls back to all-disabled defaults.
@@ -50,6 +51,10 @@ Completed tool work counts from the durable `tool/call` + `tool/result` join (pa
 The adapter registers `vcc-brain-search-sessions` (keyword search over OTHER sessions, scoped to the calling session's project plus mutual peers) and `vcc-brain-recall-session` (restore one indexed session's turns by stored id like `dsh:<uuid>` or `opencode:ses_...`, optional single turn by seq). Same-conversation lookup stays on `vcc-brain-search` / `vcc-brain-recall` over the durable log; the cross-session pair never reads the live session.
 
 Both tools are thin: all sqlite FTS5 work lives in the helper (`recall-cross index|query|recall|forget` under `~/.vcc-brain/state/recall-index/`, 0700 dir / 0600 file, 30-day retention plus explicit `forget`). Each tool shells `vcc-brain-helper` with a 60s cooperative timeout, pins the session-cwd project scope on search, validates keywords, harness, sessionId, and seq without spawning, and degrades to plain text when the helper is missing. OpenCode results require one `vcc-brain-helper recall-cross index` run on the machine first.
+
+## Runtime Redaction
+
+Every model-bound reply scrubs through the resolved `redact` policy: preamble (rendered with the effective policy resolved before the render kickoff; per-agent cache keyed by policy hash, so a mid-session flip re-renders), guidance fragments, same-session recall/search over the durable log, and both cross-session tools (double-scrub over the Helper's source-side excerpt masking). The standalone tool-recall bundle resolves the project file over the defaults per call, so profile-level redact does not reach it; the resolved policy hash joins the refresh fingerprint. See [`privacy-redaction.md`](../privacy-redaction.md) for the full contract.
 
 ## Commands
 

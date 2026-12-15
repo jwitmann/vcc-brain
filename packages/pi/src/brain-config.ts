@@ -5,14 +5,19 @@ import {
   type AgentPolicy,
   type AgentPolicyMap,
 } from "@jwitmann/vcc-brain-core/agent-policy";
+import {
+  DEFAULT_REDACT_POLICY,
+  parseRedactBlock,
+  type RedactPolicy,
+} from "@jwitmann/vcc-brain-core/redact/policy";
 import type { PiConfigResult } from "./context-config.ts";
 import { readPiVccBrainBlock } from "./context-handler.ts";
 
-// Pi brain-update and preamble-refresh config: the `brainUpdates` and
-// `preambleRefresh` blocks of the `vcc-brain` object in the Pi settings
-// file (`~/.pi/agent/settings.json`). Mirrors the opencode-v2
-// `operator.brainUpdates` / `operator.preambleRefresh` contract: absent
-// block means the defaults (both disabled); a present block with a
+// Pi brain-update, preamble-refresh, and redaction config: the
+// `brainUpdates`, `preambleRefresh`, and `redact` blocks of the `vcc-brain`
+// object in the Pi settings file (`~/.pi/agent/settings.json`). Mirrors the
+// opencode-v2 `operator.*` contract: absent block means the defaults (all
+// disabled except redaction, which defaults on); a present block with a
 // wrong-typed value is a parse failure, never a silent fallback.
 
 export type PiBrainUpdatesConfig = {
@@ -123,6 +128,7 @@ export async function loadPiBrainConfigs(
 ): Promise<{
   readonly brainUpdates: PiBrainUpdatesConfig;
   readonly preambleRefresh: PiPreambleRefreshConfig;
+  readonly redact: RedactPolicy;
   readonly agents: AgentPolicyMap;
 }> {
   const brain = await (loadBlock ?? (() => readPiVccBrainBlock(home)))();
@@ -130,6 +136,7 @@ export async function loadPiBrainConfigs(
     return {
       brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
       preambleRefresh: DEFAULT_PI_PREAMBLE_REFRESH_CONFIG,
+      redact: DEFAULT_REDACT_POLICY,
       agents: new Map<string, AgentPolicy>(),
     };
   }
@@ -138,6 +145,7 @@ export async function loadPiBrainConfigs(
       ? (brain as {
           readonly brainUpdates?: unknown;
           readonly preambleRefresh?: unknown;
+          readonly redact?: unknown;
           readonly agents?: unknown;
         })
       : {};
@@ -149,9 +157,18 @@ export async function loadPiBrainConfigs(
   if (!refresh.ok) {
     throw new Error(`VCC Brain: ${refresh.error.message}`);
   }
+  const redact = parseRedactBlock(record.redact, undefined, "vcc-brain.redact");
+  if (!redact.ok) {
+    throw new Error(`VCC Brain: ${redact.error.message}`);
+  }
   const agents = parsePiAgentsBlock(record.agents);
   if (!agents.ok) {
     throw new Error(`VCC Brain: ${agents.error.message}`);
   }
-  return { brainUpdates: updates.value, preambleRefresh: refresh.value, agents: agents.value };
+  return {
+    brainUpdates: updates.value,
+    preambleRefresh: refresh.value,
+    redact: redact.value,
+    agents: agents.value,
+  };
 }

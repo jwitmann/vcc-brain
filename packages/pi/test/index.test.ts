@@ -73,6 +73,34 @@ test("coalesces rendering and reuses the complete synthetic message", async () =
   expect(core.loadMemorySnapshot).toHaveBeenCalledOnce();
 });
 
+test("re-renders the cached preamble when the redact policy flips", async () => {
+  core.loadMemorySnapshot.mockResolvedValue({});
+  core.renderPreamble.mockReturnValue({ loaded: true, content: "preamble" });
+  const home = await agentTestHome({});
+  try {
+    const extension = await createExtension();
+    const context = createContext();
+    await extension.context({ messages: [] }, context);
+    await extension.context({ messages: [] }, context);
+    expect(core.loadMemorySnapshot).toHaveBeenCalledOnce();
+
+    // A mid-session policy flip (preset change) must not keep serving the
+    // render scrubbed under the old policy.
+    await writeFile(
+      join(home, ".pi", "agent", "settings.json"),
+      JSON.stringify({ "vcc-brain": { agents: {}, redact: { preset: "strict" } } }),
+    );
+    await extension.context({ messages: [] }, context);
+    expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
+
+    // The flipped policy is now the cached one: no further re-render.
+    await extension.context({ messages: [] }, context);
+    expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("sets and clears the local-build status with the session lifecycle", async () => {
   const extension = await createExtension();
   const context = createContext();
@@ -487,6 +515,26 @@ test("injects only guidance for an opted-out subagent with its own brief", async
         timestamp: expect.any(Number),
       },
     ]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("scrubs secrets in agent guidance before injection", async () => {
+  core.loadMemorySnapshot.mockResolvedValue({});
+  core.renderPreamble.mockReturnValue({ loaded: true, content: "preamble" });
+  const home = await agentTestHome({
+    subagent: { memoryContext: false, guidance: 'key AWS_KEY="AKIAIOSFODNN7EXAMPLE"' },
+  });
+  try {
+    const extension = await createExtension();
+    const event = await extension.context(
+      { messages: [] },
+      agentTestContext({ parentSession: "/p.jsonl" }),
+    );
+    const text = (event.messages[0] as { content: [{ text: string }] }).content[0]?.text as string;
+    expect(text).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    expect(text).toContain("<vcc-brain-agent-guidance>");
   } finally {
     await rm(home, { recursive: true, force: true });
   }

@@ -1,6 +1,6 @@
 # Pi Adapter Implementation
 
-Last Updated: December 8, 2026
+Last Updated: December 15, 2026
 
 How `@jwitmann/vcc-brain-pi` binds the general adapter contract with first-class Pi support. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md). Behavioral deviations are recorded against the reference implementation, not other bindings.
 
@@ -76,6 +76,10 @@ Config lives in the Pi settings file inside the effective agent directory (`piAg
 ## Cross-Session Recall
 
 Thin helper-subprocess tools mirroring `packages/opencode-v2/src/tool.ts`: `vcc-brain-search-sessions` and `vcc-brain-recall-session` validate input, invoke `vcc-brain-helper recall-cross query|recall` via `execFile` (overridable with `VCC_BRAIN_HELPER_BIN`), and return stdout. Nonzero helper exits surface as failures (`Helper failed (exit N): …`), never as clean partial answers; the tool abort signal forwards to the child process; helper output is bounded at 4 MiB with an explicit truncation diagnostic instead of the platform default buffer crash. Unspecified recall pulls return the first 200 turns with a range/total/continuation footer (`range M-N of T, next fromSeq=K`); explicit `--from-seq`/`--to-seq` ranges (Pi tool `fromSeq`/`toSeq` strings) are supported, while single-turn `--seq` output stays exact and unspecified pulls carry no lower bound (OpenCode seqs are 0-based). All sqlite and session-store access lives in the Helper CLI; the CLI wrappers probe for the index before any setup runs, so a fresh machine gets the clean "run recall-cross index first" error without creating a database. Harness selection scopes synchronization as well as filtering: Pi-scoped query/recall runs no DSH or OpenCode sync. The Helper Pi ingester (`packages/helper/src/commands/recall-cross/pi.ts`) reads `<agent-dir>/sessions/<slug>/*.jsonl` (system entries skipped, recall-tool self-pollution guarded, ordinal seqs) under path-derived `pi:` source keys; sync reads each file once (hash and parse from the same buffer), skips untouched files through a stored mtime/size gate (documented make-style trust tradeoff), revalidates stat drift by content hash, and marks discovered paths present before ingestion so transient parse failures never delete indexed history. Source: `search-sessions.ts`.
+
+## Runtime Redaction
+
+Every model-bound reply scrubs through the resolved `redact` policy (`vcc-brain.redact` in the Pi settings file; default on, `llm` preset): preamble render (including guidance fragments), all same-session recall/search/restore tools, and both cross-session tools (double-scrub over the Helper's source-side excerpt masking). Tools load the policy per call and fall back to the default-on policy on a broken block (over-scrub, never under-scrub). The resolved policy hash joins the single-slot preamble cache key and the refresh fingerprint. See [`privacy-redaction.md`](../privacy-redaction.md) for the full contract.
 
 ## Remaining Gaps
 

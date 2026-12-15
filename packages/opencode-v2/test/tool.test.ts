@@ -1,4 +1,5 @@
 import { storeOmission } from "@jwitmann/vcc-brain-core/context/store";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { vol } from "memfs";
 import { execFile } from "node:child_process";
 import { beforeEach, expect, test, vi } from "vitest";
@@ -54,7 +55,10 @@ async function addedTool() {
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerReadOmittedTool(context, { stateDirectory: STATE });
+  await registerReadOmittedTool(context, {
+    stateDirectory: STATE,
+    redactPolicy: DEFAULT_REDACT_POLICY,
+  });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
@@ -118,7 +122,7 @@ async function addedPruneTool() {
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerPruneTool(context, { stateDirectory: STATE });
+  await registerPruneTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
@@ -182,7 +186,7 @@ async function addedRecallTool() {
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerRecallTool(context, { stateDirectory: STATE });
+  await registerRecallTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
@@ -192,7 +196,11 @@ async function addedAnchorTool() {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
   const runtime = createContextRuntime();
-  await registerAnchorTool(context, { stateDirectory: STATE, runtime });
+  await registerAnchorTool(context, {
+    stateDirectory: STATE,
+    redactPolicy: DEFAULT_REDACT_POLICY,
+    runtime,
+  });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool, runtime };
 }
 
@@ -231,7 +239,7 @@ async function addedSearchTool() {
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerSearchTool(context, { stateDirectory: STATE });
+  await registerSearchTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
@@ -324,11 +332,18 @@ test("session tool names split into trim support and shaping surface", async () 
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerReadOmittedTool(context, { stateDirectory: STATE });
-  await registerPruneTool(context, { stateDirectory: STATE });
-  await registerRecallTool(context, { stateDirectory: STATE });
-  await registerSearchTool(context, { stateDirectory: STATE });
-  await registerAnchorTool(context, { stateDirectory: STATE, runtime: createContextRuntime() });
+  await registerReadOmittedTool(context, {
+    stateDirectory: STATE,
+    redactPolicy: DEFAULT_REDACT_POLICY,
+  });
+  await registerPruneTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
+  await registerRecallTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
+  await registerSearchTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
+  await registerAnchorTool(context, {
+    stateDirectory: STATE,
+    redactPolicy: DEFAULT_REDACT_POLICY,
+    runtime: createContextRuntime(),
+  });
 
   const names = editor.add.mock.calls.map(([tool]) => (tool as { name: string }).name);
   // Registration order is trim support first, shaping/recall surface after:
@@ -387,7 +402,10 @@ async function addedSearchSessionsTool() {
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerSearchSessionsTool(context, { projectDirectory: "/proj" });
+  await registerSearchSessionsTool(context, {
+    projectDirectory: "/proj",
+    redactPolicy: DEFAULT_REDACT_POLICY,
+  });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
@@ -396,7 +414,10 @@ async function addedRecallSessionTool() {
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerRecallSessionTool(context);
+  await registerRecallSessionTool(context, {
+    projectDirectory: "/proj",
+    redactPolicy: DEFAULT_REDACT_POLICY,
+  });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 

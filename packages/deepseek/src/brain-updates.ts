@@ -6,6 +6,7 @@ import {
 import { fingerprintPreamble } from "@jwitmann/vcc-brain-core/preamble-refresh";
 import { join } from "node:path";
 import type { BrainUpdatesConfig } from "./config.ts";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import {
   countSessionCompletedCalls,
   type DshDeps,
@@ -34,6 +35,10 @@ export type BrainUpdatesDeps = Pick<
   readonly projectDirectory: string;
   readonly homeDirectory: string;
   readonly stateDirectory: string;
+  // Standalone-use policy (the assemble hook always passes the precomputed
+  // fingerprint, which already carries the effective policy). Omitted means
+  // the default policy.
+  readonly redactPolicy?: RedactPolicy | null;
 };
 
 export async function maybeAppendBrainUpdateReminder(
@@ -56,7 +61,11 @@ export async function maybeAppendBrainUpdateReminder(
     if (precomputedFingerprint === null) return content;
     fingerprint = precomputedFingerprint;
   } else {
-    const fingerprinted = await fingerprintPreamble(deps.projectDirectory, deps.homeDirectory);
+    const fingerprinted = await fingerprintPreamble(
+      deps.projectDirectory,
+      deps.homeDirectory,
+      deps.redactPolicy ?? null,
+    );
     if (!fingerprinted.ok) return content;
     fingerprint = fingerprinted.value;
   }

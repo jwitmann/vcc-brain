@@ -4,6 +4,11 @@ import {
   resolveProjectField,
   type AgentPolicyMap,
 } from "@jwitmann/vcc-brain-core/agent-policy";
+import {
+  DEFAULT_REDACT_POLICY,
+  parseRedactBlock as parseCoreRedactBlock,
+  type RedactPolicy,
+} from "@jwitmann/vcc-brain-core/redact/policy";
 
 import { failure, type Result, success } from "./utils.ts";
 
@@ -44,6 +49,7 @@ export type VccBrainDeepseekConfig = {
   readonly contextManagement: ContextManagementConfig;
   readonly brainUpdates: BrainUpdatesConfig;
   readonly preambleRefresh: PreambleRefreshConfig;
+  readonly redact: RedactPolicy;
   readonly agents: AgentPolicyMap;
 };
 
@@ -69,6 +75,7 @@ export const DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG: VccBrainDeepseekConfig = {
   contextManagement: DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
   brainUpdates: DEFAULT_BRAIN_UPDATES_CONFIG,
   preambleRefresh: DEFAULT_PREAMBLE_REFRESH_CONFIG,
+  redact: DEFAULT_REDACT_POLICY,
   agents: new Map(),
 };
 
@@ -127,6 +134,8 @@ export function parseVccBrainConfig(input: unknown): Result<VccBrainDeepseekConf
   if (!brainBlock.ok) return brainBlock;
   const refreshBlock = readBlock(input, "preambleRefresh");
   if (!refreshBlock.ok) return refreshBlock;
+  const redactBlock = readBlock(input, "redact");
+  if (!redactBlock.ok) return redactBlock;
   const agentsBlock = readBlock(input, "agents");
   if (!agentsBlock.ok) return agentsBlock;
 
@@ -136,6 +145,8 @@ export function parseVccBrainConfig(input: unknown): Result<VccBrainDeepseekConf
   if (!brainUpdates.ok) return brainUpdates;
   const preambleRefresh = parsePreambleRefreshBlock(refreshBlock.value);
   if (!preambleRefresh.ok) return preambleRefresh;
+  const redact = parseCoreRedactBlock(redactBlock.value, DEFAULT_REDACT_POLICY, "redact");
+  if (!redact.ok) return redact;
   const agents = parseAgentsBlock(agentsBlock.value, new Map());
   if (!agents.ok) return agents;
 
@@ -143,6 +154,7 @@ export function parseVccBrainConfig(input: unknown): Result<VccBrainDeepseekConf
     contextManagement: contextManagement.value,
     brainUpdates: brainUpdates.value,
     preambleRefresh: preambleRefresh.value,
+    redact: redact.value,
     agents: agents.value,
   });
 }
@@ -249,8 +261,9 @@ export function parseProjectConfig(
   const contextBlock = readBlock(input, "contextManagement");
   const brainBlock = readBlock(input, "brainUpdates");
   const refreshBlock = readBlock(input, "preambleRefresh");
+  const redactBlock = readBlock(input, "redact");
   const agentsBlock = readBlock(input, "agents");
-  for (const block of [contextBlock, brainBlock, refreshBlock, agentsBlock]) {
+  for (const block of [contextBlock, brainBlock, refreshBlock, redactBlock, agentsBlock]) {
     if (!block.ok) warnings.push(block.error.message);
   }
   const contextManagement = resolveProjectField(
@@ -271,9 +284,15 @@ export function parseProjectConfig(
     parsePreambleRefreshBlock,
     warnings,
   );
+  const redact = resolveProjectField(
+    redactBlock,
+    base.redact,
+    (block, basePolicy) => parseCoreRedactBlock(block, basePolicy, "redact"),
+    warnings,
+  );
   const agents = resolveProjectField(agentsBlock, base.agents, parseAgentsBlock, warnings);
   return {
-    config: { contextManagement, brainUpdates, preambleRefresh, agents },
+    config: { contextManagement, brainUpdates, preambleRefresh, redact, agents },
     warnings,
   };
 }

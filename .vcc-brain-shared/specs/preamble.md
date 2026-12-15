@@ -1,6 +1,6 @@
 # Preamble
 
-Last Updated: November 22, 2026
+Last Updated: December 15, 2026
 
 The preamble gives the agent fixed VCC Brain guidance and available durable Memory. Prefer a synthetic model-call contribution rendered once and held immutable for the session so its prefix remains cacheable. Persisted lifecycle injection and re-rendering are also fully acceptable, even when a non-persisted route exists; choose what fits the harness. A load failure produces the diagnostic instead of partial memory. Do not refresh on every turn merely to track Brain edits. See [`reference/implementation.md`](./reference/implementation.md) for adapter pathways.
 
@@ -39,6 +39,10 @@ Core tenets are fixed text injected after memory files and before warnings so th
 If any partition fails to load, no partition memory is injected. An `<vcc-brain-diagnostic>` lists every partition result and directs recovery before ordinary work: check and update Helper, repair only reported load failures, and validate with `vcc-brain-helper memory check`. Preserve existing content and leave absent partitions absent; destructive or ambiguous repairs require user guidance. Report unresolved blockers. On success, ask the user to start a new session and resubmit the original request so the complete preamble loads. Adapters should surface one recovery notice per affected session when the harness allows it.
 
 Fixed guidance embeds main-index, subindex, and catalog bodies from `@jwitmann/vcc-brain-core` templates via interpolation inside the Project Index and Partition Catalog sections. Those template exports are the single source of truth for document syntax; helper init reuses them. Agents follow those shapes when creating or restructuring indexes and catalogs. Filled documents need only real content; seed instructional text is not preserved.
+
+### Redaction
+
+The rendered preamble scrubs through the resolved redaction policy before it reaches the model, including anchor resume text and load-failure diagnostics. The resolved policy hash joins the preamble cache key and the refresh fingerprint. See [`privacy-redaction.md`](./privacy-redaction.md) for the full contract.
 
 ## Instructions
 

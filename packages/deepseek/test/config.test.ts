@@ -65,4 +65,26 @@ describe("vcc-brain-deepseek config", () => {
     expect(parseVccBrainConfig({ agents: { build: null } }).ok).toBe(false);
     expect(parseVccBrainConfig({ agents: [1] }).ok).toBe(false);
   });
+
+  test("redact block defaults on, parses fully, and fails loudly", () => {
+    const absent = parseVccBrainConfig(null);
+    expect(absent.ok).toBe(true);
+    if (!absent.ok) return;
+    expect(absent.value.redact).toEqual(DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG.redact);
+    expect(absent.value.redact.enabled).toBe(true);
+    const parsed = parseVccBrainConfig({
+      redact: { enabled: false, preset: "strict", allows: ["EXAMPLE"] },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.redact).toEqual({
+      enabled: false,
+      preset: "strict",
+      allows: ["EXAMPLE"],
+    });
+    expect(parseVccBrainConfig({ redact: { enabled: "yes" } }).ok).toBe(false);
+    expect(parseVccBrainConfig({ redact: { preset: "nope" } }).ok).toBe(false);
+    expect(parseVccBrainConfig({ redact: { allows: "x" } }).ok).toBe(false);
+    expect(parseVccBrainConfig({ redact: [1] }).ok).toBe(false);
+  });
 });

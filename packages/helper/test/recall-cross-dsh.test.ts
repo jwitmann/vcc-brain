@@ -231,6 +231,68 @@ test("excludes recall tool traffic and header-carrying turns, keeps other tool r
   expect(result.turnsSkipped).toBe(5);
 });
 
+test("excludes per-session restore traffic by name and call linkage", async () => {
+  const file = join(directory, "session.v4.jsonl.zstd");
+  writeFileSync(
+    file,
+    sessionFile([
+      header("per"),
+      {
+        type: "tool/call",
+        seq: 1,
+        time: 10,
+        data: { callId: "c1", name: "vcc-brain-recall", arguments: "{}" },
+      },
+      {
+        type: "tool/result",
+        seq: 2,
+        time: 11,
+        data: {
+          message: {
+            role: "tool",
+            toolCallId: "c1",
+            content: [{ type: "text", text: "restored seq content" }],
+          },
+        },
+      },
+      {
+        type: "tool/call",
+        seq: 3,
+        time: 12,
+        data: { callId: "c2", name: "vcc-brain-read_omitted", arguments: "{}" },
+      },
+      {
+        type: "tool/result",
+        seq: 4,
+        time: 13,
+        data: {
+          message: {
+            role: "tool",
+            toolCallId: "c2",
+            content: [{ type: "text", text: "omitted payload bytes" }],
+          },
+        },
+      },
+      {
+        type: "tool/result",
+        seq: 5,
+        time: 14,
+        data: {
+          message: {
+            role: "tool",
+            content: [{ type: "text", text: "visible answer" }],
+          },
+        },
+      },
+    ]),
+  );
+  const result = await run(ingestDshFile(file, "someslug"));
+  // Both per-session call/result pairs excluded by name linkage; the
+  // unrelated result without a call id stays indexed.
+  expect(result.records.map(record => record.text)).toEqual(["visible answer"]);
+  expect(result.turnsSkipped).toBe(2);
+});
+
 test("applies latest-wins titles and the opt-out tag", async () => {
   const kept = join(directory, "kept.v4.jsonl.zstd");
   writeFileSync(

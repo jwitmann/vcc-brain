@@ -3,6 +3,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { resolveBrainRoots, resolveInstructionsPath } from "./memory/roots.ts";
+import { redactConfigHash, resolveRedactPolicy, type RedactPolicy } from "./redact/policy.ts";
 
 import { failure, hasNodeErrorCode, type Result, success } from "./utils.ts";
 
@@ -34,8 +35,15 @@ export const REFRESH_FLOOR_TOKENS = 4000;
 export async function fingerprintPreamble(
   projectDirectory: string,
   homeDirectory: string,
+  redactPolicy?: Partial<RedactPolicy> | null,
 ): Promise<Result<string, FingerprintError>> {
-  const entries: string[] = [];
+  const entries: string[] = [
+    // Redactor version + resolved-policy hash: upgrades, preset switches,
+    // toggles, and allowlist fixes move the fingerprint so refresh
+    // re-renders instead of serving a stale cached preamble. Omitted
+    // policy means the default policy (the no-config contract).
+    `redact:${redactConfigHash(resolveRedactPolicy(redactPolicy ?? null))}`,
+  ];
   const roots = await resolveBrainRoots(projectDirectory, homeDirectory);
   const sharedRoot = roots.sharedRoot;
   const privateRoot = roots.privateRoot;

@@ -6,17 +6,21 @@
 // recall/search modules read it directly through the host's own
 // `events`/`deriveEventMessage` accessors.
 //
-//   - `vcc-brain-recall` — restore exact original content by a typed
+//   - `vcc-brain-recall` — restore content by a typed
 //     reference: `seq` for `(seq N)` / `(seqs A-B)` markers, `result` for
 //     the `result N` pointer, `checkpoint` for a `[checkpoint N]` ordinal.
+//     Restores are structure-faithful but secret values are masked: no
+//     tool output ever places a secret into a turn (turns leave the
+//     machine).
 //   - `vcc-brain-search` — keyword/regex search returning `(seq N)` pointers
-//     that `vcc-brain-recall` restores in full.
+//     that `vcc-brain-recall` restores (masked) in full.
 //   - `vcc-brain-search-sessions` — keyword search over OTHER sessions via
 //     the helper's FTS5 recall index, scoped to this project plus mutual
 //     peers; returns session-id pointers that `vcc-brain-recall-session`
-//     restores in full.
+//     restores (masked) in full.
 //   - `vcc-brain-recall-session` — restore the full turns of one indexed
-//     session by its stored session id (optionally a single `seq`).
+//     session by its stored session id (optionally a single `seq`),
+//     secret values masked.
 //
 // Faithful destructure of the reference `dsh-compaction-vcc/tool` module:
 // same tool semantics against the same log shape, same core functions.
@@ -48,7 +52,12 @@ import {
   searchSession,
 } from "@jwitmann/vcc-brain-core/context/search";
 import { runHelperBinary } from "@jwitmann/vcc-brain-core/helper-binary";
+import { DEFAULT_REDACT_POLICY, type RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
+import { scrubToolContent } from "@jwitmann/vcc-brain-core/redact";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
+
+import { DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG } from "./config.ts";
+import { resolveProjectConfig } from "./project-config.ts";
 
 /** Stable Loader identity for the bundle row. */
 export const name = "tool-recall";
@@ -80,19 +89,18 @@ export function apply(context: Context): void {
 }
 
 const RECALL_DESCRIPTION =
-  "Restore the exact original content of earlier events in THIS conversation by a typed reference. "
+  "Restore earlier events in THIS conversation by a typed reference. "
   + 'type "seq" with a seq selection like "3-7" restores those events; type "result" with the "result N" '
   + 'pointer from a tool-call one-liner restores that tool result; type "checkpoint" with an ordinal like "1" '
   + '(1 = oldest, as in a "[checkpoint N]" elision line) restores that whole checkpoint. '
-  + "The durable log is append-only, so recalled content is always the original tokens, including content "
-  + "elided by compaction checkpoints. To find events by keyword or regex instead, use vcc-brain-search. "
+  + "The durable log is append-only. Restores are structure-faithful but secret values are masked. To find events by keyword or regex instead, use vcc-brain-search. "
   + "Use vcc-brain-recall-session (not this tool) for other sessions.";
 
 const SEARCH_DESCRIPTION =
   "Search THIS conversation's durable event log by keyword or regular expression (case-insensitive). "
   + "Every recorded event is searchable, including content elided by compaction checkpoints. "
-  + "Returns the matching events with their (seq N) numbers and the matching lines. "
-  + "Then call vcc-brain-recall with a (seq N) pointer to restore any hit's full exact original content.";
+  + "Returns the matching events with their (seq N) numbers and the matching lines. Secret values are masked in hits and restores. "
+  + "Then call vcc-brain-recall with a (seq N) pointer to restore any hit's content.";
 
 type RecallResult = {
   readonly text: string;
@@ -139,6 +147,27 @@ function formatSearchReply(pattern: string, found: SearchResult): string {
 function readSession(agent: unknown): unknown {
   if (!isRecord(agent)) return null;
   return agent.session ?? null;
+}
+
+// The tool bundle is host-applied standalone: the profile config never
+// reaches it. Policy resolves per call from the project file over the
+// defaults (mtime-cached, one stat per call). A broken file or IO failure
+// falls back to the default-on policy (over-scrub, never under-scrub):
+// tools degrade to safe text, never to failed reads. Profile-level redact
+// settings apply to the main bundle's preamble/refresh paths only.
+async function toolRedactPolicy(agent: unknown): Promise<RedactPolicy> {
+  const cwd = readSessionCwd(agent);
+  if (cwd === null) return DEFAULT_REDACT_POLICY;
+  try {
+    const resolved = await resolveProjectConfig(
+      cwd,
+      DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG,
+      () => undefined,
+    );
+    return resolved.redact;
+  } catch {
+    return DEFAULT_REDACT_POLICY;
+  }
 }
 
 /** Build the typed `vcc-brain-recall` tool definition. Exported for tests. */
@@ -199,8 +228,13 @@ export function defineRecallTool() {
         const recalled = recallSession(session, resolved.selections, {
           maxRecallTokens: DEFAULT_MAX_RECALL_TOKENS,
         });
+        // Scrubbed: recalled content enters turns, and turns leave the
+        // machine. Counts stay exact; only secret values are masked.
         return {
-          text: formatRecallReply(args.type, args.id, recalled),
+          text: scrubToolContent(
+            formatRecallReply(args.type, args.id, recalled),
+            await toolRedactPolicy(exec.agent),
+          ),
           recalled: recalled.recalled,
           missing: recalled.missing,
           skipped: recalled.skipped,
@@ -263,8 +297,12 @@ export function defineSearchTool() {
           maxSearchHits: DEFAULT_MAX_SEARCH_HITS,
           maxRecallTokens: DEFAULT_MAX_RECALL_TOKENS,
         });
+        // Scrubbed (see recall above): hits enter turns.
         return {
-          text: formatSearchReply(args.pattern, found),
+          text: scrubToolContent(
+            formatSearchReply(args.pattern, found),
+            await toolRedactPolicy(exec.agent),
+          ),
           pattern: found.pattern,
           totalMatches: found.totalMatches,
           omitted: found.omitted,
@@ -293,14 +331,14 @@ export function defineSearchTool() {
 
 const SEARCH_SESSIONS_DESCRIPTION =
   "Search OTHER sessions (cross-session recall) for keywords, scoped to this project plus mutual peers. "
-  + "Returns matching turns with their stored session ids (like dsh:<uuid>, opencode:ses_..., or pi:<id>), sequence numbers, and fetch paths. "
+  + "Returns matching turns with their stored session ids (like dsh:<uuid>, opencode:ses_..., or pi:<id>), sequence numbers, and fetch paths. Secret values are masked in excerpts. "
   + "Then call vcc-brain-recall-session with a session id to restore that session's full turns. "
   + "Use vcc-brain-search (not this tool) for the current conversation. "
   + "OpenCode results require one `vcc-brain-helper recall-cross index` run on this machine first.";
 
 const RECALL_SESSION_DESCRIPTION =
   "Restore the full turns of one indexed past session by its stored session id (like dsh:<uuid>, opencode:ses_..., or pi:<id>), "
-  + "optionally a single turn by sequence number. "
+  + "optionally a single turn by sequence number. Secret values are masked in the restored turns. "
   + "Use vcc-brain-recall (not this tool) for the current conversation.";
 
 // Cross-session recall shells to `vcc-brain-helper` (core `helper-binary`:
@@ -377,7 +415,12 @@ export function defineSearchSessionsTool() {
       invocation.push(...words);
       try {
         const result = await runHelperBinary(invocation, null);
-        return { text: result.output, exitCode: result.exitCode };
+        // Scrubbed: helper output enters turns (double-scrub with the
+        // helper's source-side excerpt masking).
+        return {
+          text: scrubToolContent(result.output, await toolRedactPolicy(exec.agent)),
+          exitCode: result.exitCode,
+        };
       } catch {
         return emptySessions("Could not run the recall index. Is vcc-brain-helper installed?");
       }
@@ -441,7 +484,12 @@ export function defineRecallSessionTool() {
       }
       try {
         const result = await runHelperBinary(invocation, null);
-        return { text: result.output, exitCode: result.exitCode };
+        // Scrubbed: helper output enters turns (double-scrub with the
+        // helper's source-side excerpt masking).
+        return {
+          text: scrubToolContent(result.output, await toolRedactPolicy(exec.agent)),
+          exitCode: result.exitCode,
+        };
       } catch {
         return emptySessions("Could not run the recall index. Is vcc-brain-helper installed?");
       }

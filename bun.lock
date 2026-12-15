@@ -30,13 +30,14 @@
       "name": "@jwitmann/vcc-brain-core",
       "version": "0.0.0",
       "dependencies": {
+        "flare-redact": "^1.15.1",
         "gpt-tokenizer": "^4.0.0",
         "yaml": "^2.9.0",
       },
     },
     "packages/deepseek": {
       "name": "@jwitmann/vcc-brain-deepseek",
-      "version": "0.8.1",
+      "version": "0.9.0",
       "devDependencies": {
         "@deepseek-ai/cordis": "4.0.4",
         "@deepseek-ai/dsh": "0.2.0-rc.2",
@@ -68,7 +69,7 @@
     },
     "packages/helper": {
       "name": "@jwitmann/vcc-brain-helper",
-      "version": "1.15.1",
+      "version": "1.16.1",
       "bin": {
         "vcc-brain-helper": "dist/index.js",
       },
@@ -85,7 +86,7 @@
     },
     "packages/opencode-v2": {
       "name": "@jwitmann/vcc-brain-opencode-v2",
-      "version": "2.9.1",
+      "version": "2.11.0",
       "devDependencies": {
         "@jwitmann/vcc-brain-core": "workspace:*",
         "@opencode/plugin": "2.0.14",
@@ -107,7 +108,7 @@
     },
     "packages/pi": {
       "name": "@jwitmann/vcc-brain-pi",
-      "version": "1.6.1",
+      "version": "1.8.0",
       "devDependencies": {
         "@jwitmann/vcc-brain-core": "workspace:*",
       },
@@ -1656,6 +1657,8 @@
     "find-babel-config": ["find-babel-config@2.1.2", "", { "dependencies": { "json5": "^2.2.3" } }, "sha512-ZfZp1rQyp4gyuxqt1ZqjFGVeVBvmpURMqdIWXbPRfB97Bf6BzdK/xSIbylEINzQ0kB5tlDQfn9HkNXXWsqTqLg=="],
 
     "find-up": ["find-up@3.0.0", "", { "dependencies": { "locate-path": "^3.0.0" } }, "sha512-1yD6RmLI1XBfxugvORwlck6f75tYL+iR0jqwsOrOxMZyGYqUuDhJ0l4AXdO1iX/FTs9cBAMEk1gWSEx1kSbylg=="],
+
+    "flare-redact": ["flare-redact@1.15.2", "", { "bin": { "flare-redact": "bin/flare-redact.mjs", "flare-gateway": "bin/flare-gateway.mjs" } }, "sha512-LYeXKnvEYqAMsKSshA3kiFyOjXam0Gr0V9uC3WIr+R9ZK9Aar8RzopBEVwKZXwj/AGpcPbJAo9z1Ugn77dnxmA=="],
 
     "fontkit": ["fontkit@2.0.4", "", { "dependencies": { "@swc/helpers": "^0.5.12", "brotli": "^1.3.2", "clone": "^2.1.2", "dfa": "^1.2.0", "fast-deep-equal": "^3.1.3", "restructure": "^3.0.0", "tiny-inflate": "^1.0.3", "unicode-properties": "^1.4.0", "unicode-trie": "^2.0.0" } }, "sha512-syetQadaUEDNdxdugga9CpEYVaQIxOwk7GlwZWWZ19//qW4zE5bknOKeMBDYAASwnpaSHKJITRLMF9m1fp3s6g=="],
 

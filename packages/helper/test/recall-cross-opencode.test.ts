@@ -211,6 +211,23 @@ test("tool parts name the call, cap input, and skip recall tools", () => {
       }),
     ),
   ).toBeNull();
+  // Every per-session restore tool is the same echo chamber as the
+  // cross-session ones: call inputs (search patterns, seq ids) and their
+  // linked results must never re-enter the index.
+  for (const name of [
+    "vcc-brain-recall",
+    "vcc-brain-search",
+    "vcc-brain-read_omitted",
+    "vcc-brain-prune",
+    "vcc-brain-anchor",
+    "vcc-brain-recall-session",
+    "tool-recall",
+  ]) {
+    expect(
+      parseToolPart(JSON.stringify({ name, state: { status: "done", input: {} } })),
+      name,
+    ).toBeNull();
+  }
   const big = parseToolPart(
     JSON.stringify({ name: "shell", state: { input: { blob: "x".repeat(5000) } } }),
   );
