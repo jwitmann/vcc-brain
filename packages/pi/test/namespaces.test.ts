@@ -7,21 +7,32 @@ import { afterEach, expect, test, vi } from "vitest";
 import operatorPi from "../src/index.ts";
 import { VCC_BRAIN_COMMAND_NAMES } from "../src/commands.ts";
 
-// pi-tuck surface verified against pi-tuck 1.11.1
-// (~/.pi/agent/npm/node_modules/pi-tuck: index.ts plus src/compaction.ts).
+// pi-tuck surface verified against installed pi-tuck 1.19.9
+// (~/.pi/agent/npm/node_modules/pi-tuck: index.ts plus src/compaction.ts,
+// src/history-tools.ts, src/footer.ts; byte-identical src to the ~/pi-tuck
+// clone at 1.19.9).
 // pi-tuck owns deterministic compaction through the `tuck` and
 // `tuck-incident` commands, `session_before_compact` cancel/override, and
-// request-lifecycle events; it registers no `context` handler, and its
-// budget hooks account for host context-hook messages through its
-// `hostMessages` option. VCC Brain must never fight it for the seam: the
-// `session_before_compact` override fires only when pi-tuck is absent
-// (detected via its `pi-tuck.json`), never cancels, and defers silently
-// when pi-tuck is installed. Preamble injection plus outputs-only trim via
-// `context`, three setup commands, the
+// request-lifecycle events; it also handles `context`, but Pi chains
+// same-event `context` handlers (each sees the previous output) and
+// pi-tuck's transform passes foreign messages through (`projectedMessages`
+// rewrites only `compactionSummary`, `asSent` only clipped toolResults),
+// so sharing the seam with preamble prepending composes instead of
+// clobbering. Its `hostMessages` budget option stays code-only with no
+// settings-file equivalent, so its trigger math undercounts the request by
+// the preamble size (marginally late cuts, no adapter change). VCC Brain
+// must never fight it for a last-wins seam: the `session_before_compact`
+// override fires only when pi-tuck is absent (detected via its
+// `pi-tuck.json`), never cancels, and defers silently when pi-tuck is
+// installed. Preamble injection plus outputs-only trim via `context`,
+// three setup commands, the
 // `vcc-brain-read_omitted`/`recall`/`search` recovery tools, verbatim or
 // observation-only `session_compact` receipts, and the `__operator` status
-// slot only. Sharing the `session_compact` event is coexistence, not
-// collision: whoever compacts, VCC Brain only logs it.
+// slot only. Sharing `session_compact` (both observe, void return),
+// `session_compact_failed` (both observe), `turn_end` (our trigger handler
+// returns no `entries`, so pi-tuck's boundary drafts win untouched), and
+// `session_before_compact` (last-wins, but our override stays holstered
+// beside pi-tuck) is coexistence, not collision.
 //
 // Scope: registration-namespace non-collision only. Chaining order and
 // prepend idempotency across cuts need a live-Pi probe with a logged-in
