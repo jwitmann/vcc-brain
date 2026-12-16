@@ -103,6 +103,10 @@ vcc-brain-helper install claude-code
 
 VCC Brain Helper automatically checks for and installs updates when commands run. If it cannot determine whether Bun or npm owns the global installation, it asks for a manual update using the original installation method.
 
+### Privacy
+
+Private by default: machine-shaped secrets (API keys, tokens, private keys, connection URIs) are masked before anything reaches the model — preamble, recall and search results, cross-session excerpts, compaction checkpoints — while restores keep their structure with only values masked. Raw content stays on your disk; the agent never returns secret values. Redaction is on by default and configurable per project (`redact: {enabled, preset, allows[]}`); per-harness surfaces are documented in each adapter README. See [Architecture](https://github.com/jwitmann/vcc-brain/blob/main/docs/architecture.md#secrets-never-leave-the-machine).
+
 ### Documentation
 
 - [Overview and setup](https://github.com/jwitmann/vcc-brain#readme)

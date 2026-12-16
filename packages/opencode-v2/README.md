@@ -26,6 +26,10 @@ In a new conversation, ask the agent whether VCC Brain guidance is available; it
 
 The agent can also search past sessions by keyword (`vcc-brain-search-sessions`) and restore a session's full turns (`vcc-brain-recall-session`), scoped to the current project plus mutual peers. Ask the agent to run `vcc-brain-helper recall-cross index` once on the machine so OpenCode history is indexed.
 
+### Privacy
+
+Private by default: machine-shaped secrets (API keys, tokens, private keys, connection URIs) are masked before anything reaches the model — preamble, recall and search results, cross-session excerpts, compaction checkpoints — while restores keep their structure with only values masked. Raw content stays on your disk; the agent never returns secret values. Configure with `"vcc-brain": { "redact": {…} }` in `opencode.json`, merged over by the top-level `redact` block in `<project>/.vcc-brain/config.json`. `allows` takes exact values that must never mask, such as example keys or test fixtures. See [Architecture](https://github.com/jwitmann/vcc-brain/blob/main/docs/architecture.md#secrets-never-leave-the-machine).
+
 ## Update
 
 OpenCode owns plugin updates:

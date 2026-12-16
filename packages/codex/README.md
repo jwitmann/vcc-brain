@@ -14,4 +14,8 @@ The plugin injects the VCC Brain preamble into new and cleared sessions, reinjec
 
 The three VCC Brain workflows are available as explicitly invoked skills: `$vcc-brain-user-init`, `$vcc-brain-project-init`, and `$vcc-brain-index`. Codex plugins do not register slash commands; invoke the skills by name.
 
+### Privacy
+
+Private by default: machine-shaped secrets (API keys, tokens, private keys, connection URIs) are masked before anything reaches the model — preamble, recall and search results, cross-session excerpts — while restores keep their structure with only values masked. Raw content stays on your disk; the agent never returns secret values. There is no Codex-side setting: the only surface is the `redact` block in your project's `.vcc-brain/config.json`, which `preamble` reads on every render. Add exact values to `allows` when a fixture key must stay readable. See [Architecture](https://github.com/jwitmann/vcc-brain/blob/main/docs/architecture.md#secrets-never-leave-the-machine).
+
 Updates are applied by rerunning `vcc-brain-helper install codex`. Hook definitions stay byte-stable across releases, so updates normally do not require renewed trust.

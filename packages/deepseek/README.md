@@ -34,6 +34,10 @@ DeepSeek command names use hyphens:
 
 Profiles without DeepSeek's interactive command service still receive the VCC Brain preamble but do not expose these commands.
 
+### Privacy
+
+Private by default: machine-shaped secrets (API keys, tokens, private keys, connection URIs) are masked before anything reaches the model — preamble, recall and search results, cross-session excerpts, compaction checkpoints — while restores keep their structure with only values masked. Raw content stays on your disk; the agent never returns secret values. Configure with `redact` in the DeepSeek profile, merged over by the top-level `redact` block in `<project>/.vcc-brain/config.json`. The standalone tool bundle reads only the project block, per call. `allows` takes exact values that must never mask, such as example keys or test fixtures. See [Architecture](https://github.com/jwitmann/vcc-brain/blob/main/docs/architecture.md#secrets-never-leave-the-machine).
+
 ### Update
 
 Rerun `vcc-brain-helper install deepseek`, or update a specific profile through DeepSeek:

@@ -14,6 +14,10 @@ Start a new Claude Code process after installation. Run `claude plugin list` to 
 
 The plugin injects the preamble into the main system prompt and subagent task prompts. It renders memory once per process; restart Claude Code to reload memory. `/clear` does not refresh the cached preamble.
 
+### Privacy
+
+Private by default: machine-shaped secrets (API keys, tokens, private keys, connection URIs) are masked before anything reaches the model — preamble, recall and search results, cross-session excerpts — while restores keep their structure with only values masked. Raw content stays on your disk; the agent never returns secret values. There is no Claude-side setting: the only surface is the `redact` block in your project's `.vcc-brain/config.json`, read on every render. Add exact values to `allows` when a fixture key must stay readable. See [Architecture](https://github.com/jwitmann/vcc-brain/blob/main/docs/architecture.md#secrets-never-leave-the-machine).
+
 ## Commands
 
 - `/vcc-brain:user-init` — Configure the User Partition.
