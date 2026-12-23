@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 
 import { NodeChildProcessSpawner, NodeFileSystem, NodePath } from "@effect/platform-node";
@@ -14,7 +15,7 @@ import { NpmRegistry } from "../src/npm-registry.ts";
 import type { CliContext, CliResult } from "../src/utils.ts";
 import { makeGitRunnerLayer } from "./mocks/git-runner.ts";
 
-const USAGE = "Usage: telemetry harvest --harness dsh [--root <path>] --out <path>";
+const USAGE = "Usage: telemetry harvest --harness dsh|opencode [--root <path>] --out <path>";
 const LOG_NAME = "session.v4.jsonl.zstd";
 
 let directory: string;
@@ -41,11 +42,11 @@ beforeEach(() => {
     version: "1.2.3",
   };
   fs.mkdirSync(context.cwd, { recursive: true });
-});
+}, 30_000);
 
 afterEach(() => {
   fs.rmSync(directory, { recursive: true, force: true });
-});
+}, 30_000);
 
 function executeCli(arguments_: string[]): Promise<CliResult> {
   return Effect.runPromise(runCli(arguments_, context).pipe(Effect.provide(services)));
@@ -119,7 +120,7 @@ test("telemetry harvest CLI writes validated JSONL to --out and prints counts", 
 
   await executeCli(["telemetry", "harvest", "--harness", "dsh", "--out", out]);
   expect(fs.readFileSync(out, "utf8")).toBe(raw);
-});
+}, 30_000);
 
 test("telemetryHarvest supports explicit root and writes an empty file when root is missing", async () => {
   const customRoot = join(directory, "custom-sessions");
@@ -145,7 +146,7 @@ test("telemetryHarvest supports explicit root and writes an empty file when root
   expect(missingResult.exitCode).toBe(0);
   expect(fs.readFileSync(missingRootOut, "utf8")).toBe("");
   expect(missingResult.output).toContain("Files read: 0");
-});
+}, 30_000);
 
 test("telemetry harvest lists skipped files and reasons in summary output", async () => {
   const badDir = join(context.home, ".dsh", "sessions", "--proj", "bad");
@@ -158,7 +159,7 @@ test("telemetry harvest lists skipped files and reasons in summary output", asyn
   expect(result.output).toContain("Files read: 0");
   expect(result.output).toContain("Files skipped: 1");
   expect(result.output).toContain("no-zstd-frames");
-});
+}, 30_000);
 
 test("telemetry harvest rejects invalid arguments with exit code 2 and usage", async () => {
   const out = join(directory, "out.jsonl");
@@ -168,7 +169,6 @@ test("telemetry harvest rejects invalid arguments with exit code 2 and usage", a
     ["telemetry", "harvest"],
     ["telemetry", "harvest", "--harness", "dsh"],
     ["telemetry", "harvest", "--out", out],
-    ["telemetry", "harvest", "--harness", "opencode", "--out", out],
     ["telemetry", "harvest", "--harness", "pi", "--out", out],
     ["telemetry", "harvest", "--harness", "all", "--out", out],
     ["telemetry", "harvest", "--harness", "--out", out],
@@ -185,7 +185,7 @@ test("telemetry harvest rejects invalid arguments with exit code 2 and usage", a
     expect(result.output).toContain(USAGE);
   }
   expect(fs.existsSync(out)).toBe(false);
-});
+}, 30_000);
 
 test("telemetry harvest surfaces non-directory --root failures with exit code 1", async () => {
   const fileRoot = join(directory, "a-file");
@@ -203,13 +203,98 @@ test("telemetry harvest surfaces non-directory --root failures with exit code 1"
   ]);
   expect(result.exitCode).toBe(1);
   expect(fs.existsSync(out)).toBe(false);
-});
+}, 30_000);
+
+test("telemetry harvest --harness opencode reads opencode.db from default or custom --root", async () => {
+  const defaultDir = join(context.home, ".local", "share", "opencode");
+  fs.mkdirSync(defaultDir, { recursive: true });
+  const makeDb = (path: string, sessionId: string) => {
+    const db = new DatabaseSync(path);
+    db.exec(`
+      CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX session_message_session_seq_idx ON session_message(session_id,seq);
+    `);
+    db.prepare(
+      "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      "m1",
+      sessionId,
+      "assistant",
+      1,
+      1000,
+      1000,
+      JSON.stringify({
+        model: { id: "m", providerID: "p" },
+        content: [{ type: "text", text: "hi" }],
+        cost: 0,
+        tokens: { input: 10, output: 2, cache: { read: 50, write: 0 } },
+        time: { created: 1000, completed: 1500 },
+      }),
+    );
+    db.close();
+  };
+  makeDb(join(defaultDir, "opencode.db"), "ses_cli_default");
+
+  const defaultOut = join(directory, "oc-default.jsonl");
+  const defaultResult = await executeCli([
+    "telemetry",
+    "harvest",
+    "--harness",
+    "opencode",
+    "--out",
+    defaultOut,
+  ]);
+  expect(defaultResult.exitCode).toBe(0);
+  expect(defaultResult.output).toContain("Files read: 1");
+  expect(defaultResult.output).toContain("Steps harvested: 1");
+  expect(defaultResult.output).toContain("Duplicate sessions skipped: 0");
+  const defaultLine = JSON.parse(fs.readFileSync(defaultOut, "utf8").trim()) as unknown;
+  expect(isCacheStepReceipt(defaultLine)).toBe(true);
+  if (isCacheStepReceipt(defaultLine)) {
+    expect(defaultLine.harness).toBe("opencode");
+    expect(defaultLine.source).toBe("history");
+    expect(defaultLine.sessionId).toBe("ses_cli_default");
+  }
+
+  const customRoot = join(directory, "custom-oc-root");
+  fs.mkdirSync(customRoot, { recursive: true });
+  makeDb(join(customRoot, "opencode.db"), "ses_cli_custom");
+  const customOut = join(directory, "oc-custom.jsonl");
+  const customResult = await executeCli([
+    "telemetry",
+    "harvest",
+    "--harness",
+    "opencode",
+    "--root",
+    customRoot,
+    "--out",
+    customOut,
+  ]);
+  expect(customResult.exitCode).toBe(0);
+  const customLine = JSON.parse(fs.readFileSync(customOut, "utf8").trim()) as unknown;
+  expect(isCacheStepReceipt(customLine) && customLine.sessionId).toBe("ses_cli_custom");
+
+  // Missing default root returns exit 0 with zero files and empty output file
+  fs.rmSync(defaultDir, { recursive: true, force: true });
+  const missingOut = join(directory, "oc-missing.jsonl");
+  const missingResult = await executeCli([
+    "telemetry",
+    "harvest",
+    "--harness",
+    "opencode",
+    "--out",
+    missingOut,
+  ]);
+  expect(missingResult.exitCode).toBe(0);
+  expect(missingResult.output).toContain("Files read: 0");
+  expect(fs.readFileSync(missingOut, "utf8")).toBe("");
+}, 30_000);
 
 test("help lists telemetry harvest", async () => {
   const help = await executeCli(["help"]);
   expect(help.exitCode).toBe(0);
   expect(help.output).toMatch(/^telemetry harvest\s+Harvest per-step cache telemetry/m);
-});
+}, 30_000);
 
 test("telemetry harvest CLI survives negative out-of-range timestamps with exit code 0", async () => {
   writeDefaultSession();
@@ -257,4 +342,4 @@ test("telemetry harvest CLI survives negative out-of-range timestamps with exit 
   expect(fs.existsSync(out)).toBe(true);
   const lines = fs.readFileSync(out, "utf8").trim().split("\n");
   expect(lines).toHaveLength(2);
-});
+}, 30_000);

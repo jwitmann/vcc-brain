@@ -77,7 +77,8 @@ ${renderTable([
   ["preamble", "Render the VCC Brain preamble"],
 ])}`;
 
-const TELEMETRY_USAGE = "Usage: telemetry harvest --harness dsh [--root <path>] --out <path>";
+const TELEMETRY_USAGE =
+  "Usage: telemetry harvest --harness dsh|opencode [--root <path>] --out <path>";
 
 export function runCli(
   arguments_: ReadonlyArray<string>,
@@ -431,7 +432,7 @@ export function runCli(
           break;
         }
       }
-      if (invalid || harness !== "dsh" || out === null) {
+      if (invalid || (harness !== "dsh" && harness !== "opencode") || out === null) {
         return { exitCode: 2, output: TELEMETRY_USAGE };
       }
       return yield* telemetryHarvest(context, harness, root, out);

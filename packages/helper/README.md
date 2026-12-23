@@ -109,12 +109,14 @@ VCC Brain Helper automatically checks for and installs updates when commands run
 
 ```sh
 vcc-brain-helper telemetry harvest --harness dsh --out /tmp/dsh-cache-steps.jsonl
-vcc-brain-helper telemetry harvest --harness dsh --root /path/to/dsh/sessions --out /tmp/dsh-cache-steps.jsonl
+vcc-brain-helper telemetry harvest --harness opencode --out /tmp/oc-cache-steps.jsonl
+vcc-brain-helper telemetry harvest --harness opencode --root /path/to/opencode-data --out /tmp/oc-cache-steps.jsonl
 ```
 
-- `--harness dsh` is the supported harness at this release (`opencode` and `pi` harvesters are planned separately); default `--root` is `~/.dsh/sessions`. `--out` is required and is overwritten on rerun (parent directories are created).
-- Session files and adapter state are never modified. Output lines contain token counts, model `provider/model`, timestamps, and one-way SHA-256 hashes — no conversation text and no filesystem paths. `null` cache counts mean the provider did not report them, distinct from a reported `0`.
-- Exit code is `0` on completion with a count summary (`Files read`, `Files skipped`, `Steps harvested`, `Steps skipped`, `Corrupt lines`, plus per-file skip reasons for up to 20 skipped files); `2` for invalid flags or unsupported `--harness`; `1` for root I/O errors.
+- `--harness dsh` and `--harness opencode` are supported at this release (the `pi` harvester is planned next). Default `--root` is `~/.dsh/sessions` for DSH and `~/.local/share/opencode` (directory containing `opencode.db` and optionally `opencode-local.db`) for OpenCode. `--out` is required and is overwritten on rerun (parent directories are created).
+- Session files, databases, and adapter state are never modified. OpenCode databases are opened strictly read-only and queried only via index-backed queries (a covering-index `session_id` enumeration plus indexed per-session reads on `session_message` and `session_part`; frozen legacy `message`/`part` tables are skipped because their sessions are already contained in `session_message`). On a cold WAL database SQLite itself may create empty `-shm`/`-wal` lock files during a read open without touching database bytes. If the same session id exists in both `opencode.db` and `opencode-local.db`, `opencode.db` wins and the duplicate session is counted in `Duplicate sessions skipped`.
+- Output lines contain token counts, model `provider/model`, timestamps, host `costUsd` (where reported — OpenCode reports cost including `0` on subscription routes, DSH is `null`), and one-way SHA-256 hashes — no conversation text and no filesystem paths. `null` cache counts mean the provider did not report them, distinct from a reported `0`. `source: "history"` means reconstructed context: local token estimates exclude tool schemas, and on OpenCode `toolsChanged` is `null` after the first step because tool schemas are not stored on message rows.
+- Exit code is `0` on completion with a count summary (`Files read`, `Files skipped`, `Steps harvested`, `Steps skipped`, `Corrupt lines`, `Duplicate sessions skipped`, plus per-file skip reasons for up to 20 skipped files); `2` for invalid flags or unsupported `--harness`; `1` for `--root` type or I/O errors.
 
 ### Privacy
 

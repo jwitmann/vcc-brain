@@ -3,22 +3,35 @@ import { Effect } from "effect";
 import { writeText } from "../../filesystem.ts";
 import type { CliContext, CliResult } from "../../utils.ts";
 import { harvestDshSessions } from "./dsh.ts";
+import { harvestOpenCodeSessions, type OpenCodeHarvestSummary } from "./opencode.ts";
+
+// Offline `telemetry harvest` command. Writes harvested `cache-step` JSONL
+// to an explicit `--out` path (never touching live session logs, databases,
+// or adapter state) and returns a human summary for stdout via `CliResult`.
+// Per-file parse/read failures are reported in the summary, not thrown.
 
 const MAX_REPORTED_SKIPS = 20;
 
-// Offline `telemetry harvest` command. Writes harvested `cache-step` JSONL
-// to an explicit `--out` path (never touching live session logs or adapter
-// state) and returns a human summary for stdout via `CliResult`. Per-file
-// parse/surface failures are reported in the summary, not thrown.
-
 export const telemetryHarvest = Effect.fn("telemetryHarvest")(function* (
   context: CliContext,
-  harness: "dsh",
+  harness: "dsh" | "opencode",
   root: string | null,
   out: string,
 ) {
-  const sessionsRoot = root ?? `${context.home}/.dsh/sessions`;
-  const summary = yield* harvestDshSessions(sessionsRoot);
+  const sessionsRoot =
+    root
+    ?? (harness === "dsh"
+      ? `${context.home}/.dsh/sessions`
+      : `${context.home}/.local/share/opencode`);
+
+  let summary: OpenCodeHarvestSummary;
+  if (harness === "dsh") {
+    const dsh = yield* harvestDshSessions(sessionsRoot);
+    summary = { ...dsh, duplicateSessionsSkipped: 0 };
+  } else {
+    summary = yield* harvestOpenCodeSessions(sessionsRoot);
+  }
+
   const body = summary.receipts.map(receipt => JSON.stringify(receipt)).join("\n");
   yield* writeText(out, body === "" ? "" : `${body}\n`);
 
@@ -31,6 +44,7 @@ export const telemetryHarvest = Effect.fn("telemetryHarvest")(function* (
     `Steps harvested: ${summary.receipts.length}`,
     `Steps skipped: ${summary.stepsSkipped}`,
     `Corrupt lines: ${summary.corruptLines}`,
+    `Duplicate sessions skipped: ${summary.duplicateSessionsSkipped}`,
   ];
   if (summary.filesSkipped.length > 0) {
     lines.push("Skipped files:");

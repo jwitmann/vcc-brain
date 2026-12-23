@@ -29,7 +29,7 @@ import { decodeZstdFrames } from "../recall-cross/dsh.ts";
 
 const SESSION_LOG_NAME = "session.v4.jsonl.zstd";
 const SESSION_FORMAT_VERSION = 4;
-const MAX_EPOCH_MS = 8_640_000_000_000_000;
+export const MAX_EPOCH_MS = 8_640_000_000_000_000;
 const SURFACE_TYPES: ReadonlySet<string> = new Set([
   "system/message",
   "developer/message",
@@ -96,15 +96,15 @@ function failExtract(reason: DshHarvestFailureReason, corruptLines: number): Ext
   return { receipts: [], stepsSkipped: 0, corruptLines, errorReason: reason };
 }
 
-function isSafeNonNegativeInteger(value: unknown): value is number {
+export function isSafeNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function nonNegativeFiniteOrNull(value: unknown): number | null {
+export function nonNegativeFiniteOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-function pairModelKey(provider: unknown, model: unknown): string | null {
+export function pairModelKey(provider: unknown, model: unknown): string | null {
   return typeof provider === "string"
     && provider !== ""
     && typeof model === "string"
