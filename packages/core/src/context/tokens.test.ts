@@ -1,16 +1,20 @@
 import { expect, test } from "vitest";
-
 import {
-  EMPTY_ESTIMATOR,
   anchorEstimator,
   countRequestMessagesTokens,
   countSystemTokens,
   countTextTokens,
+  EMPTY_ESTIMATOR,
+  ESTIMATOR_SCALE_MAX,
+  ESTIMATOR_SCALE_MIN,
   estimateContextTokens,
+  estimatePostTrimTokens,
   estimateSystemTokens,
   type RequestMessage,
   type StepTokenCounts,
+  scaleTokens,
 } from "./tokens.ts";
+import { exceedsThresholds } from "./triggers.ts";
 
 const STEP_COUNTS: StepTokenCounts = {
   input: 1200,
@@ -99,35 +103,62 @@ test("system prompt tokens accumulate over text parts", () => {
   expect(double).toBeGreaterThan(single);
 });
 
-test("anchors on provider counts using input plus cache read plus cache write", () => {
-  const estimator = anchorEstimator(STEP_COUNTS, 3);
-  expect(estimator.anchoredTokens).toBe(1200 + 5600 + 7800);
-  expect(estimator.anchoredMessageCount).toBe(3);
+test("anchorEstimator stores valid provider/local pair and nulls invalid pairs", () => {
+  expect(anchorEstimator(14_600, 10_692)).toEqual({
+    providerTotalTokens: 14_600,
+    outboundLocalTokens: 10_692,
+  });
+  expect(anchorEstimator(0, 100)).toEqual({ providerTotalTokens: 0, outboundLocalTokens: 100 });
+  const empty = { providerTotalTokens: null, outboundLocalTokens: null };
+  expect(anchorEstimator(null, 100)).toEqual(empty);
+  expect(anchorEstimator(Number.NaN, 100)).toEqual(empty);
+  expect(anchorEstimator(Number.POSITIVE_INFINITY, 100)).toEqual(empty);
+  expect(anchorEstimator(-1, 100)).toEqual(empty);
+  expect(anchorEstimator(1000, null)).toEqual(empty);
+  expect(anchorEstimator(1000, 0)).toEqual(empty);
+  expect(anchorEstimator(1000, Number.NaN)).toEqual(empty);
+  expect(anchorEstimator(1000, Number.NEGATIVE_INFINITY)).toEqual(empty);
+  expect(anchorEstimator(1000, -5)).toEqual(empty);
+  expect(EMPTY_ESTIMATOR).toEqual(empty);
 });
 
-test("counts only the delta after an anchor", () => {
-  const anchored = anchorEstimator(STEP_COUNTS, 2);
-  const history: RequestMessage[] = [
-    { role: "user", content: [{ type: "text", text: "first request" }] },
-    { role: "assistant", content: [{ type: "text", text: "first answer" }] },
-  ];
-  const delta: RequestMessage[] = [
-    { role: "user", content: [{ type: "text", text: "follow-up question" }] },
-  ];
-
-  expect(estimateContextTokens(anchored, history)).toBe(anchored.anchoredTokens);
-  expect(estimateContextTokens(anchored, [...history, ...delta])).toBe(
-    anchored.anchoredTokens + countRequestMessagesTokens(delta),
-  );
-});
-
-test("falls back to a full local count before any anchor", () => {
+test("scaleTokens applies provider/local ratio and clamps to named bounds", () => {
   const messages: RequestMessage[] = [
-    { role: "user", content: [{ type: "text", text: "question" }] },
+    { role: "user", content: [{ type: "text", text: "word ".repeat(200) }] },
   ];
-  expect(estimateContextTokens(EMPTY_ESTIMATOR, messages)).toBe(
-    countRequestMessagesTokens(messages),
+  const local = countRequestMessagesTokens(messages);
+
+  expect(scaleTokens(EMPTY_ESTIMATOR, local)).toBe(local);
+  expect(scaleTokens(EMPTY_ESTIMATOR, -50)).toBe(0);
+  expect(estimateContextTokens(EMPTY_ESTIMATOR, messages)).toBe(local);
+
+  const doubled = anchorEstimator(local * 2, local);
+  expect(scaleTokens(doubled, local)).toBe(local * 2);
+  expect(estimateContextTokens(doubled, messages)).toBe(local * 2);
+
+  const lowClamp = anchorEstimator(local, local * 10);
+  expect(ESTIMATOR_SCALE_MIN).toBe(0.5);
+  expect(scaleTokens(lowClamp, local)).toBe(Math.round(local * ESTIMATOR_SCALE_MIN));
+
+  const highClamp = anchorEstimator(local * 20, local);
+  expect(ESTIMATOR_SCALE_MAX).toBe(4);
+  expect(scaleTokens(highClamp, local)).toBe(Math.round(local * ESTIMATOR_SCALE_MAX));
+
+  // Scaling covers the whole request regardless of message count changes.
+  const extra: RequestMessage = {
+    role: "user",
+    content: [{ type: "text", text: "more words here" }],
+  };
+  const grown: RequestMessage[] = [...messages, extra];
+  expect(estimateContextTokens(doubled, grown)).toBe(
+    scaleTokens(doubled, countRequestMessagesTokens(grown)),
   );
+});
+
+test("estimatePostTrimTokens scales the local remainder and clamps at zero", () => {
+  const estimator = anchorEstimator(30_000, 10_000);
+  expect(estimatePostTrimTokens(estimator, 20_000, 6_000)).toBe(scaleTokens(estimator, 14_000));
+  expect(estimatePostTrimTokens(estimator, 5_000, 9_000)).toBe(0);
 });
 
 test("estimates system tokens from the gap between the first step and first user message", () => {
@@ -155,14 +186,56 @@ test("estimates system tokens from the gap between the first step and first user
   expect(estimateSystemTokens(tiny, bigUser)).toBe(0);
 });
 
-test("drops a stale anchor when history shrank since the anchor", () => {
-  const anchored = anchorEstimator(STEP_COUNTS, 12);
+test("scales compacted/shrunk history instead of falling back to unscaled counts", () => {
+  const estimator = anchorEstimator(40_000, 20_000);
   const compacted: RequestMessage[] = [
     { role: "user", content: [{ type: "text", text: "summary of prior work" }] },
     { role: "assistant", content: [{ type: "text", text: "acknowledged" }] },
   ];
+  expect(estimateContextTokens(estimator, compacted)).toBe(
+    scaleTokens(estimator, countRequestMessagesTokens(compacted)),
+  );
+});
 
-  // Without the clamp the estimate would report the full pre-compaction
-  // provider total; instead it counts only the compacted history.
-  expect(estimateContextTokens(anchored, compacted)).toBe(countRequestMessagesTokens(compacted));
+function exactTokensText(target: number): string {
+  const phrase = "lorem ipsum dolor sit amet consectetur adipiscing elit ";
+  let text = phrase.repeat(Math.ceil(target / 8));
+  while (countTextTokens(text) > target && text.length > 0) {
+    text = text.slice(0, Math.max(0, text.length - 6)).trimEnd();
+  }
+  let guard = 0;
+  while (countTextTokens(text) < target && guard < target * 3) {
+    text += " z";
+    guard += 1;
+  }
+  return text;
+}
+
+test("post-trim step anchor calibrates untrimmed next estimate instead of undercounting", () => {
+  // 24-message untrimmed history at exactly 60,132 local tokens.
+  const messages: RequestMessage[] = [];
+  for (let index = 0; index < 23; index += 1) {
+    messages.push({
+      role: index % 2 === 0 ? "user" : "assistant",
+      content: [{ type: "text", text: exactTokensText(2_500) }],
+    });
+  }
+  const remaining = 60_132 - countRequestMessagesTokens(messages);
+  messages.push({
+    role: "assistant",
+    content: [{ type: "text", text: exactTokensText(remaining) }],
+  });
+  const untrimmedLocal = countRequestMessagesTokens(messages);
+  expect(untrimmedLocal).toBe(60_132);
+
+  // Outbound trimmed view that reached the provider had 10,692 local tokens.
+  const outboundLocal = 10_692;
+  const estimator = anchorEstimator(11_192, outboundLocal);
+  const followUp: RequestMessage = { role: "user", content: [{ type: "text", text: "follow up" }] };
+  const next: RequestMessage[] = [...messages, followUp];
+  const estimate = scaleTokens(estimator, countRequestMessagesTokens(next));
+
+  // Within 15% of the ~60k untrimmed size (old positional estimate was ~11,192).
+  expect(Math.abs(estimate - 63_000) / 60_132).toBeLessThan(0.15);
+  expect(exceedsThresholds(estimate, 100_000, { ratio: 0.3, hardCapTokens: 500_000 })).toBe(true);
 });

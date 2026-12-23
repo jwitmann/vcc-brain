@@ -1,43 +1,46 @@
+import { join } from "node:path";
 import { appendReceipt, type TrimReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
   DEFAULT_GLOBAL_OMISSION_MAX_BYTES,
   GLOBAL_OMISSION_SWEEP_INTERVAL_MS,
   OMISSION_FULL_SWEEP_INTERVAL_MS,
-  type RetentionPolicy,
   pruneOmissions,
   shouldRunOmissionSweep,
   storeOmissions,
   sweepInactiveOmissions,
 } from "@jwitmann/vcc-brain-core/context/store";
+import {
+  countRequestMessagesTokens,
+  estimatePostTrimTokens,
+  type RequestMessage,
+  scaleTokens,
+} from "@jwitmann/vcc-brain-core/context/tokens";
 import { evaluateTrigger, exceedsThresholds } from "@jwitmann/vcc-brain-core/context/triggers";
 import { planTrimBatched, type TrimPlan } from "@jwitmann/vcc-brain-core/context/trim";
-import {
-  estimateContextTokens,
-  type RequestMessage,
-} from "@jwitmann/vcc-brain-core/context/tokens";
 import type { Context } from "@opencode/plugin/promise/plugin";
-import { join } from "node:path";
-
-import { toRetentionPolicy, toTriggerConfig } from "./context-config.ts";
 import { rememberSnapshot } from "./compaction-snapshot.ts";
+import { toRetentionPolicy, toTriggerConfig } from "./context-config.ts";
 import {
+  type ContextManagementDeps,
+  type ContextRuntime,
   ensureRefusalReceipt,
   ensureSessionHydrated,
   isContextStale,
   reportReceiptFailureOnce,
   resolveWindowTokens,
+  type SessionRuntime,
   sessionRuntime,
   shouldSuppressCompactionRequest,
-  type ContextManagementDeps,
-  type ContextRuntime,
-  type SessionRuntime,
 } from "./runtime.ts";
 
-// Registers the session "context" hook: estimate the request, evaluate the
-// ratio and hard-cap triggers, apply the trim plan as transient part
-// replacements, write the receipt, and request compaction when the estimate
-// is still over threshold after trimming. All logic lives in core; this
-// module only wires host inputs to core functions.
+// Registers the session "context" hook: estimate the request, apply the trim
+// plan as per-request part replacements (hook content replacements are not
+// written back to session history on current hosts, so they reapply on every
+// over-threshold request), evaluate the ratio and hard-cap triggers, and
+// request compaction when the calibrated post-trim estimate stays over
+// threshold. Dedup state and a trim receipt commit only when replacements or
+// a forwarded compaction actually occur. All logic lives in core; this module
+// only wires host inputs to core functions.
 
 export function registerContextHook(
   context: Context,
@@ -52,6 +55,11 @@ export function registerContextHook(
     const config = deps.config;
 
     await ensureSessionHydrated(deps.stateDirectory, runtime, sessionID);
+    // A reload during hydration may have superseded this generation before
+    // it touches Brain refusals, shared runtime fields, or snapshots.
+    if (isContextStale(deps)) {
+      return;
+    }
     if (!deps.isBrainAvailable(sessionID)) {
       await ensureRefusalReceipt(deps.stateDirectory, runtime, sessionID, deps);
       return;
@@ -86,15 +94,24 @@ export function registerContextHook(
       session.snapshotSeen = remembered.seen;
     }
 
-    const estimatedTokens = estimateContextTokens(session.estimator, event.messages);
+    // Tokenize untrimmed messages once per pass; the calibrated scale converts
+    // local counts to provider-comparable estimates both before and after trim.
+    const untrimmedLocalTokens = countRequestMessagesTokens(event.messages);
+    const estimatedTokens = scaleTokens(session.estimator, untrimmedLocalTokens);
     const windowTokens = await resolveWindowTokens(context, session, event.model);
+    // Window lookup may await the catalog across a reload: never let a
+    // superseded generation overwrite live estimates or outbound local size.
+    if (isContextStale(deps)) {
+      return;
+    }
     session.lastEstimate = estimatedTokens;
-    session.lastMessageCount = event.messages.length;
 
-    // Trim applies on every over-threshold request: hook mutations are
-    // transient, so each request re-applies the same trim deterministically.
-    // Only the receipt and the compaction request are deduplicated.
+    // Trim applies on every over-threshold request: hook content replacements
+    // are not persisted to session history on current hosts, so each request
+    // re-applies the same trim deterministically. Outbound local size is also
+    // recorded below threshold so every finished step anchors cleanly.
     if (!exceedsThresholds(estimatedTokens, windowTokens ?? 0, config)) {
+      session.lastOutboundLocalTokens = untrimmedLocalTokens;
       return;
     }
 
@@ -111,7 +128,13 @@ export function registerContextHook(
     if (isContextStale(deps)) {
       return;
     }
+    session.lastOutboundLocalTokens = Math.max(0, untrimmedLocalTokens - trimResult.removedTokens);
 
+    const estimateAfterTrim = estimatePostTrimTokens(
+      session.estimator,
+      untrimmedLocalTokens,
+      trimResult.removedTokens,
+    );
     const decision = evaluateTrigger(
       session.triggerState,
       "request",
@@ -119,13 +142,37 @@ export function registerContextHook(
       windowTokens ?? 0,
       toTriggerConfig(config),
     );
-    session.triggerState = decision.state;
     // The request path only produces ratio and hard-cap triggers; the
     // task-complete trigger belongs to the event path.
     if (decision.fire === null || decision.fire === "task-complete") {
       return;
     }
     const fired = decision.fire;
+
+    let compactionForwarded = false;
+    if (
+      exceedsThresholds(estimateAfterTrim, windowTokens ?? 0, config)
+      && !shouldSuppressCompactionRequest(session, estimateAfterTrim, windowTokens ?? 0, Date.now())
+    ) {
+      // Threshold compaction requests flow to the setup-owned forwarder,
+      // which drops pressure causes while shaping stands down (returns false
+      // there) and always forwards task-complete relief. Failure backoff is
+      // checked against the calibrated post-trim estimate.
+      compactionForwarded = deps.requestCompaction(sessionID, fired);
+    }
+
+    // Commit rule: record dedup state and write a trim receipt only when this
+    // pass replaced at least one part or actually forwarded a compaction.
+    // Zero-effect passes leave fired state untouched so live state and restart
+    // hydration stay identical and a later bulky request within the dedup
+    // window is never swallowed by an effect-less fire.
+    if (trimResult.omissionCount === 0 && !compactionForwarded) {
+      return;
+    }
+    if (isContextStale(deps)) {
+      return;
+    }
+    session.triggerState = decision.state;
 
     const receipt: TrimReceipt = {
       kind: "trim",
@@ -143,21 +190,6 @@ export function registerContextHook(
     if (!written.ok) {
       reportReceiptFailureOnce(runtime, deps, sessionID, "trim");
     }
-
-    const estimateAfterTrim = estimatedTokens - trimResult.removedTokens;
-    if (!exceedsThresholds(estimateAfterTrim, windowTokens ?? 0, config)) {
-      return;
-    }
-    // Threshold compaction requests flow to the setup-owned forwarder,
-    // which drops pressure causes while shaping stands down (the owning
-    // engine schedules those) and always forwards task-complete relief.
-    if (shouldSuppressCompactionRequest(session, estimatedTokens, windowTokens ?? 0, Date.now())) {
-      // The host already failed a compaction at this estimate: the trim
-      // above still applies and stays receipted, but re-requesting would
-      // add a second driver to its retry loop.
-      return;
-    }
-    deps.requestCompaction(sessionID, fired);
   });
 }
 

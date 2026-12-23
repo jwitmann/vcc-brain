@@ -2,9 +2,8 @@ import { readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { fs, vol } from "memfs";
 import { beforeEach, expect, test, vi } from "vitest";
-
-import { createContextRuntime, sessionRuntime } from "../src/runtime.ts";
 import { maybeRefreshPreamble } from "../src/refresh.ts";
+import { createContextRuntime, sessionRuntime } from "../src/runtime.ts";
 
 vi.mock("node:fs/promises", async () => {
   const { fs: memoryFileSystem } = await import("memfs");
@@ -287,35 +286,4 @@ test("a failed render toasts once and keeps serving the cached preamble", async 
   expect(await invoke()).toBe("cached");
   expect(await invoke()).toBe("cached");
   expect(reported).toEqual([SESSION]);
-});
-
-test("records the request size so step anchoring never double-counts", async () => {
-  const { refreshPreambleContent } = await import("../src/refresh.ts");
-  seedBrain();
-  const runtime = createContextRuntime();
-  const messages = [
-    { role: "user", content: [{ type: "text", text: "one" }] },
-    { role: "user", content: [{ type: "text", text: "two" }] },
-  ];
-
-  await refreshPreambleContent(
-    {
-      config: { enabled: true },
-      stateDirectory: STATE,
-      isBrainAvailable: () => true,
-      reportFailure: () => {},
-      failureNotices: new Set(),
-    },
-    runtime,
-    SESSION,
-    PROJECT,
-    HOME,
-    new Map(),
-    messages,
-    "cached",
-  );
-
-  // Without this write the step anchor covers zero messages and every
-  // message gets counted twice, silently disabling the estimate floor.
-  expect(sessionRuntime(runtime, SESSION).lastMessageCount).toBe(2);
 });

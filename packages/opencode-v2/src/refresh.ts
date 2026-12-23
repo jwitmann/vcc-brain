@@ -1,25 +1,25 @@
-import {
-  fingerprintPreamble,
-  isCacheCold,
-  REFRESH_FLOOR_TOKENS,
-} from "@jwitmann/vcc-brain-core/preamble-refresh";
+import { join } from "node:path";
 import { appendReceipt, type RefreshReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
   estimateContextTokens,
   type RequestMessage,
 } from "@jwitmann/vcc-brain-core/context/tokens";
-import { join } from "node:path";
+import {
+  fingerprintPreamble,
+  isCacheCold,
+  REFRESH_FLOOR_TOKENS,
+} from "@jwitmann/vcc-brain-core/preamble-refresh";
 
 import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 
-import { loadPreamble, evictPreambleCache, type LoadPreambleOptions } from "./preamble.ts";
+import { evictPreambleCache, type LoadPreambleOptions, loadPreamble } from "./preamble.ts";
+import type { PreambleRefreshConfig } from "./refresh-config.ts";
 import {
-  isContextStale,
-  sessionRuntime,
   type ContextManagementDeps,
   type ContextRuntime,
+  isContextStale,
+  sessionRuntime,
 } from "./runtime.ts";
-import type { PreambleRefreshConfig } from "./refresh-config.ts";
 
 // Cache-aware preamble refresh, evaluated per request inside the preamble
 // hook after the cached preamble loads. A fingerprint move means the Brain
@@ -152,11 +152,6 @@ export async function refreshPreambleContent(
   messages: readonly unknown[],
   cachedContent: string,
 ): Promise<string> {
-  // Record the request size where the messages are already in hand: step
-  // anchoring counts only what arrived since this count, so without the
-  // context hook it must be maintained here (no tokenizer pass involved).
-  const session = sessionRuntime(runtime, sessionID);
-  session.lastMessageCount = messages.length;
   const outcome = await maybeRefreshPreamble(
     deps,
     runtime,

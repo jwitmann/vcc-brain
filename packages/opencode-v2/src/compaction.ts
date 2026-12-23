@@ -1,33 +1,33 @@
 import { buildCompactionPrompt } from "@jwitmann/vcc-brain-core/context/compaction";
-import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { failureBackoffClear } from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import { appendReceipt, type CompactReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
   estimateContextTokens,
   type RequestMessage,
 } from "@jwitmann/vcc-brain-core/context/tokens";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 
 export { DEFAULT_BRAIN_PATHS } from "@jwitmann/vcc-brain-core/memory/roots";
-import type { Context } from "@opencode/plugin/promise/plugin";
-import { join } from "node:path";
 
+import { join } from "node:path";
+import type { Context } from "@opencode/plugin/promise/plugin";
+import { consumeStagedAnchor } from "./anchor.ts";
 import {
   compileCompaction,
   DEFAULT_VCC_KEEP_MESSAGES,
   resolveVccCompilerConfig,
 } from "./compaction-compiler.ts";
 import { rememberSnapshot } from "./compaction-snapshot.ts";
-import { consumeStagedAnchor } from "./anchor.ts";
 
 import {
+  type ContextManagementDeps,
+  type ContextRuntime,
   ensureRefusalReceipt,
   ensureSessionHydrated,
   isContextStale,
   PENDING_CAUSE_TTL_MS,
   reportReceiptFailureOnce,
   sessionRuntime,
-  type ContextManagementDeps,
-  type ContextRuntime,
 } from "./runtime.ts";
 
 // Deterministic instant-compaction first, shaped model compaction as
@@ -88,6 +88,12 @@ export function registerCompactionHook(
     // restart after this point behaves unsuppressed.
     session.lastCompactionFailure = null;
     const backoffCleared = await failureBackoffClear(deps.stateDirectory, sessionID);
+    // A reload during the clear must not let this retired generation set
+    // refresh flags, consume the live generation's pendingCauses or anchors,
+    // or write receipts and snapshots into its state.
+    if (isContextStale(deps)) {
+      return;
+    }
     if (!backoffCleared.ok) {
       reportReceiptFailureOnce(runtime, deps, sessionID, "compact");
     }
@@ -139,13 +145,23 @@ export function registerCompactionHook(
       DEFAULT_VCC_KEEP_MESSAGES,
       Math.max(0, estimatedTokens),
     );
+    // Non-manual receipts are appended after the trim receipt that triggered
+    // them and hydration seeds fired[trigger] from summarized. Read the exact
+    // committed stamp from triggerState.fired[cause] (not session.lastEstimate,
+    // which changes on non-committing passes between trigger and compaction)
+    // so hydrated fired markers equal live fired state; compileCompaction still
+    // shrinks against the calibrated compaction-time untrimmed estimate above.
+    const summarizedTokens =
+      cause === "manual"
+        ? Math.max(0, estimatedTokens)
+        : Math.max(0, session.triggerState.fired[cause] ?? session.lastEstimate ?? estimatedTokens);
     const receipt: CompactReceipt =
       vcc === undefined
         ? {
             kind: "compact",
             trigger: cause,
             at: new Date().toISOString(),
-            summarized: Math.max(0, estimatedTokens),
+            summarized: summarizedTokens,
             engine: "shaped",
             summaryTokens: null,
           }
@@ -153,7 +169,7 @@ export function registerCompactionHook(
             kind: "compact",
             trigger: cause,
             at: new Date().toISOString(),
-            summarized: Math.max(0, estimatedTokens),
+            summarized: summarizedTokens,
             engine: "vcc",
             summaryTokens: vcc.summaryTokens,
           };

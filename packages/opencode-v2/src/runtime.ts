@@ -1,26 +1,25 @@
+import { join } from "node:path";
+import {
+  type BrainUpdateActivityState,
+  EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
+} from "@jwitmann/vcc-brain-core/brain-updates";
+import type { AnchorRecord } from "@jwitmann/vcc-brain-core/context/anchor";
+import { failureBackoffGet } from "@jwitmann/vcc-brain-core/context/failure-backoff";
+import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import {
+  type ContextEstimator,
+  EMPTY_ESTIMATOR,
+  type StepTokenCounts,
+} from "@jwitmann/vcc-brain-core/context/tokens";
 import {
   dedupDeltaTokens,
   EMPTY_TRIGGER_STATE,
   type TriggerKind,
   type TriggerState,
 } from "@jwitmann/vcc-brain-core/context/triggers";
-import {
-  EMPTY_ESTIMATOR,
-  type ContextEstimator,
-  type StepTokenCounts,
-} from "@jwitmann/vcc-brain-core/context/tokens";
-import {
-  EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
-  type BrainUpdateActivityState,
-} from "@jwitmann/vcc-brain-core/brain-updates";
-import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
-import { failureBackoffGet } from "@jwitmann/vcc-brain-core/context/failure-backoff";
-import type { AnchorRecord } from "@jwitmann/vcc-brain-core/context/anchor";
 import type { Context } from "@opencode/plugin/promise/plugin";
-import { join } from "node:path";
-
-import type { ContextManagementConfig } from "./context-config.ts";
 import type { SnapshotSeen } from "./compaction-snapshot.ts";
+import type { ContextManagementConfig } from "./context-config.ts";
 
 // Per-session runtime state for context management. Kept in memory: dedup and
 // the provider anchor are heuristics, so losing them on restart is safe (the
@@ -38,11 +37,15 @@ export type SessionRuntime = {
   // after MAX_WINDOW_LOOKUP_ATTEMPTS so an unlisted model does not pay a
   // catalog fetch on every request.
   windowFailures: number;
-  // Most recent context-hook estimate and the request size it covered.
-  // Written by the context hook; read by the completion trigger (estimate)
-  // and the step anchor (message count).
+  // Most recent context-hook calibrated pre-trim estimate. Written by the
+  // context hook; read by the completion trigger, failure backoff, and
+  // non-manual compact receipts.
   lastEstimate: number | null;
-  lastMessageCount: number;
+  // Local token count of the last context-hook outbound request (after any
+  // trim replacements). Paired with step provider totals to calibrate the
+  // ratio estimator; null until a context hook pass runs (stays null in
+  // refresh-only mode so scale stays 1 without an extra tokenizer pass).
+  lastOutboundLocalTokens: number | null;
   // Latest finished step's provider token counts, for cache-coldness checks.
   // Written by the step-ended handler; read by preamble refresh.
   lastStepTokens: StepTokenCounts | null;
@@ -122,7 +125,7 @@ export type ContextManagementDeps = {
   readonly config: ContextManagementConfig;
   // ~/.vcc-brain/state (legacy ~/.operator/state also checked); the adapter computes it from the user home.
   readonly stateDirectory: string;
-  readonly requestCompaction: (sessionID: string, cause: TriggerKind) => void;
+  readonly requestCompaction: (sessionID: string, cause: TriggerKind) => boolean;
   // Brain availability per session, tracked by setup from preamble loads.
   // The feature stays off without the Brain.
   readonly isBrainAvailable: (sessionID: string) => boolean;
@@ -234,6 +237,7 @@ export function sessionRuntime(runtime: ContextRuntime, sessionID: string): Sess
       lastCompactionFailure?: unknown;
       snapshotSeen?: unknown;
       lastOmissionFullSweepAt?: unknown;
+      lastOutboundLocalTokens?: unknown;
     };
     if (legacy.lastCompactionFailure === undefined) {
       existing.lastCompactionFailure = null;
@@ -243,6 +247,9 @@ export function sessionRuntime(runtime: ContextRuntime, sessionID: string): Sess
     }
     if (legacy.lastOmissionFullSweepAt === undefined) {
       existing.lastOmissionFullSweepAt = null;
+    }
+    if (legacy.lastOutboundLocalTokens === undefined) {
+      existing.lastOutboundLocalTokens = null;
     }
     return existing;
   }
@@ -254,7 +261,7 @@ export function sessionRuntime(runtime: ContextRuntime, sessionID: string): Sess
     windowModel: null,
     windowFailures: 0,
     lastEstimate: null,
-    lastMessageCount: 0,
+    lastOutboundLocalTokens: null,
     lastStepTokens: null,
     lastCompactionFailure: null,
     preambleFingerprint: null,

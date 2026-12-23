@@ -125,7 +125,7 @@ compact trigger=task-complete summarized=11951
 
 `trim` receipts record `tokens` as the pre-trim context estimate, and `removed` / `omissions` as the total tokens removed and replaced part count across all replacements applied on that request.
 
-Compact receipts name their cause: the firing trigger, or `manual` for compactions you (or the host) initiated. Refusals look like `refusal reason=brain-unavailable`.
+Compact receipts name their cause: the firing trigger, or `manual` for compactions you (or the host) initiated. On non-manual causes `summarized` records the pre-trim trigger estimate (the same value trigger dedup and restart hydration use); `manual` receipts record the compaction-time calibrated estimate. Refusals look like `refusal reason=brain-unavailable`.
 
 Trimmed payloads live as plain files under `~/.vcc-brain/state/omitted/<sessionID>/<contentID>`, with an append-only `index.jsonl` mapping `key` to `contentID` per session. Pruning deletes payload files only and never rewrites `index.jsonl`, so a key always keeps its `contentID` and re-trimming after pruning re-emits the byte-identical notice without rewriting files. Old `index.jsonl` rows stay as tiny tombstones so content IDs never recycle. Defaults are 30 days, 32 MiB, and 2,000 live payloads, plus cross-session cleanup of payloads in sessions inactive over `omissionRetentionDays` and a 512 MiB global payload byte ceiling. These are operational state, not Brain documents: never cataloged, safe to delete when the session is done with.
 
@@ -137,7 +137,8 @@ Checkpoints are a separate mechanism with their own recovery tools (`vcc-brain-r
 
 #### Notes and limits
 
-- A trim that fires writes one receipt; steady-state re-trims apply silently with identical notices.
+- An over-threshold pass that fires writes a trim receipt and records trigger dedup only when it replaces at least one part or actually forwards a compaction request; zero-effect passes write no receipt and consume no dedup. Steady-state re-trims apply silently with identical notices.
+- Size estimates calibrate local token counts against the provider's latest step token total (ratio clamped between 0.5 and 4, scale 1 before the first anchored step), so trims that only change the outgoing request do not make the next estimate undercount full history.
 - A satisfied trigger rests until context grows again (10 percent of the window or 25,000 tokens), so continued sessions do not re-compact on every run.
 - Pending, running, and errored tool calls, user messages, and the preamble are never trimmed.
 - Under `opencode run`, a compaction requested at the very end of the run can occasionally lose a race with process shutdown; mid-run compactions and interactive sessions are unaffected.

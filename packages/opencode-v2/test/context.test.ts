@@ -1,14 +1,24 @@
 import { readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import { listOmissions, storeOmission } from "@jwitmann/vcc-brain-core/context/store";
-import { countTextTokens } from "@jwitmann/vcc-brain-core/context/tokens";
+import {
+  countRequestMessagesTokens,
+  countTextTokens,
+  type RequestMessage,
+} from "@jwitmann/vcc-brain-core/context/tokens";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { fs, vol } from "memfs";
 import { beforeEach, expect, test, vi } from "vitest";
-
-import type { ContextManagementConfig } from "../src/context-config.ts";
-import { registerContextHook } from "../src/context.ts";
+import { DEFAULT_BRAIN_PATHS, registerCompactionHook } from "../src/compaction.ts";
 import { readCompactionSnapshot } from "../src/compaction-snapshot.ts";
+import { registerContextHook } from "../src/context.ts";
+import type { ContextManagementConfig } from "../src/context-config.ts";
 import { dispatchEvent } from "../src/events.ts";
-import { createContextRuntime, sessionRuntime } from "../src/runtime.ts";
+import {
+  type ContextRuntime,
+  createContextRuntime,
+  ensureSessionHydrated,
+  sessionRuntime,
+} from "../src/runtime.ts";
 
 vi.mock("node:fs/promises", async () => {
   const { fs: memoryFileSystem } = await import("memfs");
@@ -23,6 +33,22 @@ vi.mock("node:fs/promises", async () => {
     stat: memoryFileSystem.promises.stat,
     unlink: memoryFileSystem.promises.unlink,
     writeFile: memoryFileSystem.promises.writeFile,
+  };
+});
+
+const hoistStoreSupersede = vi.hoisted(() => ({ armed: false, fired: false }));
+
+vi.mock("@jwitmann/vcc-brain-core/context/store", async importOriginal => {
+  const actual = await importOriginal<typeof import("@jwitmann/vcc-brain-core/context/store")>();
+  return {
+    ...actual,
+    storeOmissions: async (...args: Parameters<typeof actual.storeOmissions>) => {
+      const result = await actual.storeOmissions(...args);
+      if (hoistStoreSupersede.armed) {
+        hoistStoreSupersede.fired = true;
+      }
+      return result;
+    },
   };
 });
 
@@ -99,11 +125,13 @@ function readCall() {
 
 beforeEach(() => {
   vol.reset();
+  hoistStoreSupersede.armed = false;
+  hoistStoreSupersede.fired = false;
 });
 
 test("leaves small sessions untouched and writes no receipt", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -136,7 +164,7 @@ test("maintains the recall snapshot on every turn, even below threshold", async 
       stateDirectory: STATE,
       isBrainAvailable: () => true,
       reportReceiptFailure: () => undefined,
-      requestCompaction: () => undefined,
+      requestCompaction: () => false,
     },
     runtime,
   );
@@ -178,7 +206,7 @@ test("maintains the recall snapshot on every turn, even below threshold", async 
 
 test("trims past the ratio threshold and writes a trim receipt", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -209,7 +237,7 @@ test("trims past the ratio threshold and writes a trim receipt", async () => {
 
 test("re-trimming after a restart reuses the same omission ID", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -271,7 +299,7 @@ test("re-trimming after a restart reuses the same omission ID", async () => {
 
 test("trims and requests compaction while shaping stands down", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -304,7 +332,7 @@ test("trims and requests compaction while shaping stands down", async () => {
 
 test("skips the compaction request after a failed compaction without growth", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -331,16 +359,17 @@ test("skips the compaction request after a failed compaction without growth", as
   // ~60k tokens: growth the trigger dedup would fire on.
   await hook(fakeEvent([[{ type: "text", text: "word ".repeat(80000) }]], null));
 
-  // The trims still apply and stay receipted; only the second compaction
-  // request is suppressed.
+  // The second pass replaces zero parts and its compaction request is
+  // suppressed by backoff, so it writes no trim receipt and does not advance
+  // fired dedup (live state and restart hydration stay identical).
   const receipts = await readReceipts(`${STATE}/context-log`, SESSION);
-  expect(receipts.ok && receipts.value).toHaveLength(2);
+  expect(receipts.ok && receipts.value).toHaveLength(1);
   expect(requestCompaction).toHaveBeenCalledTimes(1);
 });
 
 test("requests compaction when the estimate stays over threshold after trim", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -362,7 +391,7 @@ test("requests compaction when the estimate stays over threshold after trim", as
 
 test("a stale mode key is ignored: snapshots, trim, and compaction requests still run", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -399,7 +428,7 @@ test("a stale mode key is ignored: snapshots, trim, and compaction requests stil
 
 test("ratio cannot fire when the model window is unknown", async () => {
   const { context, sessionHook } = contextHookFake(null);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -425,7 +454,7 @@ test("ratio cannot fire when the model window is unknown", async () => {
 
 test("stays off and records one refusal when the Brain is unavailable", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -464,7 +493,7 @@ test("leaves parts intact when the omission store fails", async () => {
   fs.mkdirSync("/home/.vcc-brain", { recursive: true });
   fs.writeFileSync(STATE, "blocking");
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -491,7 +520,7 @@ test("leaves parts intact when the omission store fails", async () => {
 
 test("surfaces a failed trim receipt once and still applies the trim", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const reportReceiptFailure = vi.fn();
   registerContextHook(
     context,
@@ -526,7 +555,7 @@ test("trim receipt counts total reduction and replaced parts including pre-exist
   await storeOmission(`${STATE}/omitted`, SESSION, "toolu_1:output", BIG_OUTPUT);
 
   const { context, sessionHook } = contextHookFake(100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   registerContextHook(
     context,
     {
@@ -591,7 +620,7 @@ test("auto retention prunes old payloads to maxPayloads without dropping index r
       stateDirectory: STATE,
       isBrainAvailable: () => true,
       reportReceiptFailure: () => undefined,
-      requestCompaction: () => undefined,
+      requestCompaction: () => false,
     },
     createContextRuntime(),
   );
@@ -675,7 +704,7 @@ function setupRetentionHook(config: ContextManagementConfig) {
       stateDirectory: STATE,
       isBrainAvailable: () => true,
       reportReceiptFailure: () => undefined,
-      requestCompaction: () => undefined,
+      requestCompaction: () => false,
     },
     runtime,
   );
@@ -804,7 +833,6 @@ test("generation superseded during storeOmissions never runs sweeps or touches s
   };
   const { context, sessionHook } = contextHookFake(100000);
   const runtime = createContextRuntime();
-  let checks = 0;
   registerContextHook(
     context,
     {
@@ -812,19 +840,20 @@ test("generation superseded during storeOmissions never runs sweeps or touches s
       stateDirectory: STATE,
       isBrainAvailable: () => true,
       isShapingActive: () => false,
-      isCurrent: () => {
-        checks += 1;
-        // With shaping off: entry check (call 1) passes; post-store check (call 2) sees superseded generation.
-        return checks === 1;
-      },
+      isCurrent: () => !hoistStoreSupersede.fired,
       reportReceiptFailure: () => undefined,
-      requestCompaction: () => undefined,
+      requestCompaction: () => false,
     },
     runtime,
   );
   const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
 
+  // Flip supersession at the exact moment storeOmissions completes (not by
+  // counting isContextStale calls), so staleness guards before and after it
+  // are exercised independently of guard positions.
+  hoistStoreSupersede.armed = true;
   await hook(fakeEvent(readCall(), CALL_ROLES));
+  expect(hoistStoreSupersede.fired).toBe(true);
   // storeOmissions completed (2 rows), but retention was skipped before sweeping:
   // pre-seeded omitted-001 (unprotected by freshIds, byte cap 100) survives on disk
   // and no shared throttle stamps were burned.
@@ -834,4 +863,418 @@ test("generation superseded during storeOmissions never runs sweeps or touches s
   expect(fs.existsSync(`${STATE}/omitted/${SESSION}/omitted-002`)).toBe(true);
   expect(runtime.lastGlobalOmissionSweepAt).toBeNull();
   expect(sessionRuntime(runtime, SESSION).lastOmissionFullSweepAt).toBeNull();
+});
+
+function exactLocalText(target: number): string {
+  const phrase = "lorem ipsum dolor sit amet consectetur adipiscing elit ";
+  let text = phrase.repeat(Math.ceil(target / 8));
+  while (countTextTokens(text) > target && text.length > 0) {
+    text = text.slice(0, Math.max(0, text.length - 6)).trimEnd();
+  }
+  let guard = 0;
+  while (countTextTokens(text) < target && guard < target * 3) {
+    text += " z";
+    guard += 1;
+  }
+  return text;
+}
+
+function resultText(messages: Array<{ content: unknown[] }>, index: number): string {
+  const part = messages[index]?.content[0] as { result?: { value?: unknown } } | undefined;
+  return typeof part?.result?.value === "string" ? part.result.value : "";
+}
+
+function toolResultGroup(callId: string, text: string): { parts: FakePart[][]; roles: string[] } {
+  return {
+    parts: [
+      [{ type: "text", text: `read report ${callId}` }],
+      [{ type: "tool-call", id: callId, name: "read", input: { filePath: `/tmp/${callId}.txt` } }],
+      [{ type: "tool-result", id: callId, name: "read", result: { type: "text", value: text } }],
+    ],
+    roles: ["user", "assistant", "tool"],
+  };
+}
+
+async function stepEnded(
+  providerInput: number,
+  deps: Parameters<typeof dispatchEvent>[1],
+  runtime: ContextRuntime,
+): Promise<void> {
+  await dispatchEvent(
+    {
+      type: "session.step.ended",
+      data: {
+        sessionID: SESSION,
+        tokens: {
+          input: providerInput,
+          output: 12,
+          reasoning: 0,
+          cache: { read: 0, write: 0 },
+        },
+      },
+    },
+    deps,
+    runtime,
+  );
+}
+
+test("coexistence trim is not suppressed by an undercounted post-trim provider anchor", async () => {
+  const { context, sessionHook } = contextHookFake(100_000);
+  const runtime = createContextRuntime();
+  const requestCompaction = vi.fn(() => false);
+  const deps = {
+    config: { ...CONFIG, ratio: 0.3, hardCapTokens: 500_000, keepRecentTurns: 0 },
+    stateDirectory: STATE,
+    isBrainAvailable: () => true,
+    reportReceiptFailure: () => undefined,
+    requestCompaction,
+    isShapingActive: () => false,
+  };
+  registerContextHook(context, deps, runtime);
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  // 1 untrimmable user text (~10.4k tokens) plus 12 bulky tool results (~49.7k
+  // tokens) = ~60k untrimmed local tokens. Threshold is 30k (ratio 0.3).
+  const build = () => {
+    const parts: FakePart[][] = [[{ type: "text", text: exactLocalText(10_400) }]];
+    const roles: string[] = ["user"];
+    for (let index = 1; index <= 12; index += 1) {
+      const group = toolResultGroup(`toolu_${index}`, exactLocalText(4_100));
+      parts.push(...group.parts);
+      roles.push(...group.roles);
+    }
+    return fakeEvent(parts, roles);
+  };
+
+  const first = build();
+  await hook(first);
+  expect(resultText(first.messages, 3)).toContain("<tool-output-omission-notice>");
+  const outboundLocal = countRequestMessagesTokens(first.messages as readonly RequestMessage[]);
+  expect(outboundLocal).toBeGreaterThan(8_000);
+  expect(outboundLocal).toBeLessThan(14_000);
+
+  // Provider reports the trimmed outbound size on session.step.ended.
+  await stepEnded(Math.round(outboundLocal), deps, runtime);
+
+  // Next request delivers untrimmed history again; pre-trim estimate must
+  // reflect ~60k, not ~11k anchored on the first N messages.
+  const second = build();
+  await hook(second);
+  expect(resultText(second.messages, 3)).toContain("<tool-output-omission-notice>");
+  expect(requestCompaction).not.toHaveBeenCalled();
+});
+
+test("post-trim relief writes trim receipt with pre-trim calibrated estimate and hydrates identically", async () => {
+  const { context, sessionHook } = contextHookFake(400_000);
+  const runtime = createContextRuntime();
+  const requestCompaction = vi.fn(() => false);
+  const deps = {
+    config: { ...CONFIG, ratio: 0.2, hardCapTokens: 900_000, keepRecentTurns: 0 },
+    stateDirectory: STATE,
+    isBrainAvailable: () => true,
+    reportReceiptFailure: () => undefined,
+    requestCompaction,
+  };
+  registerContextHook(context, deps, runtime);
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  // Seed pass below threshold (10k local < 80k): records outbound local 10k.
+  await hook(fakeEvent([[{ type: "text", text: exactLocalText(10_000) }]], ["user"]));
+  expect(sessionRuntime(runtime, SESSION).lastOutboundLocalTokens).toBeGreaterThan(9_000);
+  // Provider total 20k over ~10k local calibrates scale to ~2.0.
+  await stepEnded(20_000, deps, runtime);
+
+  const bulkyTool = exactLocalText(40_000);
+  const parts: FakePart[][] = [[{ type: "text", text: exactLocalText(15_000) }]];
+  const roles: string[] = ["user"];
+  const group = toolResultGroup("toolu_relief", bulkyTool);
+  parts.push(...group.parts);
+  roles.push(...group.roles);
+  const event = fakeEvent(parts, roles);
+  await hook(event);
+
+  expect(resultText(event.messages, 3)).toContain("<tool-output-omission-notice>");
+  expect(requestCompaction).not.toHaveBeenCalled();
+
+  const session = sessionRuntime(runtime, SESSION);
+  const receipts = await readReceipts(`${STATE}/context-log`, SESSION);
+  expect(receipts.ok).toBe(true);
+  if (!receipts.ok) return;
+  expect(receipts.value).toHaveLength(1);
+  const receipt = receipts.value[0];
+  if (receipt?.kind !== "trim") throw new Error("expected trim receipt");
+  expect(receipt.tokens).toBe(session.lastEstimate);
+  expect(receipt.tokens).toBeGreaterThan(80_000);
+  expect(receipt.removed).toBeGreaterThan(35_000);
+  expect(receipt.omissions).toBe(1);
+  expect(session.triggerState.fired.ratio).toBe(receipt.tokens);
+
+  const restarted = createContextRuntime();
+  await ensureSessionHydrated(STATE, restarted, SESSION);
+  expect(sessionRuntime(restarted, SESSION).triggerState.fired).toEqual(session.triggerState.fired);
+});
+
+test("zero-replacement no-op writes no trim receipt and does not consume dedup", async () => {
+  const { context, sessionHook } = contextHookFake(100_000);
+  const runtime = createContextRuntime();
+  const requestCompaction = vi.fn(() => false);
+  registerContextHook(
+    context,
+    {
+      config: { ...CONFIG, ratio: 0.4, hardCapTokens: 500_000, keepRecentTurns: 0 },
+      stateDirectory: STATE,
+      isBrainAvailable: () => true,
+      reportReceiptFailure: () => undefined,
+      requestCompaction,
+    },
+    runtime,
+  );
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  // Untrimmable user bulk over threshold; compaction request returns false
+  // (stand-down forwarder drops ratio/hard-cap), and nothing is replaced.
+  await hook(fakeEvent([[{ type: "text", text: exactLocalText(50_000) }]], ["user"]));
+  expect(requestCompaction).toHaveBeenCalledTimes(1);
+  const afterNoop = await readReceipts(`${STATE}/context-log`, SESSION);
+  expect(afterNoop.ok && afterNoop.value).toEqual([]);
+  expect(sessionRuntime(runtime, SESSION).triggerState.fired.ratio).toBeUndefined();
+
+  // Later request grows within dedupDeltaTokens (10k) with newly trimmable
+  // bulky output: must still fire because the no-op did not stamp fired.
+  const group = toolResultGroup("toolu_later", exactLocalText(5_000));
+  const parts: FakePart[][] = [[{ type: "text", text: exactLocalText(50_000) }], ...group.parts];
+  const roles = ["user", ...group.roles];
+  const second = fakeEvent(parts, roles);
+  await hook(second);
+  expect(resultText(second.messages, 3)).toContain("<tool-output-omission-notice>");
+  const afterTrim = await readReceipts(`${STATE}/context-log`, SESSION);
+  expect(afterTrim.ok && afterTrim.value).toHaveLength(1);
+});
+
+type ParityScenario = {
+  readonly kind: "ratio" | "hard-cap";
+  readonly windowTokens: number | null;
+  readonly hardCapTokens: number;
+  readonly ratio: number;
+  readonly userBaseTokens: number;
+  readonly smallBulkTokens: number;
+  readonly largeBulkTokens: number;
+  readonly backoffUserTokens: number;
+  readonly noopUserTokens: number;
+  readonly fourthUserTokens: number;
+};
+
+async function runTriggerParitySequence(scenario: ParityScenario): Promise<void> {
+  const { kind, windowTokens } = scenario;
+  const { context, sessionHook } = contextHookFake(windowTokens);
+  const runtime = createContextRuntime();
+  let forwardNow = false;
+  const requestCompaction = vi.fn(
+    (_sessionID: string, cause: "ratio" | "hard-cap" | "task-complete") => {
+      if (!forwardNow) return false;
+      runtime.pendingCauses.set(SESSION, { cause, at: Date.now() });
+      return true;
+    },
+  );
+  const config: ContextManagementConfig = {
+    ...CONFIG,
+    ratio: scenario.ratio,
+    hardCapTokens: scenario.hardCapTokens,
+    keepRecentTurns: 0,
+  };
+  const deps = {
+    config,
+    stateDirectory: STATE,
+    isBrainAvailable: () => true,
+    reportReceiptFailure: () => undefined,
+    requestCompaction,
+  };
+  registerContextHook(context, deps, runtime);
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  // Backstop compaction hook shares runtime + STATE.
+  const compactionSessionHook = vi.fn();
+  registerCompactionHook(
+    { session: { hook: compactionSessionHook } } as never,
+    {
+      ...deps,
+      brainPaths: DEFAULT_BRAIN_PATHS,
+      redactPolicy: DEFAULT_REDACT_POLICY,
+      refreshEnabled: false,
+      onAnchorWritten: null,
+    },
+    runtime,
+  );
+  const compactionHook = compactionSessionHook.mock.calls[0]?.[1] as (
+    event: unknown,
+  ) => Promise<void>;
+
+  const trimReceipts = async () => {
+    const result = await readReceipts(`${STATE}/context-log`, SESSION);
+    if (!result.ok) throw new Error("receipt read failed");
+    return result.value.filter(receipt => receipt.kind === "trim");
+  };
+
+  // 1. Trim-only pass: fires and relieves below threshold (no compaction).
+  const group = toolResultGroup("toolu_p1", exactLocalText(scenario.smallBulkTokens));
+  const first = fakeEvent(
+    [[{ type: "text", text: exactLocalText(scenario.userBaseTokens) }], ...group.parts],
+    ["user", ...group.roles],
+  );
+  await hook(first);
+  expect(resultText(first.messages, 3)).toContain("<tool-output-omission-notice>");
+  expect(await trimReceipts()).toHaveLength(1);
+  const firstReceipt = (await trimReceipts())[0];
+  if (firstReceipt?.kind !== "trim") throw new Error("expected trim receipt");
+  const firedAfterFirst = sessionRuntime(runtime, SESSION).triggerState.fired[kind];
+  expect(firedAfterFirst).toBe(firstReceipt.tokens);
+
+  // 2. Suppressed-by-backoff pass with zero trim replacements: no new receipt,
+  // no fired overwrite.
+  const session = sessionRuntime(runtime, SESSION);
+  session.lastCompactionFailure = { at: Date.now(), estimate: firstReceipt.tokens };
+  await hook(
+    fakeEvent([[{ type: "text", text: exactLocalText(scenario.backoffUserTokens) }]], ["user"]),
+  );
+  expect(await trimReceipts()).toHaveLength(1);
+  expect(session.triggerState.fired[kind]).toBe(firstReceipt.tokens);
+  session.lastCompactionFailure = null;
+
+  // 3. Zero-effect no-op (zero replacements + forwarder returns false).
+  await hook(
+    fakeEvent([[{ type: "text", text: exactLocalText(scenario.noopUserTokens) }]], ["user"]),
+  );
+  expect(await trimReceipts()).toHaveLength(1);
+  expect(session.triggerState.fired[kind]).toBe(firstReceipt.tokens);
+
+  // 4. Trim plus forwarded compaction: user bulk keeps post-trim estimate over
+  // threshold so compaction is requested (mock records pending cause).
+  forwardNow = true;
+  const fourthGroup = toolResultGroup("toolu_p4", exactLocalText(scenario.largeBulkTokens));
+  const fourthParts: FakePart[][] = [
+    [{ type: "text", text: exactLocalText(scenario.fourthUserTokens) }],
+    ...fourthGroup.parts,
+  ];
+  const fourthRoles = ["user", ...fourthGroup.roles];
+  const fourth = fakeEvent(fourthParts, fourthRoles);
+  await hook(fourth);
+  expect(resultText(fourth.messages, 3)).toContain("<tool-output-omission-notice>");
+  const afterFourth = await trimReceipts();
+  expect(afterFourth).toHaveLength(2);
+  const fourthReceipt = afterFourth[1];
+  if (fourthReceipt?.kind !== "trim") throw new Error("expected second trim receipt");
+
+  // Interpose non-committing context passes before compaction runs: one below
+  // threshold and one over threshold but within dedup delta. Both update
+  // lastEstimate without changing triggerState.fired[kind] or adding receipts.
+  await hook(fakeEvent([[{ type: "text", text: exactLocalText(1_000) }]], ["user"]));
+  await hook(
+    fakeEvent([[{ type: "text", text: exactLocalText(fourthReceipt.tokens + 1_000) }]], ["user"]),
+  );
+  expect(sessionRuntime(runtime, SESSION).triggerState.fired[kind]).toBe(fourthReceipt.tokens);
+  expect(sessionRuntime(runtime, SESSION).lastEstimate).not.toBe(fourthReceipt.tokens);
+  expect(await trimReceipts()).toHaveLength(2);
+
+  // Host compaction runs on grown untrimmed history (an extra message arrived).
+  const extra = exactLocalText(6_000);
+  const compactionMessages = [
+    ...fourthParts.map(content => ({ role: "user", content })),
+    { role: "user", content: [{ type: "text", text: extra }] },
+  ];
+  await compactionHook({
+    sessionID: SESSION,
+    model: { id: "anthropic/claude-sonnet-4", providerID: "anthropic" },
+    system: [{ type: "text", text: "summarize" }],
+    messages: compactionMessages,
+    options: {},
+    tools: {},
+    agent: "build",
+    result: null,
+  });
+
+  const result = await readReceipts(`${STATE}/context-log`, SESSION);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const compactReceipt = result.value.find(receipt => receipt.kind === "compact");
+  expect(compactReceipt).toBeDefined();
+  if (compactReceipt?.kind !== "compact") return;
+  expect(compactReceipt.trigger).toBe(kind);
+  expect(compactReceipt.summarized).toBe(fourthReceipt.tokens);
+
+  const liveFired = sessionRuntime(runtime, SESSION).triggerState.fired;
+  const restarted = createContextRuntime();
+  await ensureSessionHydrated(STATE, restarted, SESSION);
+  expect(sessionRuntime(restarted, SESSION).triggerState.fired).toEqual(liveFired);
+}
+
+test("live vs restart hydration parity for ratio covers trim-only, backoff, no-op, and compact", async () => {
+  await runTriggerParitySequence({
+    kind: "ratio",
+    windowTokens: 100_000,
+    hardCapTokens: 500_000,
+    ratio: 0.4,
+    userBaseTokens: 5_000,
+    smallBulkTokens: 50_000,
+    largeBulkTokens: 70_000,
+    backoffUserTokens: 70_000,
+    noopUserTokens: 72_000,
+    fourthUserTokens: 50_000,
+  });
+});
+
+test("live vs restart hydration parity for hard-cap covers trim-only, backoff, no-op, and compact", async () => {
+  await runTriggerParitySequence({
+    kind: "hard-cap",
+    windowTokens: null,
+    hardCapTokens: 40_000,
+    ratio: 0.8,
+    userBaseTokens: 5_000,
+    smallBulkTokens: 60_000,
+    largeBulkTokens: 110_000,
+    backoffUserTokens: 95_000,
+    noopUserTokens: 100_000,
+    fourthUserTokens: 50_000,
+  });
+});
+
+test("superseded generation after resolveWindowTokens never overwrites live estimate or outbound size", async () => {
+  const sessionHook = vi.fn();
+  let current = true;
+  const context = {
+    session: { hook: sessionHook },
+    model: {
+      list: vi.fn(async () => {
+        // A reload supersedes this generation while window lookup is in flight;
+        // by the time the promise resolves, Gen 2 has already recorded fields.
+        current = false;
+        return { data: [{ id: "anthropic/claude-sonnet-4", limit: { context: 100_000 } }] };
+      }),
+    },
+  };
+  const runtime = createContextRuntime();
+  const session = sessionRuntime(runtime, SESSION);
+  session.lastEstimate = 77_777;
+  session.lastOutboundLocalTokens = 55_555;
+  const requestCompaction = vi.fn(() => false);
+  registerContextHook(
+    context as never,
+    {
+      config: CONFIG,
+      stateDirectory: STATE,
+      isBrainAvailable: () => true,
+      reportReceiptFailure: () => undefined,
+      requestCompaction,
+      isCurrent: () => current,
+      isShapingActive: () => false,
+    },
+    runtime,
+  );
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  await hook(fakeEvent([[{ type: "text", text: "hello world" }]], null));
+
+  expect(current).toBe(false);
+  expect(session.lastEstimate).toBe(77_777);
+  expect(session.lastOutboundLocalTokens).toBe(55_555);
+  expect(requestCompaction).not.toHaveBeenCalled();
 });

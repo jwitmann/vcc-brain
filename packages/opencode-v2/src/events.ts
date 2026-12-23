@@ -1,14 +1,16 @@
-import { anchorEstimator, type StepTokenCounts } from "@jwitmann/vcc-brain-core/context/tokens";
-import { evaluateTrigger, type TriggerKind } from "@jwitmann/vcc-brain-core/context/triggers";
 import {
   FAILURE_BACKOFF_VERSION,
   failureBackoffClear,
   failureBackoffSet,
 } from "@jwitmann/vcc-brain-core/context/failure-backoff";
+import { anchorEstimator, type StepTokenCounts } from "@jwitmann/vcc-brain-core/context/tokens";
+import { evaluateTrigger, type TriggerKind } from "@jwitmann/vcc-brain-core/context/triggers";
 import type { Context } from "@opencode/plugin/promise/plugin";
 
 import { toTriggerConfig } from "./context-config.ts";
 import {
+  type ContextManagementDeps,
+  type ContextRuntime,
   ensureRefusalReceipt,
   ensureSessionHydrated,
   isContextStale,
@@ -16,8 +18,6 @@ import {
   reportReceiptFailureOnce,
   sessionRuntime,
   shouldSuppressCompactionRequest,
-  type ContextManagementDeps,
-  type ContextRuntime,
 } from "./runtime.ts";
 
 // Subscribes to the host event stream: the completion trigger fires on the
@@ -64,10 +64,12 @@ export function registerCompletionTrigger(
   );
 }
 
-// Step-only tracking for preamble refresh without context management: it
-// anchors the estimator and records step tokens for cache-coldness checks,
-// without evaluating triggers or requesting compactions. The completion
-// trigger above covers both when context management is on. Shares the same
+// Step-only tracking for preamble refresh without context management: records
+// step tokens for cache-coldness checks without evaluating triggers or
+// requesting compactions. lastOutboundLocalTokens stays null in this mode so
+// the estimator scale stays 1 rather than tokenizing every refresh request.
+// The completion trigger handles task-complete requests when context
+// management is on. Shares the same
 // single-resubscribe stream loop; exhaustion surfaces through the error
 // channel like any other stream death.
 export function registerStepTracking(
@@ -226,12 +228,16 @@ function handleStepEnded(
     return;
   }
 
-  // The step's provider total covers the most recent request the context hook
-  // observed, so it anchors that many messages. The raw counts also feed
-  // cache-coldness checks for preamble refresh.
+  // The step's provider total covers the most recent outbound request whose
+  // local size the context hook recorded, so their ratio calibrates the next
+  // untrimmed estimate. Raw counts also feed cache-coldness checks for preamble
+  // refresh. Without a recorded local outbound size the anchor stays at scale 1.
   const session = sessionRuntime(runtime, sessionID);
   session.lastStepTokens = tokens;
-  session.estimator = anchorEstimator(tokens, session.lastMessageCount);
+  session.estimator = anchorEstimator(
+    tokens.input + tokens.cacheRead + tokens.cacheWrite,
+    session.lastOutboundLocalTokens,
+  );
 }
 
 async function handleCompactionFailed(
@@ -298,30 +304,33 @@ async function handleCompactionEnded(
 // by the context hook and the completion trigger so index.ts stays trivial.
 // The cause is recorded only when the request is actually dispatched; a host
 // that predates session.compact or rejects the call leaves no entry, so a
-// later host-initiated compaction is still labeled manual.
+// later host-initiated compaction is still labeled manual. Returns true only
+// when this call dispatched a compaction request (false when session.compact
+// is unavailable or an outstanding request is still within its TTL).
 export function requestSessionCompaction(
   context: Context,
   runtime: ContextRuntime,
   sessionID: string,
   cause: TriggerKind,
-): void {
+): boolean {
   const session = context.session as unknown as {
     compact?: (input: { sessionID: string }) => Promise<unknown>;
   };
   if (typeof session.compact !== "function") {
-    return;
+    return false;
   }
   const outstanding = runtime.pendingCauses.get(sessionID);
   if (outstanding !== undefined && Date.now() - outstanding.at <= PENDING_CAUSE_TTL_MS) {
     // A request is already outstanding with an unknown outcome; the failure
     // path reports back through the event stream, so a second admission
     // would only stack another driver on the host's retry loop.
-    return;
+    return false;
   }
   runtime.pendingCauses.set(sessionID, { cause, at: Date.now() });
   void session.compact({ sessionID }).catch(() => {
     runtime.pendingCauses.delete(sessionID);
   });
+  return true;
 }
 
 type HostEvent = {

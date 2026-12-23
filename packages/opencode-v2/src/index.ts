@@ -7,12 +7,11 @@ import {
   type MemoryStatusSnapshot,
 } from "@jwitmann/vcc-brain-core/memory/load";
 import { resolveStateDirectory } from "@jwitmann/vcc-brain-core/memory/roots";
-import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { scrubGuidanceText } from "@jwitmann/vcc-brain-core/redact";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { Plugin } from "@opencode/plugin";
 import packageJson from "../package.json" with { type: "json" };
 import { DEFAULT_AGENTS_CONFIG, parseAgentsConfig, resolveAgentPolicy } from "./agent-config.ts";
-import { guidanceForAgent, resolveAgentGuidance } from "./guidance.ts";
 import { maybeAppendBrainUpdateReminder } from "./brain-updates.ts";
 import { DEFAULT_BRAIN_UPDATES_CONFIG, parseBrainUpdatesConfig } from "./brain-updates-config.ts";
 import { registerCommands } from "./commands.ts";
@@ -28,6 +27,7 @@ import {
   registerStepTracking,
   requestSessionCompaction,
 } from "./events.ts";
+import { guidanceForAgent, resolveAgentGuidance } from "./guidance.ts";
 import { pluginId } from "./id.ts";
 import {
   type PartitionStatus,
@@ -38,12 +38,11 @@ import {
 import { evictPreambleCache, loadPreamble } from "./preamble.ts";
 import { resolveProjectConfig } from "./project-config.ts";
 import { findExternalCompactionProvider } from "./provider-detect.ts";
+import { parseRedactConfig } from "./redact-config.ts";
 import { refreshPreambleContent } from "./refresh.ts";
 import { DEFAULT_PREAMBLE_REFRESH_CONFIG, parsePreambleRefreshConfig } from "./refresh-config.ts";
-import { parseRedactConfig } from "./redact-config.ts";
 import { sharedContextRuntime } from "./runtime.ts";
 import {
-  SHAPING_TOOL_NAMES,
   registerAnchorTool,
   registerPruneTool,
   registerReadOmittedTool,
@@ -51,6 +50,7 @@ import {
   registerRecallTool,
   registerSearchSessionsTool,
   registerSearchTool,
+  SHAPING_TOOL_NAMES,
 } from "./tool.ts";
 
 // Live setup generation. A teardown/reload without disposal leaves the old
@@ -343,8 +343,9 @@ const VccBrainPlugin = Plugin.define({
       event.system.push({ type: "text", text: content });
     });
 
-    // Step anchoring runs whenever either feature is on; the refresh
-    // floor measures its own estimate on demand inside the refresh path.
+    // Step tracking runs whenever either feature is on: it records step
+    // tokens for cache-coldness checks and, with context management,
+    // calibrates the estimator against outbound local size.
     // Enforcement (trim, compaction requests, tool registration) stays
     // behind the context-management switch.
     if (parsed.ok && (contextManagementEnabled || effectiveRefreshConfig.enabled)) {
@@ -381,14 +382,14 @@ const VccBrainPlugin = Plugin.define({
         // (compaction hook, snapshots, recall tools, ratio/hard-cap
         // requests); trim and task-complete requests keep running so a
         // present-but-idle engine never leaves the session unbounded.
-        const requestCompaction = (sessionID: string, cause: TriggerKind) => {
+        const requestCompaction = (sessionID: string, cause: TriggerKind): boolean => {
           if (!isCurrent()) {
-            return;
+            return false;
           }
           if (!forwardCompactionRequest(isShapingActive(), cause)) {
-            return;
+            return false;
           }
-          requestSessionCompaction(context, runtime, sessionID, cause);
+          return requestSessionCompaction(context, runtime, sessionID, cause);
         };
         const deps = {
           config,
@@ -451,7 +452,7 @@ const VccBrainPlugin = Plugin.define({
           redactPolicy: effectiveRedactPolicy,
         });
       } else {
-        // Refresh-only telemetry: step anchoring without triggers.
+        // Refresh-only telemetry: step token records and scale-1 estimates, no triggers.
         registerStepTracking(
           context,
           { isBrainAvailable, isCurrent, reportReceiptFailure },

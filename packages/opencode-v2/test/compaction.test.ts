@@ -1,12 +1,52 @@
 import { readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import {
+  countRequestMessagesTokens,
+  countTextTokens,
+  type RequestMessage,
+} from "@jwitmann/vcc-brain-core/context/tokens";
 import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
-import { vol } from "memfs";
+import { fs, vol } from "memfs";
 import { beforeEach, expect, test, vi } from "vitest";
-
-import type { ContextManagementConfig } from "../src/context-config.ts";
 import { DEFAULT_BRAIN_PATHS, registerCompactionHook } from "../src/compaction.ts";
 import { readCompactionSnapshot } from "../src/compaction-snapshot.ts";
+import { registerContextHook } from "../src/context.ts";
+import type { ContextManagementConfig } from "../src/context-config.ts";
+import { dispatchEvent } from "../src/events.ts";
 import { createContextRuntime, sessionRuntime } from "../src/runtime.ts";
+
+const hoistCompile = vi.hoisted(() => ({ requestTokens: [] as number[] }));
+const hoistBackoffClear = vi.hoisted(() => ({ armed: false, cleared: false }));
+
+vi.mock("@jwitmann/vcc-brain-core/context/failure-backoff", async importOriginal => {
+  const actual =
+    await importOriginal<typeof import("@jwitmann/vcc-brain-core/context/failure-backoff")>();
+  return {
+    ...actual,
+    failureBackoffClear: async (...args: Parameters<typeof actual.failureBackoffClear>) => {
+      const result = await actual.failureBackoffClear(...args);
+      if (hoistBackoffClear.armed) {
+        hoistBackoffClear.cleared = true;
+      }
+      return result;
+    },
+  };
+});
+
+vi.mock("../src/compaction-compiler.ts", async importOriginal => {
+  const actual = await importOriginal<typeof import("../src/compaction-compiler.ts")>();
+  return {
+    ...actual,
+    compileCompaction: (
+      messages: readonly unknown[],
+      config: Parameters<typeof actual.compileCompaction>[1],
+      keepMessages: number,
+      requestTokens: number,
+    ) => {
+      hoistCompile.requestTokens.push(requestTokens);
+      return actual.compileCompaction(messages, config, keepMessages, requestTokens);
+    },
+  };
+});
 
 vi.mock("node:fs/promises", async () => {
   const { fs: memoryFileSystem } = await import("memfs");
@@ -136,6 +176,9 @@ const DEPS = {
 
 beforeEach(() => {
   vol.reset();
+  hoistCompile.requestTokens.length = 0;
+  hoistBackoffClear.armed = false;
+  hoistBackoffClear.cleared = false;
 });
 
 test("shapes the request and leaves messages intact", async () => {
@@ -406,4 +449,173 @@ test("leaves the refresh flag alone when refresh is disabled", async () => {
   await hook(compactionEvent(1));
 
   expect(sessionRuntime(runtime, SESSION).preambleRefreshPending).toBe(false);
+});
+
+function exactBackstopText(target: number): string {
+  const phrase = "lorem ipsum dolor sit amet consectetur adipiscing elit ";
+  let text = phrase.repeat(Math.ceil(target / 8));
+  while (countTextTokens(text) > target && text.length > 0) {
+    text = text.slice(0, Math.max(0, text.length - 6)).trimEnd();
+  }
+  let guard = 0;
+  while (countTextTokens(text) < target && guard < target * 3) {
+    text += " z";
+    guard += 1;
+  }
+  return text;
+}
+
+test("backstop compaction passes calibrated untrimmed estimate to compiler, not post-trim anchor undercount", async () => {
+  const cfg: ContextManagementConfig = {
+    ...CONFIG,
+    ratio: 0.3,
+    hardCapTokens: 500_000,
+    keepRecentTurns: 0,
+  };
+  const sessionHook = vi.fn();
+  const context = {
+    session: { hook: sessionHook },
+    model: {
+      list: vi.fn(async () => ({
+        data: [{ id: "anthropic/claude-sonnet-4", limit: { context: 100_000 } }],
+      })),
+    },
+  } as never;
+  const runtime = createContextRuntime();
+  const sharedDeps = {
+    config: cfg,
+    stateDirectory: STATE,
+    isBrainAvailable: () => true,
+    reportReceiptFailure: () => undefined,
+    requestCompaction: () => false,
+  };
+  registerContextHook(context, sharedDeps, runtime);
+  const contextHook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  const buildUntrimmed = () => {
+    const messages: Array<{ role: string; content: unknown[] }> = [
+      { role: "user", content: [{ type: "text", text: exactBackstopText(10_400) }] },
+    ];
+    for (let index = 1; index <= 8; index += 1) {
+      messages.push({
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            id: `call_${index}`,
+            name: "read",
+            input: { filePath: `/f${index}` },
+          },
+        ],
+      });
+      messages.push({
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            id: `call_${index}`,
+            name: "read",
+            result: { type: "text", value: exactBackstopText(6_200) },
+          },
+        ],
+      });
+    }
+    return messages;
+  };
+
+  const firstMessages = buildUntrimmed();
+  await contextHook({
+    sessionID: SESSION,
+    model: { id: "anthropic/claude-sonnet-4", providerID: "anthropic" },
+    system: [{ type: "text", text: "preamble" }],
+    messages: firstMessages,
+    options: {},
+    tools: {},
+  });
+  const outboundLocal = countRequestMessagesTokens(firstMessages as readonly RequestMessage[]);
+  expect(outboundLocal).toBeGreaterThan(8_000);
+  expect(outboundLocal).toBeLessThan(15_000);
+
+  await dispatchEvent(
+    {
+      type: "session.step.ended",
+      data: {
+        sessionID: SESSION,
+        tokens: {
+          input: Math.round(outboundLocal),
+          output: 10,
+          reasoning: 0,
+          cache: { read: 0, write: 0 },
+        },
+      },
+    },
+    sharedDeps,
+    runtime,
+  );
+
+  const compactionMessages = buildUntrimmed();
+  const untrimmedLocal = countRequestMessagesTokens(
+    compactionMessages as readonly RequestMessage[],
+  );
+  expect(untrimmedLocal).toBeGreaterThan(55_000);
+
+  const compactionSessionHook = vi.fn();
+  registerCompactionHook(
+    { session: { hook: compactionSessionHook } } as never,
+    { ...DEPS, config: cfg },
+    runtime,
+  );
+  const hook = compactionSessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+  const event = {
+    sessionID: SESSION,
+    model: { id: "anthropic/claude-sonnet-4", providerID: "anthropic" },
+    system: [{ type: "text", text: "summarize" }],
+    messages: compactionMessages,
+    options: {},
+    tools: {},
+    agent: "build",
+    result: null,
+  };
+  await hook(event);
+
+  const passedRequestTokens = hoistCompile.requestTokens.at(-1);
+  expect(passedRequestTokens).toBeDefined();
+  expect(Math.abs((passedRequestTokens ?? 0) - untrimmedLocal) / untrimmedLocal).toBeLessThan(0.15);
+  expect(passedRequestTokens ?? 0).toBeGreaterThan(outboundLocal * 3);
+});
+
+test("compaction generation superseded during failureBackoffClear leaves newer pendingCauses and refresh flags alone", async () => {
+  const runtime = createContextRuntime();
+  const freshSessionHook = vi.fn();
+  registerCompactionHook(
+    { session: { hook: freshSessionHook } } as never,
+    {
+      ...DEPS,
+      refreshEnabled: true,
+      isCurrent: () => !hoistBackoffClear.cleared,
+    },
+    runtime,
+  );
+  const hook = freshSessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  runtime.pendingCauses.set(SESSION, { cause: "ratio", at: Date.now() });
+  const session = sessionRuntime(runtime, SESSION);
+  session.preambleRefreshPending = false;
+  hoistBackoffClear.armed = true;
+
+  await hook({
+    sessionID: SESSION,
+    model: { id: "anthropic/claude-sonnet-4", providerID: "anthropic" },
+    system: [{ type: "text", text: "summarize" }],
+    messages: [{ role: "user", content: [{ type: "text", text: "history line" }] }],
+    options: {},
+    tools: {},
+    agent: "build",
+    result: null,
+  });
+
+  expect(hoistBackoffClear.cleared).toBe(true);
+  expect(session.preambleRefreshPending).toBe(false);
+  expect(runtime.pendingCauses.get(SESSION)?.cause).toBe("ratio");
+  expect(fs.existsSync(`${STATE}/context-log/${SESSION}.log`)).toBe(false);
 });

@@ -59,7 +59,6 @@ function stepEvent(sessionID: string) {
 function observe(runtime: ReturnType<typeof createContextRuntime>, estimate: number) {
   const session = sessionRuntime(runtime, SESSION);
   session.lastEstimate = estimate;
-  session.lastMessageCount = 12;
   session.windowTokens = 100000;
 }
 
@@ -70,7 +69,7 @@ beforeEach(() => {
 test("requests compaction once when a run succeeds above the floor", async () => {
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -91,7 +90,7 @@ test("requests compaction once when a run succeeds above the floor", async () =>
 test("stays silent below the floor", async () => {
   const runtime = createContextRuntime();
   observe(runtime, 31999);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -109,7 +108,7 @@ test("stays silent below the floor", async () => {
 
 test("stays silent with no observed request", async () => {
   const runtime = createContextRuntime();
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -126,7 +125,7 @@ test("stays silent with no observed request", async () => {
 test("dedups a second success without growth", async () => {
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -144,7 +143,7 @@ test("dedups a second success without growth", async () => {
 test("ignores sibling and unknown events", async () => {
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -178,15 +177,22 @@ test("anchors the estimator on step tokens", async () => {
     stateDirectory: STATE,
     isBrainAvailable: () => true,
     reportReceiptFailure: () => undefined,
-    requestCompaction: () => {},
+    requestCompaction: () => true,
   };
 
   await dispatchEvent(stepEvent(SESSION), deps, runtime);
 
   const session = sessionRuntime(runtime, SESSION);
-  // Request size on v2.0.22: input plus cache read plus cache write.
-  expect(session.estimator.anchoredTokens).toBe(1200 + 5600 + 7800);
-  expect(session.estimator.anchoredMessageCount).toBe(12);
+  // Provider total (input + cache read + cache write) calibrates against the
+  // outbound local size recorded by the context hook, not message count.
+  expect(session.estimator).toEqual({ providerTotalTokens: null, outboundLocalTokens: null });
+
+  session.lastOutboundLocalTokens = 10_000;
+  await dispatchEvent(stepEvent(SESSION), deps, runtime);
+  expect(session.estimator).toEqual({
+    providerTotalTokens: 1200 + 5600 + 7800,
+    outboundLocalTokens: 10_000,
+  });
 });
 
 test("ignores steps with malformed tokens", async () => {
@@ -197,7 +203,7 @@ test("ignores steps with malformed tokens", async () => {
     stateDirectory: STATE,
     isBrainAvailable: () => true,
     reportReceiptFailure: () => undefined,
-    requestCompaction: () => {},
+    requestCompaction: () => true,
   };
 
   await dispatchEvent(
@@ -206,7 +212,10 @@ test("ignores steps with malformed tokens", async () => {
     runtime,
   );
 
-  expect(sessionRuntime(runtime, SESSION).estimator.anchoredTokens).toBe(0);
+  expect(sessionRuntime(runtime, SESSION).estimator).toEqual({
+    providerTotalTokens: null,
+    outboundLocalTokens: null,
+  });
 });
 
 test("subscription consumes the stream without blocking setup", async () => {
@@ -217,7 +226,7 @@ test("subscription consumes the stream without blocking setup", async () => {
   const context = { event: { subscribe } } as never;
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
 
   registerCompletionTrigger(
     context,
@@ -240,7 +249,7 @@ test("requests compaction through the narrow client cast", () => {
   const context = { session: { compact } } as never;
   const runtime = createContextRuntime();
 
-  requestSessionCompaction(context, runtime, SESSION, "task-complete");
+  expect(requestSessionCompaction(context, runtime, SESSION, "task-complete")).toBe(true);
 
   expect(compact).toHaveBeenCalledWith({ sessionID: SESSION });
   expect(runtime.pendingCauses.get(SESSION)).toMatchObject({ cause: "task-complete" });
@@ -250,7 +259,7 @@ test("records no cause on hosts without session.compact", () => {
   const context = { session: {} } as never;
   const runtime = createContextRuntime();
 
-  expect(() => requestSessionCompaction(context, runtime, SESSION, "ratio")).not.toThrow();
+  expect(requestSessionCompaction(context, runtime, SESSION, "ratio")).toBe(false);
   expect(runtime.pendingCauses.has(SESSION)).toBe(false);
 });
 
@@ -268,7 +277,7 @@ test("drops the cause when the host rejects the request", async () => {
 test("refuses the completion trigger when the Brain is unavailable", async () => {
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -291,7 +300,7 @@ test("refuses the completion trigger when the Brain is unavailable", async () =>
 test("ignores events once the setup is stale (reload without disposal)", async () => {
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -313,7 +322,7 @@ test("ignores events once the setup is stale (reload without disposal)", async (
 test("drops the trigger when a reload lands mid-hydration", async () => {
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   let live = true;
   const deps = {
     config: CONFIG,
@@ -345,7 +354,7 @@ test("stops consuming once the teardown signal aborts", async () => {
   const context = { event: { subscribe } } as never;
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const controller = new AbortController();
   controller.abort();
 
@@ -381,7 +390,7 @@ test("resubscribes once when the stream throws, then dispatches on the new strea
   const context = { event: { subscribe } } as never;
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
 
   registerCompletionTrigger(
     context,
@@ -409,7 +418,7 @@ test("stops after the second stream failure without further subscribes", async (
   const context = { event: { subscribe } } as never;
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const reportReceiptFailure = vi.fn();
 
   registerCompletionTrigger(
@@ -453,7 +462,7 @@ test("surfaces a failed refusal receipt instead of failing silently", async () =
       stateDirectory: STATE,
       isBrainAvailable: () => false,
       reportReceiptFailure,
-      requestCompaction: vi.fn(),
+      requestCompaction: vi.fn(() => true),
     },
     runtime,
   );
@@ -472,7 +481,7 @@ function endedCompactionEvent(sessionID: string) {
 
 test("ignores a failed compaction when no request was observed", async () => {
   const runtime = createContextRuntime();
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -495,7 +504,7 @@ test("ignores a failed compaction when no request was observed", async () => {
 test("suppresses a repeat request after the host reports a failed compaction", async () => {
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -519,7 +528,7 @@ test("suppresses a repeat request after the host reports a failed compaction", a
 test("requests again after a successful compaction clears the failure", async () => {
   const runtime = createContextRuntime();
   observe(runtime, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -539,7 +548,7 @@ test("requests again after a successful compaction clears the failure", async ()
 test("failure backoff survives a fresh process mid-cooldown", async () => {
   const before = createContextRuntime();
   observe(before, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -564,7 +573,7 @@ test("failure backoff survives a fresh process mid-cooldown", async () => {
 test("ended event clears the persisted backoff across a restart", async () => {
   const before = createContextRuntime();
   observe(before, 100000);
-  const requestCompaction = vi.fn();
+  const requestCompaction = vi.fn(() => true);
   const deps = {
     config: CONFIG,
     stateDirectory: STATE,
@@ -589,7 +598,7 @@ test("skips a second request while one is already outstanding", () => {
   const runtime = createContextRuntime();
   runtime.pendingCauses.set(SESSION, { cause: "task-complete", at: Date.now() });
 
-  requestSessionCompaction(context, runtime, SESSION, "task-complete");
+  expect(requestSessionCompaction(context, runtime, SESSION, "task-complete")).toBe(false);
 
   expect(compact).not.toHaveBeenCalled();
 });
@@ -600,7 +609,7 @@ test("requests again after the outstanding entry expires", () => {
   const runtime = createContextRuntime();
   runtime.pendingCauses.set(SESSION, { cause: "task-complete", at: 0 });
 
-  requestSessionCompaction(context, runtime, SESSION, "task-complete");
+  expect(requestSessionCompaction(context, runtime, SESSION, "task-complete")).toBe(true);
 
   expect(compact).toHaveBeenCalledWith({ sessionID: SESSION });
 });

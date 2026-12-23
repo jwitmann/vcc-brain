@@ -66,47 +66,88 @@ export type StepTokenCounts = {
   readonly cacheWrite: number;
 };
 
-// Local context estimator: adopts the last step's provider total as an anchor
-// covering the first `anchoredMessageCount` messages, and locally counts only
-// what arrived since. Pure data so callers can keep it per session.
+export const ESTIMATOR_SCALE_MIN = 0.5;
+export const ESTIMATOR_SCALE_MAX = 4.0;
+
+// Calibrated local context estimator: ratio between the last step's provider
+// total (input + cache read + cache write) and the local token count of that
+// step's outbound request. Scaling the whole local count (rather than anchoring
+// a message prefix) stays accurate when hook trims only change the outgoing
+// request or a compaction shrinks history. Pure data kept per session.
 export type ContextEstimator = {
-  readonly anchoredTokens: number;
-  readonly anchoredMessageCount: number;
+  readonly providerTotalTokens: number | null;
+  readonly outboundLocalTokens: number | null;
 };
 
 export const EMPTY_ESTIMATOR: ContextEstimator = {
-  anchoredTokens: 0,
-  anchoredMessageCount: 0,
+  providerTotalTokens: null,
+  outboundLocalTokens: null,
 };
 
 export function countTextTokens(text: string): number {
   return encode(text).length;
 }
 
-// Adopt a finished step's provider counts as the anchor, replacing any prior
-// anchor. `messageCount` is the number of request-view messages the anchored
-// request covered, supplied by the caller at anchor time.
-export function anchorEstimator(counts: StepTokenCounts, messageCount: number): ContextEstimator {
-  return {
-    anchoredTokens: counts.input + counts.cacheRead + counts.cacheWrite,
-    anchoredMessageCount: messageCount,
-  };
+// Pair a finished step's provider total with that request's outbound local
+// token count. Non-finite, negative provider totals or non-positive local
+// counts clear the anchor so scaling falls back to scale 1.
+export function anchorEstimator(
+  providerTotalTokens: number | null,
+  outboundLocalTokens: number | null,
+): ContextEstimator {
+  if (
+    providerTotalTokens !== null
+    && Number.isFinite(providerTotalTokens)
+    && providerTotalTokens >= 0
+    && outboundLocalTokens !== null
+    && Number.isFinite(outboundLocalTokens)
+    && outboundLocalTokens > 0
+  ) {
+    return { providerTotalTokens, outboundLocalTokens };
+  }
+  return EMPTY_ESTIMATOR;
 }
 
-// Estimated context size: the provider anchor plus a local count of messages
-// that arrived after it. Before any anchor exists this is a pure local count
-// over the whole request.
+function estimatorScale(estimator: ContextEstimator): number {
+  const providerTotal = estimator.providerTotalTokens;
+  const outboundLocal = estimator.outboundLocalTokens;
+  // typeof guards also protect against legacy pinned runtime shapes after a
+  // hot bundle upgrade.
+  if (
+    typeof providerTotal !== "number"
+    || !Number.isFinite(providerTotal)
+    || typeof outboundLocal !== "number"
+    || !Number.isFinite(outboundLocal)
+    || outboundLocal <= 0
+  ) {
+    return 1;
+  }
+  const raw = providerTotal / outboundLocal;
+  return Math.min(ESTIMATOR_SCALE_MAX, Math.max(ESTIMATOR_SCALE_MIN, raw));
+}
+
+export function scaleTokens(estimator: ContextEstimator, localTokens: number): number {
+  return Math.round(Math.max(0, localTokens) * estimatorScale(estimator));
+}
+
+// Calibrated estimate over every message in the request view. Before any valid
+// anchor exists the scale is 1 (pure local count).
 export function estimateContextTokens(
   estimator: ContextEstimator,
   messages: readonly RequestMessage[],
 ): number {
-  if (estimator.anchoredMessageCount > messages.length) {
-    // History shrank since the anchor (a compaction replaced it with a
-    // summary); the provider total no longer covers these messages.
-    return countRequestMessagesTokens(messages);
-  }
-  const delta = messages.slice(estimator.anchoredMessageCount);
-  return estimator.anchoredTokens + countRequestMessagesTokens(delta);
+  return scaleTokens(estimator, countRequestMessagesTokens(messages));
+}
+
+// Calibrated post-trim estimate from the precomputed untrimmed local count and
+// local token reduction, so callers never subtract unscaled local tokens from
+// a provider-scaled estimate.
+export function estimatePostTrimTokens(
+  estimator: ContextEstimator,
+  untrimmedLocalTokens: number,
+  replacedTokens: number,
+): number {
+  return scaleTokens(estimator, Math.max(0, untrimmedLocalTokens - replacedTokens));
 }
 
 export function countRequestMessagesTokens(messages: readonly RequestMessage[]): number {
