@@ -3,12 +3,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { NodeChildProcessSpawner, NodeFileSystem, NodePath } from "@effect/platform-node";
-import { Effect, Layer } from "effect";
-import { afterEach, beforeEach, expect, test } from "vitest";
-
 import { loadMemorySnapshot } from "@jwitmann/vcc-brain-core/memory/load";
 import { resolveBrainRoots } from "@jwitmann/vcc-brain-core/memory/roots";
 import { renderPreamble } from "@jwitmann/vcc-brain-core/preamble";
+import { Effect, Layer } from "effect";
+import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { runCli } from "../src/cli.ts";
 import { GitError } from "../src/git.ts";
@@ -265,6 +264,9 @@ test("scaffolds a disabled project config and preserves user edits", async () =>
     keepRecentTurns: 3,
     compactOnComplete: true,
     compactFloorTokens: 32000,
+    pruneToolResults: false,
+    pruneThresholdRatio: 0.4,
+    pruneFloorTokens: 16000,
   });
   expect(scaffolded.brainUpdates).toEqual({ enabled: false, toolCallThreshold: 25 });
   expect(scaffolded.preambleRefresh).toEqual({ enabled: false });

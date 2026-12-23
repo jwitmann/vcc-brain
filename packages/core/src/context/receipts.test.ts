@@ -1,7 +1,7 @@
 import { fs, vol } from "memfs";
 import { beforeEach, expect, test, vi } from "vitest";
 
-import { appendReceipt, readReceipts, type ContextReceipt } from "./receipts.ts";
+import { appendReceipt, type ContextReceipt, readReceipts } from "./receipts.ts";
 
 vi.mock("node:fs/promises", async () => {
   const { fs: memoryFileSystem } = await import("memfs");
@@ -44,6 +44,16 @@ const REFRESH: ContextReceipt = {
   reason: "brain-changed",
   at: "2026-10-04T14:00:00Z",
 };
+
+const PRUNE = {
+  kind: "prune",
+  trigger: "threshold",
+  at: "2026-12-23T15:00:00Z",
+  tokens: 120000,
+  removed: 50000,
+  pruned: 3,
+  charsRemoved: 180000,
+} as const;
 
 const BRAIN_REMINDER: ContextReceipt = {
   kind: "brain-reminder",
@@ -112,6 +122,28 @@ test("skips malformed lines when reading", async () => {
 
   const result = await readReceipts(ROOT, SESSION);
   expect(result.ok && result.value).toEqual([TRIM]);
+});
+
+test("round-trips prune receipts", async () => {
+  const written = await appendReceipt(ROOT, SESSION, PRUNE);
+  expect(written.ok).toBe(true);
+
+  const result = await readReceipts(ROOT, SESSION);
+  expect(result.ok && result.value).toEqual([PRUNE]);
+});
+
+test("skips malformed prune receipt lines missing accounting fields", async () => {
+  const written = await appendReceipt(ROOT, SESSION, PRUNE);
+  expect(written.ok).toBe(true);
+  const missingChars = { ...PRUNE, charsRemoved: undefined };
+  const missingPruned = { ...PRUNE, pruned: undefined };
+  fs.appendFileSync(
+    `${ROOT}/${SESSION}.log`,
+    `${JSON.stringify(missingChars)}\n${JSON.stringify(missingPruned)}\n`,
+  );
+
+  const result = await readReceipts(ROOT, SESSION);
+  expect(result.ok && result.value).toEqual([PRUNE]);
 });
 
 test("rejects path traversal session IDs", async () => {

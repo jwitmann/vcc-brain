@@ -1,9 +1,9 @@
-import type { TriggerConfig } from "@jwitmann/vcc-brain-core/context/triggers";
 import {
+  type AgentPolicyMap,
   parseAgentPolicyMap,
   resolveProjectField,
-  type AgentPolicyMap,
 } from "@jwitmann/vcc-brain-core/agent-policy";
+import type { TriggerConfig } from "@jwitmann/vcc-brain-core/context/triggers";
 import {
   DEFAULT_REDACT_POLICY,
   parseRedactBlock as parseCoreRedactBlock,
@@ -29,11 +29,18 @@ export type ContextManagementConfig = {
   readonly ratio: number;
   readonly hardCapTokens: number;
   // Reserved: parsed for config compatibility with the opencode adapters, but
-  // no trim path exists in this adapter yet (DSH owns tool-result reduction
-  // via its own pruner services). Enforcement lands with the trim port.
+  // no llm/stream trim path exists in this adapter. Host pruneSession prunes
+  // every surface tool result above the pruner's own thresholdChars and takes
+  // no turn-range filter, so keepRecentTurns does not bound pruning.
   readonly keepRecentTurns: number;
   readonly compactOnComplete: boolean;
   readonly compactFloorTokens: number;
+  // Opt-in active tool-result pruning via host toolResultPruner.pruneSession
+  // at completed turn/end below backend compaction thresholdRatio. Runs in
+  // both backstop and dsh-compaction-vcc coexistence; default off.
+  readonly pruneToolResults: boolean;
+  readonly pruneThresholdRatio: number;
+  readonly pruneFloorTokens: number;
 };
 
 export type BrainUpdatesConfig = {
@@ -60,6 +67,9 @@ export const DEFAULT_CONTEXT_MANAGEMENT_CONFIG: ContextManagementConfig = {
   keepRecentTurns: 3,
   compactOnComplete: true,
   compactFloorTokens: 32000,
+  pruneToolResults: false,
+  pruneThresholdRatio: 0.4,
+  pruneFloorTokens: 16000,
 };
 
 export const DEFAULT_BRAIN_UPDATES_CONFIG: BrainUpdatesConfig = {
@@ -171,19 +181,34 @@ function parseContextManagementBlock(
   const keepRecentTurns = readNumber(path, block, "keepRecentTurns", base.keepRecentTurns);
   const compactOnComplete = readBoolean(path, block, "compactOnComplete", base.compactOnComplete);
   const compactFloorTokens = readNumber(path, block, "compactFloorTokens", base.compactFloorTokens);
+  const pruneToolResults = readBoolean(path, block, "pruneToolResults", base.pruneToolResults);
+  const pruneThresholdRatio = readNumber(
+    path,
+    block,
+    "pruneThresholdRatio",
+    base.pruneThresholdRatio,
+  );
+  const pruneFloorTokens = readNumber(path, block, "pruneFloorTokens", base.pruneFloorTokens);
   if (!enabled.ok) return enabled;
   if (!ratio.ok) return ratio;
   if (!hardCapTokens.ok) return hardCapTokens;
   if (!keepRecentTurns.ok) return keepRecentTurns;
   if (!compactOnComplete.ok) return compactOnComplete;
   if (!compactFloorTokens.ok) return compactFloorTokens;
+  if (!pruneToolResults.ok) return pruneToolResults;
+  if (!pruneThresholdRatio.ok) return pruneThresholdRatio;
+  if (!pruneFloorTokens.ok) return pruneFloorTokens;
   if (ratio.value <= 0 || ratio.value > 1) {
     return failure({ message: `The "${path}.ratio" option must be in (0, 1].` });
+  }
+  if (pruneThresholdRatio.value <= 0 || pruneThresholdRatio.value > 1) {
+    return failure({ message: `The "${path}.pruneThresholdRatio" option must be in (0, 1].` });
   }
   for (const [key, value] of [
     ["hardCapTokens", hardCapTokens.value],
     ["keepRecentTurns", keepRecentTurns.value],
     ["compactFloorTokens", compactFloorTokens.value],
+    ["pruneFloorTokens", pruneFloorTokens.value],
   ] as const) {
     if (value < 0) {
       return failure({ message: `The "${path}.${key}" option must be non-negative.` });
@@ -199,6 +224,9 @@ function parseContextManagementBlock(
     keepRecentTurns: keepRecentTurns.value,
     compactOnComplete: compactOnComplete.value,
     compactFloorTokens: compactFloorTokens.value,
+    pruneToolResults: pruneToolResults.value,
+    pruneThresholdRatio: pruneThresholdRatio.value,
+    pruneFloorTokens: pruneFloorTokens.value,
   });
 }
 

@@ -1,34 +1,35 @@
 import { homedir } from "node:os";
-import { loadMemorySnapshot } from "@jwitmann/vcc-brain-core/memory/load";
-import { resolveBrainRoots, resolveStateDirectory } from "@jwitmann/vcc-brain-core/memory/roots";
-import { renderPreamble } from "@jwitmann/vcc-brain-core/preamble";
-import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
-import { DEFAULT_REDACT_POLICY, redactConfigHash } from "@jwitmann/vcc-brain-core/redact/policy";
-import { scrubGuidanceText } from "@jwitmann/vcc-brain-core/redact";
+import type { Context } from "@deepseek-ai/cordis";
+import type { Agent } from "@deepseek-ai/dsh-agent";
 import {
   resolveAgentGuidanceText,
   resolveAgentPolicy,
 } from "@jwitmann/vcc-brain-core/agent-policy";
+import { loadMemorySnapshot } from "@jwitmann/vcc-brain-core/memory/load";
+import { resolveBrainRoots, resolveStateDirectory } from "@jwitmann/vcc-brain-core/memory/roots";
+import { renderPreamble } from "@jwitmann/vcc-brain-core/preamble";
 import { fingerprintPreamble } from "@jwitmann/vcc-brain-core/preamble-refresh";
-import type { Context } from "@deepseek-ai/cordis";
-import type { Agent } from "@deepseek-ai/dsh-agent";
+import { scrubGuidanceText } from "@jwitmann/vcc-brain-core/redact";
+import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
+import { DEFAULT_REDACT_POLICY, redactConfigHash } from "@jwitmann/vcc-brain-core/redact/policy";
+import { resolveDshAgentKeys } from "./agents.ts";
 import { maybeAppendBrainUpdateReminder } from "./brain-updates.ts";
 import { registerCommands } from "./commands.ts";
-import { resolveDshAgentKeys } from "./agents.ts";
 import { DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG, parseVccBrainConfig } from "./config.ts";
 import { registerSessionObservers, type TokenMeterLike } from "./events.ts";
 import {
-  registerLoopEnforcement,
   type CommandsService,
   type CompactionService,
+  registerLoopEnforcement,
 } from "./pre-step.ts";
 import { cachedProjectConfig, resolveProjectConfig } from "./project-config.ts";
+import { isToolResultPrunerLike, type ToolResultPrunerLike } from "./prune.ts";
 import { maybeRefreshPreamble } from "./refresh.ts";
 import {
-  sessionRuntime,
-  sharedDshRuntime,
   type DshRuntime,
   type ReceiptFailureKind,
+  sessionRuntime,
+  sharedDshRuntime,
 } from "./runtime.ts";
 import { DEFAULT_BRAIN_PATHS, registerCompactionShaping } from "./shaping.ts";
 
@@ -78,7 +79,8 @@ export function apply(context: Context, rawConfig?: unknown): void {
     meter: TokenMeterLike | null;
     compaction: CompactionService | null;
     commands: CommandsService | null;
-  } = { meter: null, compaction: null, commands: null };
+    pruner: ToolResultPrunerLike | null;
+  } = { meter: null, compaction: null, commands: null, pruner: null };
   context.inject(["commands"], (scoped: Context) => {
     // The `/compact` backend lives in command scope (proven live: manual
     // `/compact` works while agent-scope reads miss everywhere). Capture
@@ -374,6 +376,18 @@ export function apply(context: Context, rawConfig?: unknown): void {
   } catch {
     // Logging must never break plugin startup.
   }
+  try {
+    context.inject(["toolResultPruner"], (scoped: Context) => {
+      try {
+        const pruner = (scoped as unknown as { toolResultPruner: unknown }).toolResultPruner;
+        if (isToolResultPrunerLike(pruner)) rootServices.pruner = pruner;
+      } catch {
+        // Absent here; per-session resolution still applies.
+      }
+    });
+  } catch {
+    // Logging must never break plugin startup.
+  }
   // Per-agent service cache. The payload is the `{ agent, source, signal }`
   // envelope; a bare agent is accepted for forward tolerance. Never throws
   // into the host; a miss simply leaves the session uncached for live-read
@@ -483,6 +497,26 @@ export function apply(context: Context, rawConfig?: unknown): void {
     }
     return rootServices.commands;
   };
+  // Active tool-result pruner resolution per session: when an agent scope is
+  // cached for the session (agentServices), preset isolate-realm pruner via
+  // official agentPresets.serviceFor first (respects per-preset
+  // thresholdChars/headChars/tailChars budgets), then live agent-scope
+  // ctx.get("toolResultPruner"); otherwise root capture. Never cached on the
+  // session runtime so late-starting pruners resolve on later turns.
+  const prunerForSession = (sessionId: string): ToolResultPrunerLike | null => {
+    const ctx = agentServices.get(sessionId)?.ctx ?? null;
+    if (ctx !== null) {
+      const presetPruner = presetServiceForAgentContext(context, ctx, "toolResultPruner");
+      if (isToolResultPrunerLike(presetPruner)) return presetPruner;
+      try {
+        const live = ctx.get("toolResultPruner");
+        if (isToolResultPrunerLike(live)) return live;
+      } catch {
+        // Fall through to the root capture.
+      }
+    }
+    return rootServices.pruner;
+  };
   // The meter resolves per evaluation and is never pinned: cached service,
   // live agent-scope read (self-healing when `agent/created` was missed),
   // then the root capture. Absent everywhere skips evaluation with the
@@ -512,6 +546,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
       ...baseDeps,
       config: config.contextManagement,
       meterForSession,
+      prunerForSession,
       resolveConfig: projectDirectory =>
         resolveEffectiveConfig(projectDirectory).then(c => c.contextManagement),
     },
@@ -550,15 +585,17 @@ export function apply(context: Context, rawConfig?: unknown): void {
   });
 }
 
-// Reads `compaction` from an Agent's isolated preset group via the official
-// host `agentPresets.serviceFor(agent, "compaction")` method (public API on
-// `@deepseek-ai/dsh-agent-preset-registry`). Keeps `this` bound to the
-// registry (`this.generationFor` inside serviceFor), checks shape only, and
-// returns null on any missing registry or throwing scope. Never reads file
+// Reads a service from an Agent's isolated preset group via the official
+// host `agentPresets.serviceFor({ ctx: agentCtx }, name)` method (public API on
+// `@deepseek-ai/dsh-agent-preset-registry`; serviceFor reads only `agent.ctx`).
+// Keeps `this` bound to the registry (`this.generationFor` inside serviceFor)
+// and returns null on any missing registry or throwing scope. Never reads file
 // paths or plugin folders.
-function presetCompactionForAgent(context: Context, agent: unknown): CompactionService | null {
-  if (typeof agent !== "object" || agent === null) return null;
-  const agentCtx = (agent as Record<string, unknown>).ctx;
+function presetServiceForAgentContext(
+  context: Context,
+  agentCtx: unknown,
+  serviceName: string,
+): unknown {
   if (typeof agentCtx !== "object" || agentCtx === null) return null;
   try {
     const getService = (context as unknown as { get?: (name: string) => unknown }).get;
@@ -567,11 +604,17 @@ function presetCompactionForAgent(context: Context, agent: unknown): CompactionS
     if (typeof registry !== "object" || registry === null) return null;
     const serviceFor = (registry as Record<string, unknown>).serviceFor;
     if (typeof serviceFor !== "function") return null;
-    const service = Reflect.apply(serviceFor, registry, [{ ctx: agentCtx }, "compaction"]);
-    return isCompactionServiceLike(service) ? service : null;
+    return Reflect.apply(serviceFor, registry, [{ ctx: agentCtx }, serviceName]);
   } catch {
     return null;
   }
+}
+
+function presetCompactionForAgent(context: Context, agent: unknown): CompactionService | null {
+  if (typeof agent !== "object" || agent === null) return null;
+  const agentCtx = (agent as Record<string, unknown>).ctx;
+  const service = presetServiceForAgentContext(context, agentCtx, "compaction");
+  return isCompactionServiceLike(service) ? service : null;
 }
 
 // Narrowing guards for host services read through untyped scopes. Shape

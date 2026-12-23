@@ -1,10 +1,11 @@
+import { join } from "node:path";
+import type { Context } from "@deepseek-ai/cordis";
 import { failureBackoffClear } from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import { evaluateTrigger } from "@jwitmann/vcc-brain-core/context/triggers";
-import type { Context } from "@deepseek-ai/cordis";
-import { join } from "node:path";
 
 import { type ContextManagementConfig, toTriggerConfig } from "./config.ts";
+import { maybePruneToolResults, type ToolResultPrunerLike } from "./prune.ts";
 import {
   type DshDeps,
   type DshRuntime,
@@ -49,6 +50,12 @@ export type EventsDeps = DshDeps & {
   // session project. Absent = profile block (pre-override behavior).
   readonly resolveConfig?: (projectDirectory: string) => Promise<ContextManagementConfig>;
   readonly meterForSession?: (sessionId: string) => TokenMeterLike | null;
+  // Optional per-session host toolResultPruner resolver (preset isolate realm
+  // first, then agent scope, then root). `toolResultPruner` is the static
+  // fallback used by tests. Absent everywhere skips pruning without blocking
+  // trigger evaluation.
+  readonly prunerForSession?: (sessionId: string) => ToolResultPrunerLike | null;
+  readonly toolResultPruner?: ToolResultPrunerLike;
 };
 
 export function registerSessionObservers(
@@ -211,6 +218,33 @@ async function handleTurnEnd(
   }
 
   const session = sessionRuntime(runtime, sessionId);
+  // Opt-in active tool-result pruning runs before trigger evaluation on the
+  // same completed turn/end (outside the session/event publication boundary
+  // because effectiveContextConfig/hydration above awaited) so pressure
+  // relieved by pruning never triggers a redundant compaction.
+  const prunePass = effectiveConfig.pruneToolResults
+    ? maybePruneToolResults(
+        {
+          session: rawSession,
+          sessionId,
+          config: effectiveConfig,
+          pruner: deps.prunerForSession?.(sessionId) ?? deps.toolResultPruner ?? null,
+          meter,
+          estimate,
+          window,
+          now: Date.now(),
+        },
+        deps,
+        runtime,
+      )
+    : null;
+  if (prunePass !== null) estimate = prunePass.postEstimate;
+  const pruneReceipt = prunePass?.receipt ?? null;
+  // Commit measurement, dedup state, and compaction intent synchronously from
+  // the post-prune estimate before any receipt I/O: awaiting the prune receipt
+  // write above this block would let an interleaved compaction/end land its
+  // post-cut estimate and clear `pendingCompaction` mid-write, only to be
+  // clobbered when this handler resumes with pre-cut numbers.
   session.lastEstimate = estimate;
   session.contextWindow = window;
 
@@ -242,13 +276,24 @@ async function handleTurnEnd(
         return pressure.fire !== null ? pressure : complete;
       })();
   session.triggerState = decision.state;
-  if (decision.fire === null) return;
-  if (shouldSuppressCompactionRequest(session, estimate, window ?? 0, Date.now())) return;
+  if (
+    decision.fire !== null
+    && !shouldSuppressCompactionRequest(session, estimate, window ?? 0, Date.now())
+  ) {
+    // Intent only. The cause is recorded by our enforcer at the dispatch
+    // site: a stashed-but-never-enforced intent must never mislabel a later
+    // host-initiated compaction. The stash expires on read.
+    session.pendingCompaction = { cause: decision.fire, estimate, at: Date.now() };
+  }
 
-  // Intent only. The cause is recorded by our enforcer at the dispatch
-  // site: a stashed-but-never-enforced intent must never mislabel a later
-  // host-initiated compaction. The stash expires on read.
-  session.pendingCompaction = { cause: decision.fire, estimate, at: Date.now() };
+  if (pruneReceipt !== null && !isDshStale(deps)) {
+    const written = await appendReceipt(
+      join(deps.stateDirectory, "context-log"),
+      sessionId,
+      pruneReceipt,
+    );
+    if (!written.ok) reportReceiptFailureOnce(runtime, deps, sessionId, "prune");
+  }
 }
 
 async function handleCompactionEnd(
@@ -308,6 +353,9 @@ async function handleCompactionEnd(
   const cleared = await failureBackoffClear(deps.stateDirectory, sessionId);
   if (isDshStale(deps)) return;
   session.lastCompactionFailure = null;
+  // A landed compaction cut rewrote the surface: post-cut surface starts a
+  // fresh prune growth band.
+  session.lastPruneTokens = null;
   if (!cleared.ok) reportReceiptFailureOnce(runtime, deps, sessionId, "compact");
   session.pendingCompaction = null;
   // The checkpoint rewrote history: refresh the preamble without gates.

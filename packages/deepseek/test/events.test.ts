@@ -1,11 +1,13 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import type { Context } from "@deepseek-ai/cordis";
 import { failureBackoffGet } from "@jwitmann/vcc-brain-core/context/failure-backoff";
+import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import { describe, expect, test, vi } from "vitest";
 import { DEFAULT_CONTEXT_MANAGEMENT_CONFIG } from "../src/config.ts";
-import { dispatchSessionEvent, type EventsDeps } from "../src/events.ts";
+import { dispatchSessionEvent, type EventsDeps, registerSessionObservers } from "../src/events.ts";
 import { maybeEnforceCompaction } from "../src/pre-step.ts";
 import {
   countSessionCompletedCalls,
@@ -903,6 +905,495 @@ describe("Phase 3C coexistence pressure stand-down and cause cleanup", () => {
       expect(session.lastCompactionFailure?.estimate).toBe(40000);
       const stored = await failureBackoffGet(stateDirectory, sessionId);
       expect(stored.ok && stored.value?.estimate).toBe(40000);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+});
+
+async function readContextReceipts(stateDirectory: string, sessionId: string) {
+  const result = await readReceipts(join(stateDirectory, "context-log"), sessionId);
+  expect(result.ok).toBe(true);
+  return result.ok ? result.value : [];
+}
+
+describe("turn/end active tool-result pruning", () => {
+  const pruningConfig = {
+    ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
+    enabled: true,
+    ratio: 0.5,
+    hardCapTokens: 950000,
+    compactOnComplete: false,
+    compactFloorTokens: 1000,
+    pruneToolResults: true,
+    pruneThresholdRatio: 0.4,
+    pruneFloorTokens: 16000,
+  };
+
+  test("prunes below pressure and evaluates compaction triggers on post-prune tokens", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-ev-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-relieves";
+    try {
+      let currentTokens = 120000;
+      const pruneSession = vi.fn((_session: unknown) => {
+        currentTokens = 70000;
+        return {
+          pruned: [
+            {
+              originalSeq: 2,
+              replacementSeq: 9,
+              callId: "c1",
+              charsBefore: 20000,
+              charsAfter: 1000,
+            },
+          ],
+          charsRemoved: 19000,
+        };
+      });
+      const overrides = {
+        stateDirectory,
+        tokenMeter: {
+          measure: () => ({ totalTokens: currentTokens }),
+          contextPressure: () => ({ contextWindow: 200000 }),
+        },
+        config: pruningConfig,
+        toolResultPruner: { pruneSession },
+      };
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps(overrides),
+        runtime,
+      );
+      expect(pruneSession).toHaveBeenCalledTimes(1);
+      const session = sessionRuntime(runtime, sessionId);
+      expect(session.lastEstimate).toBe(70000);
+      expect(session.pendingCompaction).toBe(null);
+      const receipts = await readContextReceipts(stateDirectory, sessionId);
+      const pruneReceipts = receipts.filter(receipt => receipt.kind === "prune");
+      expect(pruneReceipts).toEqual([
+        {
+          kind: "prune",
+          trigger: "threshold",
+          at: expect.any(String),
+          tokens: 120000,
+          removed: 50000,
+          pruned: 1,
+          charsRemoved: 19000,
+        },
+      ]);
+      expect(receipts.some(receipt => receipt.kind === "compact")).toBe(false);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("pruneToolResults false (default) leaves pressure stashing unchanged", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-off-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-off";
+    try {
+      const pruneSession = vi.fn();
+      const overrides = {
+        stateDirectory,
+        tokenMeter: {
+          measure: () => ({ totalTokens: 120000 }),
+          contextPressure: () => ({ contextWindow: 200000 }),
+        },
+        config: { ...pruningConfig, pruneToolResults: false },
+        toolResultPruner: { pruneSession },
+      };
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps(overrides),
+        runtime,
+      );
+      expect(pruneSession).not.toHaveBeenCalled();
+      const session = sessionRuntime(runtime, sessionId);
+      expect(session.lastEstimate).toBe(120000);
+      expect(session.pendingCompaction?.cause).toBe("ratio");
+      const receipts = await readContextReceipts(stateDirectory, sessionId);
+      expect(receipts.some(receipt => receipt.kind === "prune")).toBe(false);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("active pruning still runs in dsh-compaction-vcc coexistence while request pressure stands down", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-coex-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-coex";
+    try {
+      sessionRuntime(runtime, sessionId).vccBackendSeen = true;
+      let currentTokens = 120000;
+      const pruneSession = vi.fn(() => {
+        currentTokens = 105000;
+        return {
+          pruned: [
+            {
+              originalSeq: 3,
+              replacementSeq: 10,
+              callId: "c2",
+              charsBefore: 12000,
+              charsAfter: 5000,
+            },
+          ],
+          charsRemoved: 7000,
+        };
+      });
+      const overrides = {
+        stateDirectory,
+        tokenMeter: {
+          measure: () => ({ totalTokens: currentTokens }),
+          contextPressure: () => ({ contextWindow: 200000 }),
+        },
+        config: pruningConfig,
+        toolResultPruner: { pruneSession },
+      };
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps(overrides),
+        runtime,
+      );
+      expect(pruneSession).toHaveBeenCalledTimes(1);
+      expect(sessionRuntime(runtime, sessionId).lastEstimate).toBe(105000);
+      expect(sessionRuntime(runtime, sessionId).pendingCompaction).toBe(null);
+      const receipts = await readContextReceipts(stateDirectory, sessionId);
+      expect(receipts.filter(receipt => receipt.kind === "prune")).toHaveLength(1);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("active pruning stays off without an initialized Brain and writes the refusal receipt", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-nobrain-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-nobrain";
+    try {
+      const pruneSession = vi.fn();
+      const overrides = {
+        stateDirectory,
+        isBrainAvailable: () => false,
+        tokenMeter: {
+          measure: () => ({ totalTokens: 120000 }),
+          contextPressure: () => ({ contextWindow: 200000 }),
+        },
+        config: pruningConfig,
+        toolResultPruner: { pruneSession },
+      };
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps(overrides),
+        runtime,
+      );
+      expect(pruneSession).not.toHaveBeenCalled();
+      const receipts = await readContextReceipts(stateDirectory, sessionId);
+      expect(receipts.some(receipt => receipt.kind === "refusal")).toBe(true);
+      expect(receipts.some(receipt => receipt.kind === "prune")).toBe(false);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("active pruning skips non-completed turns and disabled context management", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-gates-"));
+    const runtime = createDshRuntime();
+    try {
+      const pruneSession = vi.fn();
+      const base = {
+        stateDirectory,
+        tokenMeter: {
+          measure: () => ({ totalTokens: 120000 }),
+          contextPressure: () => ({ contextWindow: 200000 }),
+        },
+        config: pruningConfig,
+        toolResultPruner: { pruneSession },
+      };
+      await dispatchSessionEvent(
+        { id: "s-err" },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "error" } } },
+        deps(base),
+        runtime,
+      );
+      const disabled = {
+        ...base,
+        config: { ...pruningConfig, enabled: false },
+      };
+      await dispatchSessionEvent(
+        { id: "s-disabled" },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps(disabled),
+        runtime,
+      );
+      expect(pruneSession).not.toHaveBeenCalled();
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("pruner miss leaves trigger evaluation and lastEstimate working normally", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-miss-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-miss";
+    try {
+      const overrides = {
+        stateDirectory,
+        tokenMeter: {
+          measure: () => ({ totalTokens: 120000 }),
+          contextPressure: () => ({ contextWindow: 200000 }),
+        },
+        config: pruningConfig,
+        prunerForSession: () => null,
+      };
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps(overrides),
+        runtime,
+      );
+      const session = sessionRuntime(runtime, sessionId);
+      expect(session.lastEstimate).toBe(120000);
+      expect(session.pendingCompaction?.cause).toBe("ratio");
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("prune runs after the session/event publication boundary so session.append is never reentered", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-pub-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-pub";
+    let publicationOpen = false;
+    const appended: string[] = [];
+    try {
+      const fakeSession = {
+        id: sessionId,
+        append: (type: string) => {
+          if (publicationOpen) throw new Error("reentrant append rejected");
+          appended.push(type);
+          return { seq: appended.length, type };
+        },
+      };
+      const pruner = {
+        pruneSession: (session: unknown) => {
+          (session as { append: (type: string) => unknown }).append("compaction/prune");
+          (session as { append: (type: string) => unknown }).append("tool/result");
+          return {
+            pruned: [
+              {
+                originalSeq: 2,
+                replacementSeq: 12,
+                callId: "c9",
+                charsBefore: 10000,
+                charsAfter: 2000,
+              },
+            ],
+            charsRemoved: 8000,
+          };
+        },
+      };
+      const handlers = new Map<string, (...args: unknown[]) => unknown>();
+      const mockContext = {
+        on: (event: string, handler: (...args: unknown[]) => unknown) => {
+          handlers.set(event, handler);
+        },
+      };
+      registerSessionObservers(
+        mockContext as unknown as Context,
+        deps({
+          stateDirectory,
+          tokenMeter: {
+            measure: () => ({ totalTokens: 120000 }),
+            contextPressure: () => ({ contextWindow: 200000 }),
+          },
+          config: pruningConfig,
+          toolResultPruner: pruner,
+        }),
+        runtime,
+      );
+
+      // Mirror host session.append: publish synchronously inside an open publication boundary.
+      publicationOpen = true;
+      try {
+        handlers.get("session/event")?.(fakeSession, {
+          type: "turn/end",
+          seq: 50,
+          data: { turn: 1, reason: { kind: "completed" } },
+        });
+      } finally {
+        publicationOpen = false;
+      }
+      const pendingStash = sessionRuntime(runtime, sessionId).triggerStashInFlight;
+      expect(pendingStash).toBeInstanceOf(Promise);
+      await pendingStash;
+      expect(appended).toEqual(["compaction/prune", "tool/result"]);
+      const receipts = await readContextReceipts(stateDirectory, sessionId);
+      expect(receipts.filter(receipt => receipt.kind === "prune")).toHaveLength(1);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("hydration ignores prune receipts without seeding compaction fired markers", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-hyd-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-hydrate";
+    try {
+      await appendReceipt(join(stateDirectory, "context-log"), sessionId, {
+        kind: "prune",
+        trigger: "threshold",
+        at: new Date().toISOString(),
+        tokens: 120000,
+        removed: 50000,
+        pruned: 1,
+        charsRemoved: 19000,
+      });
+      await ensureSessionHydrated(stateDirectory, runtime, sessionId);
+      expect(sessionRuntime(runtime, sessionId).triggerState.fired).toEqual({});
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("prunerForSession resolver takes precedence over static toolResultPruner dep", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-prio-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-prio";
+    try {
+      const viaResolver = vi.fn(() => ({ pruned: [], charsRemoved: 0 }));
+      const viaStatic = vi.fn(() => ({ pruned: [], charsRemoved: 0 }));
+      const overrides = {
+        stateDirectory,
+        tokenMeter: {
+          measure: () => ({ totalTokens: 120000 }),
+          contextPressure: () => ({ contextWindow: 200000 }),
+        },
+        config: pruningConfig,
+        prunerForSession: () => ({ pruneSession: viaResolver }),
+        toolResultPruner: { pruneSession: viaStatic },
+      };
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps(overrides),
+        runtime,
+      );
+      expect(viaResolver).toHaveBeenCalledTimes(1);
+      expect(viaStatic).not.toHaveBeenCalled();
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("prune receipt write failure reports via prune failure kind once and keeps committed post-prune state", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-rcptfail-ev-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-rcptfail";
+    try {
+      await writeFile(join(stateDirectory, "context-log"), "not-a-directory");
+      const reportReceiptFailure = vi.fn();
+      let currentTokens = 120000;
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps({
+          stateDirectory,
+          reportReceiptFailure,
+          tokenMeter: {
+            measure: () => ({ totalTokens: currentTokens }),
+            contextPressure: () => ({ contextWindow: 200000 }),
+          },
+          config: pruningConfig,
+          toolResultPruner: {
+            pruneSession: () => {
+              currentTokens = 80000;
+              return {
+                pruned: [
+                  {
+                    originalSeq: 2,
+                    replacementSeq: 9,
+                    callId: "c1",
+                    charsBefore: 10000,
+                    charsAfter: 1000,
+                  },
+                ],
+                charsRemoved: 9000,
+              };
+            },
+          },
+        }),
+        runtime,
+      );
+      const session = sessionRuntime(runtime, sessionId);
+      expect(session.lastEstimate).toBe(80000);
+      expect(session.lastPruneTokens).toBe(120000);
+      expect(reportReceiptFailure).toHaveBeenCalledTimes(1);
+      expect(reportReceiptFailure).toHaveBeenCalledWith(sessionId, "prune");
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("active pruning compaction-reset invariant", () => {
+  test("a non-error compaction/end clears lastPruneTokens so post-cut surface can be pruned again", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-prune-reset-"));
+    const runtime = createDshRuntime();
+    const sessionId = "prune-ev-comp-reset";
+    try {
+      const session = sessionRuntime(runtime, sessionId);
+      session.lastPruneTokens = 120000;
+      const pruneSession = vi.fn(() => ({
+        pruned: [
+          { originalSeq: 2, replacementSeq: 9, callId: "c1", charsBefore: 10000, charsAfter: 1000 },
+        ],
+        charsRemoved: 9000,
+      }));
+      const overrides = {
+        stateDirectory,
+        tokenMeter: {
+          measure: () => ({ totalTokens: 120000 }),
+          contextPressure: () => ({ contextWindow: 200000 }),
+        },
+        config: {
+          ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
+          enabled: true,
+          compactOnComplete: false,
+          pruneToolResults: true,
+          pruneThresholdRatio: 0.4,
+          pruneFloorTokens: 16000,
+        },
+        toolResultPruner: { pruneSession },
+      };
+      // Still inside PRUNE_RETRY_GROWTH_TOKENS of lastPruneTokens: skipped.
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps(overrides),
+        runtime,
+      );
+      expect(pruneSession).not.toHaveBeenCalled();
+
+      // A non-error compaction cut lands and resets the prune growth baseline.
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "compaction/end", data: { summarySeq: 8 } },
+        deps(overrides),
+        runtime,
+      );
+      expect(session.lastPruneTokens).toBe(null);
+
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 2, reason: { kind: "completed" } } },
+        deps(overrides),
+        runtime,
+      );
+      expect(pruneSession).toHaveBeenCalledTimes(1);
     } finally {
       await rm(stateDirectory, { recursive: true, force: true });
     }

@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 
-import { DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG, parseVccBrainConfig } from "../src/config.ts";
+import {
+  DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
+  DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG,
+  parseProjectConfig,
+  parseVccBrainConfig,
+} from "../src/config.ts";
 
 describe("vcc-brain-deepseek config", () => {
   test("absent config yields all-disabled defaults", () => {
@@ -87,4 +92,66 @@ describe("vcc-brain-deepseek config", () => {
     expect(parseVccBrainConfig({ redact: { allows: "x" } }).ok).toBe(false);
     expect(parseVccBrainConfig({ redact: [1] }).ok).toBe(false);
   });
+});
+
+test("pruning knobs default off with documented defaults", () => {
+  expect(DEFAULT_CONTEXT_MANAGEMENT_CONFIG.pruneToolResults).toBe(false);
+  expect(DEFAULT_CONTEXT_MANAGEMENT_CONFIG.pruneThresholdRatio).toBe(0.4);
+  expect(DEFAULT_CONTEXT_MANAGEMENT_CONFIG.pruneFloorTokens).toBe(16000);
+  const parsed = parseVccBrainConfig({ contextManagement: { enabled: true } });
+  expect(parsed.ok).toBe(true);
+  if (!parsed.ok) return;
+  expect(parsed.value.contextManagement.pruneToolResults).toBe(false);
+  expect(parsed.value.contextManagement.pruneThresholdRatio).toBe(0.4);
+  expect(parsed.value.contextManagement.pruneFloorTokens).toBe(16000);
+});
+
+test("pruning knobs accept valid overrides and pruneThresholdRatio of 1", () => {
+  const parsed = parseVccBrainConfig({
+    contextManagement: {
+      enabled: true,
+      pruneToolResults: true,
+      pruneThresholdRatio: 0.35,
+      pruneFloorTokens: 8000,
+    },
+  });
+  expect(parsed.ok).toBe(true);
+  if (!parsed.ok) return;
+  expect(parsed.value.contextManagement.pruneToolResults).toBe(true);
+  expect(parsed.value.contextManagement.pruneThresholdRatio).toBe(0.35);
+  expect(parsed.value.contextManagement.pruneFloorTokens).toBe(8000);
+  expect(parseVccBrainConfig({ contextManagement: { pruneThresholdRatio: 1 } }).ok).toBe(true);
+});
+
+test("pruning knobs reject wrong types and out-of-range values loudly", () => {
+  for (const ratio of [0, -0.2, 1.01, "0.4", Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(parseVccBrainConfig({ contextManagement: { pruneThresholdRatio: ratio } }).ok).toBe(
+      false,
+    );
+  }
+  expect(parseVccBrainConfig({ contextManagement: { pruneToolResults: "yes" } }).ok).toBe(false);
+  for (const floor of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(parseVccBrainConfig({ contextManagement: { pruneFloorTokens: floor } }).ok).toBe(false);
+  }
+});
+
+test("project config merges partial pruning overrides and falls back per block on invalid values", () => {
+  const base = parseVccBrainConfig({
+    contextManagement: { pruneThresholdRatio: 0.3, pruneFloorTokens: 12000 },
+  });
+  expect(base.ok).toBe(true);
+  if (!base.ok) return;
+
+  const merged = parseProjectConfig({ contextManagement: { pruneToolResults: true } }, base.value);
+  expect(merged.warnings).toEqual([]);
+  expect(merged.config.contextManagement.pruneToolResults).toBe(true);
+  expect(merged.config.contextManagement.pruneThresholdRatio).toBe(0.3);
+  expect(merged.config.contextManagement.pruneFloorTokens).toBe(12000);
+
+  const invalid = parseProjectConfig(
+    { contextManagement: { pruneThresholdRatio: 0, pruneToolResults: true } },
+    base.value,
+  );
+  expect(invalid.warnings.length).toBeGreaterThan(0);
+  expect(invalid.config.contextManagement).toEqual(base.value.contextManagement);
 });

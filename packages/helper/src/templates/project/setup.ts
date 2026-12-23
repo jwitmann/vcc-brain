@@ -1,5 +1,5 @@
-import { PROJECT_VCC_BRAIN_TEMPLATE } from "./vcc-brain.ts";
 import { PROJECT_SHARED_README_TEMPLATE } from "./shared-readme.ts";
+import { PROJECT_VCC_BRAIN_TEMPLATE } from "./vcc-brain.ts";
 
 export const PROJECT_SETUP_TEMPLATE = `# Project Setup
 
@@ -141,11 +141,11 @@ Ask only when the Helper output above shows \`Created .vcc-brain/config.json\` t
 
 Task: Use the harness's \`question\` tool with multiple selection. Describe each feature in one line, harness-accurately (you know which harness this is):
 
-- Context management — on OpenCode, trims bulky tool output and compacts history past a window ratio or token cap, audited with per-session receipts; on DeepSeek, host-driven compaction only (the host owns tool-result reduction, so there is no trim). Off by default and inert without a Brain either way.
+- Context management — on OpenCode, trims bulky tool output and compacts history past a window ratio or token cap, audited with per-session receipts; on DeepSeek, host-driven compaction plus optional tool-result pruning below compaction thresholds (\`pruneToolResults\` through the host's \`toolResultPruner\` — no request-view trim, omission store, or \`read_omitted\` handle on DeepSeek). Off by default and inert without a Brain either way.
 - Preamble refresh — re-renders the preamble mid-session when the Brain changes, only at cold prompt-cache moments so it costs nothing.
 - Brain-update nudges — one quiet reminder per Brain-change era after enough new tool calls; never an automatic writer.
 
-If the user enables anything, write only the flipped \`enabled\` flags into the existing \`.vcc-brain/config.json\`, preserving the scaffolded thresholds; never rewrite the whole file from memory. If the user declines everything, leave the file as scaffolded.
+If the user enables anything, write only the flipped \`enabled\` flags into the existing \`.vcc-brain/config.json\`, preserving the scaffolded thresholds (on DeepSeek, also set \`pruneToolResults\` to \`true\` only when the user explicitly asks for tool-result pruning below compaction thresholds); never rewrite the whole file from memory. If the user declines everything, leave the file as scaffolded.
 
 ## Phase 7: Confirm
 

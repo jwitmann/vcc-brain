@@ -5,7 +5,7 @@ import { failure, hasNodeErrorCode, type Result, success } from "../utils.ts";
 import type { CompactionCause } from "./compaction.ts";
 import { isSafePathSegment } from "./store.ts";
 
-// Receipt log: one JSON line per trim or compaction under
+// Receipt log: one JSON line per trim, prune, or compaction under
 // <root>/<sessionID>.log, append-only, plain text. The caller supplies the
 // root (the adapter passes `~/.vcc-brain/state/context-log` (legacy `~/.operator/state/` also checked)) and the timestamp;
 // failures and refusals are recorded in the same file, never silent.
@@ -25,6 +25,24 @@ export type TrimReceipt = {
   readonly removed: number;
   // Count of replaced parts in this outbound request (fresh and re-trimmed).
   readonly omissions: number;
+};
+
+// DSH active tool-result pruning via host toolResultPruner.pruneSession
+// (no Brain omission store or `read_omitted` handle — originals stay in the
+// durable session log addressable by `event.seq`). Written only when at least
+// one tool result was replaced; never seeds compaction `triggerState.fired`.
+export type PruneReceipt = {
+  readonly kind: "prune";
+  readonly trigger: "threshold";
+  readonly at: string;
+  // Pre-prune context estimate measured by the host meter.
+  readonly tokens: number;
+  // Host-meter token reduction from pre-prune to post-prune measurement.
+  readonly removed: number;
+  // Tool-result replacements applied by host toolResultPruner.pruneSession.
+  readonly pruned: number;
+  // Unicode code points removed across replacements (reported by host pruner).
+  readonly charsRemoved: number;
 };
 
 export type CompactReceipt = {
@@ -75,6 +93,7 @@ export type BrainReminderReceipt = {
 
 export type ContextReceipt =
   | TrimReceipt
+  | PruneReceipt
   | CompactReceipt
   | RefreshReceipt
   | RefusalReceipt
@@ -143,6 +162,16 @@ function isContextReceipt(value: unknown): value is ContextReceipt {
   const kind = value.kind;
   if (kind === "trim") {
     return "trigger" in value && "at" in value && "tokens" in value && "removed" in value;
+  }
+  if (kind === "prune") {
+    return (
+      "trigger" in value
+      && "at" in value
+      && "tokens" in value
+      && "removed" in value
+      && "pruned" in value
+      && "charsRemoved" in value
+    );
   }
   if (kind === "compact") {
     return "trigger" in value && "at" in value && "summarized" in value;

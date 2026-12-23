@@ -12,7 +12,10 @@ export const PROJECT_CONFIG_TEMPLATE = `{
     "hardCapTokens": 250000,
     "keepRecentTurns": 3,
     "compactOnComplete": true,
-    "compactFloorTokens": 32000
+    "compactFloorTokens": 32000,
+    "pruneToolResults": false,
+    "pruneThresholdRatio": 0.4,
+    "pruneFloorTokens": 16000
   },
   "brainUpdates": {
     "enabled": false,

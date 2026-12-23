@@ -24,7 +24,7 @@ read_if: Working in packages/deepseek or changing the DeepSeek Harness adapter
 
 ### `src/`
 
-- `index.ts` — Cordis Host plugin entrypoint, optional command binding, lazy Core preamble rendering, per-agent token meter and compaction service resolution (including preset isolate-realm services via `agentPresets.serviceFor`), and system-prompt assembly contribution.
+- `index.ts` — Cordis Host plugin entrypoint, optional command binding, lazy Core preamble rendering, per-agent token meter, compaction, and active tool-result pruner resolution (including preset isolate-realm services via `agentPresets.serviceFor`), and system-prompt assembly contribution.
 - `client.js` — Web Client composer-dock availability indicator, registered through the browser module loader.
 - `client.css` — Composer-dock indicator styling aligned with the Harness's static statistics pills.
 - `commands.ts` — Hyphenated VCC Brain commands, instruction handoff, and cancellation.
@@ -32,9 +32,10 @@ read_if: Working in packages/deepseek or changing the DeepSeek Harness adapter
 - `tool.ts` — Durable-log recall/search tools and Helper-backed cross-session tools with per-call policy scrubbing.
 - `config.ts`, `project-config.ts` — Profile/project config loading, including the merged `redact` block.
 - `refresh.ts`, `brain-updates.ts` — Preamble refresh and brain-update reminder with required policy fingerprinting.
-- `runtime.ts` — Per-session runtime state (`triggerState`, `pendingCompaction`, `triggerStashInFlight`, `compactNowAttempt` backoff-delegation marker, `vccBackendSeen`, compaction failure backoff, hydration) and shared runtime singleton.
+- `runtime.ts` — Per-session runtime state (`triggerState`, `pendingCompaction`, `triggerStashInFlight`, `compactNowAttempt` backoff-delegation marker, `vccBackendSeen`, compaction failure backoff, active prune in-flight/growth/failure-backoff fields with cross-version backfill, hydration) and shared runtime singleton.
 - `pre-step.ts` — `dsh-compaction-vcc` `SETTINGS_NAMESPACE` service identity check and split enforcement (`task-complete` idle `compactNow` with non-fault abort handling, pressure `compactIfNeeded`, idle-only `/compact` fallback with `pendingCauses` cleanup).
-- `events.ts` — Durable `session/event` observer (`triggerStashInFlight` tracking on `turn/end`, coexistence-aware trigger stashing, summary provenance and synchronous `pendingCauses` receipt attribution, `compactNowAttempt` error-end backoff delegation, refresh/backoff flags).
+- `events.ts` — Durable `session/event` observer (`triggerStashInFlight` tracking on `turn/end`, pre-trigger active pruning and post-prune remeasurement, coexistence-aware trigger stashing, summary provenance and synchronous `pendingCauses` receipt attribution, `compactNowAttempt` error-end backoff delegation, refresh/backoff flags).
+- `prune.ts` — Opt-in active tool-result pruning module-private gate predicate (threshold/floor, in-flight guards, retry growth band, in-memory failure cooldown), synchronous host `toolResultPruner.pruneSession` execution and post-prune measurement, and `prune` receipt payload construction.
 - `shaping.ts`, `utils.ts` — `purpose: "compaction"` `llm/stream` compaction prompt guidance append and shared `Result` helpers.
 
 ### `scripts/`
@@ -47,4 +48,7 @@ read_if: Working in packages/deepseek or changing the DeepSeek Harness adapter
 - `tool.test.ts` — Durable-log and cross-session tool output masking coverage.
 - `commands.test.ts` — Command registration, agent instruction handoff, and cancellation checks.
 - `agents.test.ts` — Agent identity resolution, class fallback, and per-request guidance coverage.
-- `pre-step.test.ts`, `events.test.ts` — Idle `compactNow` task-complete delivery and non-fault outcomes, isolate-realm `agentPresets.serviceFor` integration, VCC pressure stand-down (`SETTINGS_NAMESPACE` and `provider` provenance), `triggerStashInFlight` chaining, and `pendingCauses`/receipt attribution and backoff cleanup coverage.
+- `pre-step.test.ts`, `events.test.ts` — Idle `compactNow` task-complete delivery and non-fault outcomes, isolate-realm `agentPresets.serviceFor` integration, VCC pressure stand-down (`SETTINGS_NAMESPACE` and `provider` provenance), `triggerStashInFlight` chaining, `pendingCauses`/receipt attribution and backoff cleanup, `turn/end` active pruning ordering/gates/publication-boundary/compaction-reset/receipt-write-failure coverage.
+- `events-prune-race.test.ts` — Gate-blocked `appendReceipt` interleaving regression: a compaction cut landing during prune receipt I/O never has its post-cut `lastEstimate` or cleared `pendingCompaction` overwritten.
+- `prune.test.ts` — Active pruning gate thresholds/guards/growth/cooldowns through `maybePruneToolResults`, bound pruner execution and `prune` receipt payloads/fault isolation, and `apply`-level pruner resolution tiers.
+- `config.test.ts`, `project-config.test.ts` — Profile and project config defaults, fail-loud validation (including `pruneToolResults`/`pruneThresholdRatio`/`pruneFloorTokens`), and per-block merge/fallback coverage.

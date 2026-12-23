@@ -3,12 +3,12 @@ import {
   type BrainUpdateActivityState,
   EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
 } from "@jwitmann/vcc-brain-core/brain-updates";
-import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
   FAILURE_BACKOFF_VERSION,
   failureBackoffGet,
   failureBackoffSet,
 } from "@jwitmann/vcc-brain-core/context/failure-backoff";
+import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
   dedupDeltaTokens,
   EMPTY_TRIGGER_STATE,
@@ -46,6 +46,14 @@ export type SessionRuntime = {
   // Single-flight guard for in-flight compactions (pre-step pressure, idle
   // compactNow, and idle command fallback).
   compactionInFlight: boolean;
+  // Single-flight guard for active tool-result pruning passes.
+  pruneInFlight: boolean;
+  // Pre-pass host estimate of the last well-formed pruning pass; null until one
+  // returns a summary and reset to null after a non-error compaction cut.
+  lastPruneTokens: number | null;
+  // Last pruning fault (in-memory only — never touches compaction failure
+  // backoff, which belongs to compaction retries).
+  lastPruneFailure: { at: number; estimate: number } | null;
   // In-flight detached `turn/end` trigger evaluation/stash. The idle
   // `agent/status` listener awaits it so it reads the settled stash.
   triggerStashInFlight: Promise<void> | null;
@@ -92,6 +100,7 @@ export type PendingCause = {
 
 export type ReceiptFailureKind =
   | "trim"
+  | "prune"
   | "compact"
   | "refusal"
   | "refresh"
@@ -159,7 +168,13 @@ export function sessionRuntime(runtime: DshRuntime, sessionId: string): SessionR
       triggerStashInFlight?: unknown;
       compactNowAttempt?: unknown;
       vccBackendSeen?: unknown;
+      pruneInFlight?: unknown;
+      lastPruneTokens?: unknown;
+      lastPruneFailure?: unknown;
     };
+    if (legacy.pruneInFlight === undefined) existing.pruneInFlight = false;
+    if (legacy.lastPruneTokens === undefined) existing.lastPruneTokens = null;
+    if (legacy.lastPruneFailure === undefined) existing.lastPruneFailure = null;
     if (legacy.lastCompactionFailure === undefined) existing.lastCompactionFailure = null;
     if (legacy.lastCompactionSource === undefined) existing.lastCompactionSource = null;
     if (legacy.triggerStashInFlight === undefined) existing.triggerStashInFlight = null;
@@ -176,6 +191,9 @@ export function sessionRuntime(runtime: DshRuntime, sessionId: string): SessionR
     completedCallIds: new Set(),
     pendingCompaction: null,
     compactionInFlight: false,
+    pruneInFlight: false,
+    lastPruneTokens: null,
+    lastPruneFailure: null,
     triggerStashInFlight: null,
     compactNowAttempt: null,
     vccBackendSeen: false,
@@ -234,6 +252,8 @@ export async function ensureSessionHydrated(
   if (!receipts.ok) return;
   const session = sessionRuntime(runtime, sessionId);
   const fired: Partial<Record<TriggerKind, number>> = {};
+  // "prune" receipts record tool-result pruning only; they never seed
+  // compaction trigger `fired` markers.
   for (const receipt of receipts.value) {
     if (receipt.kind === "refusal") {
       runtime.refusals.add(sessionId);

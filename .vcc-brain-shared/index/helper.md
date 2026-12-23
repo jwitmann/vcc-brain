@@ -50,6 +50,7 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 - `user/vcc-brain.ts` — User VCC Brain Instructions seed variable
 - `user/setup.ts` — User Instructions setup guide variable
 - `project/vcc-brain.ts` — Private or Shared VCC Brain Instructions seed variable
+- `project/config.ts` — Disabled-by-default project `config.json` scaffold template with stock thresholds and opt-in switches
 - `project/setup.ts` — Project Brain setup guide variable
 - `project/index-setup.ts` — Project Index setup and refresh guide variable
 - `project/shared-readme.ts` — Introductory Project Shared README variable

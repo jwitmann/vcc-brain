@@ -1,14 +1,13 @@
-import { mkdtemp, mkdir, rm, writeFile, utimes } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { afterEach, describe, expect, it } from "vitest";
-
 import {
   DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG,
   parseProjectConfig,
   type VccBrainDeepseekConfig,
 } from "../src/config.ts";
-import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { cachedProjectConfig, resolveProjectConfig } from "../src/project-config.ts";
 
 const PROFILE: VccBrainDeepseekConfig = {
@@ -19,6 +18,9 @@ const PROFILE: VccBrainDeepseekConfig = {
     keepRecentTurns: 3,
     compactOnComplete: true,
     compactFloorTokens: 32000,
+    pruneToolResults: false,
+    pruneThresholdRatio: 0.4,
+    pruneFloorTokens: 16000,
   },
   brainUpdates: { enabled: true, toolCallThreshold: 25 },
   preambleRefresh: { enabled: true },
