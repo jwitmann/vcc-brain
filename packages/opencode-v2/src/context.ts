@@ -18,6 +18,7 @@ import {
 import { evaluateTrigger, exceedsThresholds } from "@jwitmann/vcc-brain-core/context/triggers";
 import { planTrimBatched, type TrimPlan } from "@jwitmann/vcc-brain-core/context/trim";
 import type { Context } from "@opencode/plugin/promise/plugin";
+import { captureOpenCodeCacheStepContext } from "./cache-step.ts";
 import { toRetentionPolicy, toTriggerConfig } from "./context-config.ts";
 import {
   type ContextManagementDeps,
@@ -65,101 +66,113 @@ export function registerContextHook(
     }
     const session = sessionRuntime(runtime, sessionID);
 
-    // Tokenize untrimmed messages once per pass; the calibrated scale converts
-    // local counts to provider-comparable estimates both before and after trim.
-    const untrimmedLocalTokens = countRequestMessagesTokens(event.messages);
-    const estimatedTokens = scaleTokens(session.estimator, untrimmedLocalTokens);
-    const windowTokens = await resolveWindowTokens(context, session, event.model);
-    // Window lookup may await the catalog across a reload: never let a
-    // superseded generation overwrite live estimates or outbound local size.
-    if (isContextStale(deps)) {
-      return;
-    }
-    session.lastEstimate = estimatedTokens;
-
-    // Trim applies on every over-threshold request: hook content replacements
-    // are not persisted to session history on current hosts, so each request
-    // re-applies the same trim deterministically. Outbound local size is also
-    // recorded below threshold so every finished step anchors cleanly.
-    if (!exceedsThresholds(estimatedTokens, windowTokens ?? 0, config)) {
-      session.lastOutboundLocalTokens = untrimmedLocalTokens;
-      return;
-    }
-
-    const trimResult = await trimRequest(sessionID, event.messages, deps, runtime);
-    for (const replacement of trimResult.plan.replacements) {
-      const message = event.messages[replacement.messageIndex];
-      if (message !== undefined) {
-        (message.content as unknown[])[replacement.partIndex] = replacement.part;
+    try {
+      // Tokenize untrimmed messages once per pass; the calibrated scale converts
+      // local counts to provider-comparable estimates both before and after trim.
+      const untrimmedLocalTokens = countRequestMessagesTokens(event.messages);
+      const estimatedTokens = scaleTokens(session.estimator, untrimmedLocalTokens);
+      const windowTokens = await resolveWindowTokens(context, session, event.model);
+      // Window lookup may await the catalog across a reload: never let a
+      // superseded generation overwrite live estimates or outbound local size.
+      if (isContextStale(deps)) {
+        return;
       }
-    }
+      session.lastEstimate = estimatedTokens;
 
-    // A reload may have landed during the awaits above: re-check before
-    // recording dedup state or writing receipts in the shared runtime.
-    if (isContextStale(deps)) {
-      return;
-    }
-    session.lastOutboundLocalTokens = Math.max(0, untrimmedLocalTokens - trimResult.removedTokens);
+      // Trim applies on every over-threshold request: hook content replacements
+      // are not persisted to session history on current hosts, so each request
+      // re-applies the same trim deterministically. Outbound local size is also
+      // recorded below threshold so every finished step anchors cleanly.
+      if (!exceedsThresholds(estimatedTokens, windowTokens ?? 0, config)) {
+        session.lastOutboundLocalTokens = untrimmedLocalTokens;
+        return;
+      }
 
-    const estimateAfterTrim = estimatePostTrimTokens(
-      session.estimator,
-      untrimmedLocalTokens,
-      trimResult.removedTokens,
-    );
-    const decision = evaluateTrigger(
-      session.triggerState,
-      "request",
-      estimatedTokens,
-      windowTokens ?? 0,
-      toTriggerConfig(config),
-    );
-    // The request path only produces ratio and hard-cap triggers; the
-    // task-complete trigger belongs to the event path.
-    if (decision.fire === null || decision.fire === "task-complete") {
-      return;
-    }
-    const fired = decision.fire;
+      const trimResult = await trimRequest(sessionID, event.messages, deps, runtime);
+      for (const replacement of trimResult.plan.replacements) {
+        const message = event.messages[replacement.messageIndex];
+        if (message !== undefined) {
+          (message.content as unknown[])[replacement.partIndex] = replacement.part;
+        }
+      }
 
-    let compactionForwarded = false;
-    if (
-      exceedsThresholds(estimateAfterTrim, windowTokens ?? 0, config)
-      && !shouldSuppressCompactionRequest(session, estimateAfterTrim, windowTokens ?? 0, Date.now())
-    ) {
-      // Threshold compaction requests flow to the setup-owned forwarder,
-      // which drops pressure causes while shaping stands down (returns false
-      // there) and always forwards task-complete relief. Failure backoff is
-      // checked against the calibrated post-trim estimate.
-      compactionForwarded = deps.requestCompaction(sessionID, fired);
-    }
+      // A reload may have landed during the awaits above: re-check before
+      // recording dedup state or writing receipts in the shared runtime.
+      if (isContextStale(deps)) {
+        return;
+      }
+      session.lastOutboundLocalTokens = Math.max(
+        0,
+        untrimmedLocalTokens - trimResult.removedTokens,
+      );
 
-    // Commit rule: record dedup state and write a trim receipt only when this
-    // pass replaced at least one part or actually forwarded a compaction.
-    // Zero-effect passes leave fired state untouched so live state and restart
-    // hydration stay identical and a later bulky request within the dedup
-    // window is never swallowed by an effect-less fire.
-    if (trimResult.omissionCount === 0 && !compactionForwarded) {
-      return;
-    }
-    if (isContextStale(deps)) {
-      return;
-    }
-    session.triggerState = decision.state;
+      const estimateAfterTrim = estimatePostTrimTokens(
+        session.estimator,
+        untrimmedLocalTokens,
+        trimResult.removedTokens,
+      );
+      const decision = evaluateTrigger(
+        session.triggerState,
+        "request",
+        estimatedTokens,
+        windowTokens ?? 0,
+        toTriggerConfig(config),
+      );
+      // The request path only produces ratio and hard-cap triggers; the
+      // task-complete trigger belongs to the event path.
+      if (decision.fire === null || decision.fire === "task-complete") {
+        return;
+      }
+      const fired = decision.fire;
 
-    const receipt: TrimReceipt = {
-      kind: "trim",
-      trigger: fired,
-      at: new Date().toISOString(),
-      tokens: estimatedTokens,
-      removed: trimResult.removedTokens,
-      omissions: trimResult.omissionCount,
-    };
-    const written = await appendReceipt(
-      join(deps.stateDirectory, "context-log"),
-      sessionID,
-      receipt,
-    );
-    if (!written.ok) {
-      reportReceiptFailureOnce(runtime, deps, sessionID, "trim");
+      let compactionForwarded = false;
+      if (
+        exceedsThresholds(estimateAfterTrim, windowTokens ?? 0, config)
+        && !shouldSuppressCompactionRequest(
+          session,
+          estimateAfterTrim,
+          windowTokens ?? 0,
+          Date.now(),
+        )
+      ) {
+        // Threshold compaction requests flow to the setup-owned forwarder,
+        // which drops pressure causes while shaping stands down (returns false
+        // there) and always forwards task-complete relief. Failure backoff is
+        // checked against the calibrated post-trim estimate.
+        compactionForwarded = deps.requestCompaction(sessionID, fired);
+      }
+
+      // Commit rule: record dedup state and write a trim receipt only when this
+      // pass replaced at least one part or actually forwarded a compaction.
+      // Zero-effect passes leave fired state untouched so live state and restart
+      // hydration stay identical and a later bulky request within the dedup
+      // window is never swallowed by an effect-less fire.
+      if (trimResult.omissionCount === 0 && !compactionForwarded) {
+        return;
+      }
+      if (isContextStale(deps)) {
+        return;
+      }
+      session.triggerState = decision.state;
+
+      const receipt: TrimReceipt = {
+        kind: "trim",
+        trigger: fired,
+        at: new Date().toISOString(),
+        tokens: estimatedTokens,
+        removed: trimResult.removedTokens,
+        omissions: trimResult.omissionCount,
+      };
+      const written = await appendReceipt(
+        join(deps.stateDirectory, "context-log"),
+        sessionID,
+        receipt,
+      );
+      if (!written.ok) {
+        reportReceiptFailureOnce(runtime, deps, sessionID, "trim");
+      }
+    } finally {
+      captureOpenCodeCacheStepContext(event, deps, runtime);
     }
   });
 }

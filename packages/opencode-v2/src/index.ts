@@ -41,7 +41,7 @@ import { findExternalCompactionProvider } from "./provider-detect.ts";
 import { parseRedactConfig } from "./redact-config.ts";
 import { refreshPreambleContent } from "./refresh.ts";
 import { DEFAULT_PREAMBLE_REFRESH_CONFIG, parsePreambleRefreshConfig } from "./refresh-config.ts";
-import { sharedContextRuntime } from "./runtime.ts";
+import { type ReceiptFailureKind, sharedContextRuntime } from "./runtime.ts";
 import {
   registerAnchorTool,
   registerPruneTool,
@@ -359,19 +359,19 @@ const VccBrainPlugin = Plugin.define({
       // brainAvailable, which these hooks read through isBrainAvailable.
       // Unknown sessions default to unavailable (fail closed).
       const isBrainAvailable = (sessionID: string) => brainAvailable.get(sessionID) === true;
-      const reportReceiptFailure = async (
-        sessionID: string | null,
-        kind: "trim" | "compact" | "refusal" | "event-stream",
-      ) => {
+      const reportReceiptFailure = async (sessionID: string | null, kind: ReceiptFailureKind) => {
         if (!isCurrent()) {
           return;
         }
+        const message =
+          kind === "event-stream"
+            ? "VCC Brain event stream failed twice; completion triggering stopped for this process."
+            : kind === "cache-step"
+              ? `VCC Brain cache-step telemetry write failed for session ${sessionID}. Context decisions are unaffected.`
+              : `VCC Brain context log write failed (${kind}) for session ${sessionID}. Reductions continue but are unaudited for this session.`;
         await showToast({
           title: "VCC Brain Error",
-          message:
-            kind === "event-stream"
-              ? "VCC Brain event stream failed twice; completion triggering stopped for this process."
-              : `VCC Brain context log write failed (${kind}) for session ${sessionID}. Reductions continue but are unaudited for this session.`,
+          message,
           variant: "error",
         }).catch(() => undefined);
       };

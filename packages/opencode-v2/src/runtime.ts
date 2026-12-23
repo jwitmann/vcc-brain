@@ -4,6 +4,10 @@ import {
   EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
 } from "@jwitmann/vcc-brain-core/brain-updates";
 import type { AnchorRecord } from "@jwitmann/vcc-brain-core/context/anchor";
+import type {
+  CacheBaseline,
+  CacheBaselineMessage,
+} from "@jwitmann/vcc-brain-core/context/cache-step";
 import { failureBackoffGet } from "@jwitmann/vcc-brain-core/context/failure-backoff";
 import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
@@ -68,6 +72,17 @@ export type SessionRuntime = {
   brainUpdateActivity: BrainUpdateActivityState;
   // In-memory per-process full-sweep throttle stamp; backfilled to null on reload.
   lastOmissionFullSweepAt: number | null;
+  // Outbound request baseline captured at `context` hook exit, consumed once
+  // by the next `session.step.ended` on the completion-trigger stream. Log-only
+  // `cache-step` telemetry state; never read by trigger or estimator logic.
+  cacheStepContext: PendingCacheStepContext | null;
+  // Last recorded `cache-step` baseline and durable seq for prefix/time-gap
+  // comparison and event-stream replay deduplication.
+  lastCacheStepBaseline: CacheBaseline | null;
+  lastCacheStepSeq: number | null;
+  // Once-per-session failure notice budget for `cache-step` log writes, kept
+  // separate from `reportedReceiptFailures` (trim/compact/refusal notices).
+  cacheStepFailureReported: boolean;
 };
 
 export type ContextRuntime = {
@@ -104,7 +119,14 @@ export type PendingCause = {
   readonly at: number;
 };
 
-export type ReceiptFailureKind = "trim" | "compact" | "refusal" | "event-stream";
+export type PendingCacheStepContext = {
+  readonly model: { readonly id: string; readonly providerID: string };
+  readonly modelKey: string | null;
+  readonly toolsSignature: string | null;
+  readonly messages: readonly CacheBaselineMessage[];
+};
+
+export type ReceiptFailureKind = "trim" | "compact" | "refusal" | "event-stream" | "cache-step";
 // A requested-but-never-executed compaction must not label a far-future
 // host-initiated compaction with its stale trigger. Ten minutes is generous:
 // post-run compactions execute within seconds or not at all.
@@ -224,6 +246,10 @@ export function sessionRuntime(runtime: ContextRuntime, sessionID: string): Sess
       lastCompactionFailure?: unknown;
       lastOmissionFullSweepAt?: unknown;
       lastOutboundLocalTokens?: unknown;
+      cacheStepContext?: unknown;
+      lastCacheStepBaseline?: unknown;
+      lastCacheStepSeq?: unknown;
+      cacheStepFailureReported?: unknown;
     };
     if (legacy.lastCompactionFailure === undefined) {
       existing.lastCompactionFailure = null;
@@ -233,6 +259,18 @@ export function sessionRuntime(runtime: ContextRuntime, sessionID: string): Sess
     }
     if (legacy.lastOutboundLocalTokens === undefined) {
       existing.lastOutboundLocalTokens = null;
+    }
+    if (legacy.cacheStepContext === undefined) {
+      existing.cacheStepContext = null;
+    }
+    if (legacy.lastCacheStepBaseline === undefined) {
+      existing.lastCacheStepBaseline = null;
+    }
+    if (legacy.lastCacheStepSeq === undefined) {
+      existing.lastCacheStepSeq = null;
+    }
+    if (legacy.cacheStepFailureReported === undefined) {
+      existing.cacheStepFailureReported = false;
     }
     return existing;
   }
@@ -251,6 +289,10 @@ export function sessionRuntime(runtime: ContextRuntime, sessionID: string): Sess
     preambleRefreshPending: false,
     brainUpdateActivity: EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
     lastOmissionFullSweepAt: null,
+    cacheStepContext: null,
+    lastCacheStepBaseline: null,
+    lastCacheStepSeq: null,
+    cacheStepFailureReported: false,
   };
   runtime.sessions.set(sessionID, created);
   return created;

@@ -7,6 +7,7 @@ import { anchorEstimator, type StepTokenCounts } from "@jwitmann/vcc-brain-core/
 import { evaluateTrigger, type TriggerKind } from "@jwitmann/vcc-brain-core/context/triggers";
 import type { Context } from "@opencode/plugin/promise/plugin";
 
+import { createOpenCodeCacheStepEmitter } from "./cache-step.ts";
 import { toTriggerConfig } from "./context-config.ts";
 import {
   type ContextManagementDeps,
@@ -53,13 +54,21 @@ export function registerCompletionTrigger(
 ): void {
   const resubscribe = () =>
     context.event.subscribe(options?.signal !== undefined ? { signal: options.signal } : undefined);
+  const emitCacheStep = createOpenCodeCacheStepEmitter(context, deps, runtime);
   void consume(
     resubscribe(),
     deps,
     options?.signal,
     resubscribe,
     MAX_RESUBSCRIBES,
-    raw => dispatchEvent(raw, deps, runtime),
+    async raw => {
+      // Existing completion decisions run first and never depend on cache-step
+      // telemetry. `registerStepTracking` (refresh-only path while context
+      // management is off) calls `handleStepEnded` directly and never reaches
+      // this emitter.
+      await dispatchEvent(raw, deps, runtime);
+      await emitCacheStep(raw);
+    },
     () => reportReceiptFailureOnce(runtime, deps, null, "event-stream"),
   );
 }
