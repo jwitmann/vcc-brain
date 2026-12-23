@@ -10,12 +10,13 @@ import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { runCli } from "../src/cli.ts";
+import { defaultPiSessionsRoot } from "../src/commands/recall-cross/pi.ts";
 import { telemetryHarvest } from "../src/commands/telemetry/harvest.ts";
 import { NpmRegistry } from "../src/npm-registry.ts";
 import type { CliContext, CliResult } from "../src/utils.ts";
 import { makeGitRunnerLayer } from "./mocks/git-runner.ts";
 
-const USAGE = "Usage: telemetry harvest --harness dsh|opencode [--root <path>] --out <path>";
+const USAGE = "Usage: telemetry harvest --harness dsh|opencode|pi [--root <path>] --out <path>";
 const LOG_NAME = "session.v4.jsonl.zstd";
 
 let directory: string;
@@ -169,7 +170,7 @@ test("telemetry harvest rejects invalid arguments with exit code 2 and usage", a
     ["telemetry", "harvest"],
     ["telemetry", "harvest", "--harness", "dsh"],
     ["telemetry", "harvest", "--out", out],
-    ["telemetry", "harvest", "--harness", "pi", "--out", out],
+    ["telemetry", "harvest", "--harness", "unknown-host", "--out", out],
     ["telemetry", "harvest", "--harness", "all", "--out", out],
     ["telemetry", "harvest", "--harness", "--out", out],
     ["telemetry", "harvest", "--harness", "dsh", "--out", "--root"],
@@ -288,6 +289,119 @@ test("telemetry harvest --harness opencode reads opencode.db from default or cus
   expect(missingResult.exitCode).toBe(0);
   expect(missingResult.output).toContain("Files read: 0");
   expect(fs.readFileSync(missingOut, "utf8")).toBe("");
+}, 30_000);
+
+test("telemetry harvest --harness pi reads Pi sessions from default or custom --root", async () => {
+  const previousPiAgentDir = process.env.PI_CODING_AGENT_DIR;
+  try {
+    delete process.env.PI_CODING_AGENT_DIR;
+    const writePiSession = (root: string, fileName: string, sessionId: string) => {
+      fs.mkdirSync(root, { recursive: true });
+      const lines = [
+        {
+          type: "session",
+          version: 3,
+          id: sessionId,
+          timestamp: "2026-11-29T07:58:00.000Z",
+          cwd: context.cwd,
+        },
+        {
+          type: "message",
+          id: "m1",
+          parentId: null,
+          timestamp: "2026-11-29T07:58:01.000Z",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Pi answer." }],
+            timestamp: 1_000_000,
+            provider: "pi-prov",
+            model: "pi-model",
+            stopReason: "stop",
+            usage: {
+              input: 11,
+              output: 3,
+              cacheRead: 90,
+              cacheWrite: 0,
+              totalTokens: 104,
+              cost: { total: 0.0012 },
+            },
+          },
+        },
+      ];
+      fs.writeFileSync(
+        join(root, fileName),
+        `${lines.map(line => JSON.stringify(line)).join("\n")}\n`,
+      );
+    };
+
+    expect(defaultPiSessionsRoot(context.home)).toBe(`${context.home}/.pi/agent/sessions`);
+    writePiSession(defaultPiSessionsRoot(context.home), "s-default.jsonl", "pi-default");
+    const defaultOut = join(directory, "pi-default.jsonl");
+    const defaultResult = await executeCli([
+      "telemetry",
+      "harvest",
+      "--harness",
+      "pi",
+      "--out",
+      defaultOut,
+    ]);
+    expect(defaultResult.exitCode).toBe(0);
+    expect(defaultResult.output).toContain("Files read: 1");
+    expect(defaultResult.output).toContain("Steps harvested: 1");
+    const parsedDefault: unknown = JSON.parse(fs.readFileSync(defaultOut, "utf8").trim());
+    expect(isCacheStepReceipt(parsedDefault)).toBe(true);
+    if (isCacheStepReceipt(parsedDefault)) {
+      expect(parsedDefault.harness).toBe("pi");
+      expect(parsedDefault.source).toBe("history");
+      expect(parsedDefault.sessionId).toBe("pi-default");
+      expect(parsedDefault.costUsd).toBe(0.0012);
+      expect(parsedDefault.modelKey).toBe("pi-prov/pi-model");
+      expect(parsedDefault.seq).toBeNull();
+    }
+
+    const customRoot = join(directory, "custom-pi-root");
+    writePiSession(customRoot, "s-custom.jsonl", "pi-custom-sid");
+    const customOut = join(directory, "pi-custom-out.jsonl");
+    const customResult = await executeCli([
+      "telemetry",
+      "harvest",
+      "--harness",
+      "pi",
+      "--root",
+      customRoot,
+      "--out",
+      customOut,
+    ]);
+    expect(customResult.exitCode).toBe(0);
+    const parsedCustom: unknown = JSON.parse(fs.readFileSync(customOut, "utf8").trim());
+    expect(isCacheStepReceipt(parsedCustom) && parsedCustom.sessionId).toBe("pi-custom-sid");
+
+    fs.rmSync(customRoot, { recursive: true, force: true });
+    const missingOut = join(directory, "pi-missing.jsonl");
+    const missingResult = await executeCli([
+      "telemetry",
+      "harvest",
+      "--harness",
+      "pi",
+      "--root",
+      customRoot,
+      "--out",
+      missingOut,
+    ]);
+    expect(missingResult.exitCode).toBe(0);
+    expect(missingResult.output).toContain("Files read: 0");
+    expect(fs.readFileSync(missingOut, "utf8")).toBe("");
+
+    const overrideAgentDir = join(directory, "pi-agent-override");
+    process.env.PI_CODING_AGENT_DIR = overrideAgentDir;
+    expect(defaultPiSessionsRoot(context.home)).toBe(`${overrideAgentDir}/sessions`);
+  } finally {
+    if (previousPiAgentDir === undefined) {
+      delete process.env.PI_CODING_AGENT_DIR;
+    } else {
+      process.env.PI_CODING_AGENT_DIR = previousPiAgentDir;
+    }
+  }
 }, 30_000);
 
 test("help lists telemetry harvest", async () => {

@@ -60,7 +60,7 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 - `cli.test.ts` — Temporary-filesystem command routing, memory check, guide, status, initialization, lint, and preamble masking integration coverage
 - `redact-policy.test.ts` — Project `redact` block reading, fallback, and precedence coverage
 - `recall-cross-*.test.ts` — Cross-session query/recall masking, scope, sync, and CLI coverage (the fsync-heavy suite runs under `test:sqlite`)
-- `telemetry-dsh.test.ts`, `telemetry-opencode.test.ts`, `telemetry.test.ts` — Offline DSH surface-fold and OpenCode SQLite `cache-step` harvesting, multi-frame zstd, `image/offload`, read-only/index-plan pinning, cross-DB dedupe, failure-skip, and `telemetry harvest` CLI routing/validation coverage
+- `telemetry-dsh.test.ts`, `telemetry-opencode.test.ts`, `telemetry-pi.test.ts`, `telemetry.test.ts` — Offline DSH surface-fold, OpenCode SQLite, and Pi tree/context-edit/compaction `cache-step` harvesting, multi-frame zstd, `image/offload`, read-only/index-plan pinning, cross-store dedupe, failure-skip, and `telemetry harvest` CLI routing/validation coverage
 - `install-update.test.ts` — Adapter installation, Helper version checks and explicit Bun/npm upgrades, release-age override, channel fallback, and failure coverage
 - `npm-registry.test.ts` — Latest-version response decoding and typed registry failure coverage
 - `filesystem.test.ts` — Live temporary-filesystem path and symlink inspection, text I/O, non-overwriting writes, and recursive listing coverage
@@ -111,7 +111,8 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 
 - `dsh.ts` — Read-only DSH `session.v4.jsonl.zstd` surface fold and per-step `cache-step` harvester with per-node memoization, `image/offload` projection, and shared numeric/epoch/model-key helpers
 - `opencode.ts` — Read-only OpenCode `session_message`/`session_part` SQLite `cache-step` harvester with index-only queries, per-DB atomic typed skips, cross-DB session deduplication, and pure part grouping/normalization helpers
-- `harvest.ts` — `telemetry harvest` command dispatching `--harness dsh|opencode`, writing `cache-step` JSONL to `--out`, and rendering count/skip summaries
+- `pi.ts` — Read-only Pi v3 JSONL `cache-step` harvester replaying active `parentId` branch, compaction/`firstKeptEntryId` context, `context_edit`, `convertToLlm`/`bashExecution` mapping, sectioned system prompt text/state hashing, and `getCurrentTools` tool-signature replay with per-entry memoization
+- `harvest.ts` — `telemetry harvest` command dispatching `--harness dsh|opencode|pi` with per-harness default roots, writing `cache-step` JSONL to `--out`, and rendering count/skip summaries
 
 ##### `commands/recall-cross/`
 

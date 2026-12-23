@@ -2,8 +2,10 @@ import { Effect } from "effect";
 
 import { writeText } from "../../filesystem.ts";
 import type { CliContext, CliResult } from "../../utils.ts";
+import { defaultPiSessionsRoot } from "../recall-cross/pi.ts";
 import { harvestDshSessions } from "./dsh.ts";
 import { harvestOpenCodeSessions, type OpenCodeHarvestSummary } from "./opencode.ts";
+import { harvestPiSessions } from "./pi.ts";
 
 // Offline `telemetry harvest` command. Writes harvested `cache-step` JSONL
 // to an explicit `--out` path (never touching live session logs, databases,
@@ -14,23 +16,25 @@ const MAX_REPORTED_SKIPS = 20;
 
 export const telemetryHarvest = Effect.fn("telemetryHarvest")(function* (
   context: CliContext,
-  harness: "dsh" | "opencode",
+  harness: "dsh" | "opencode" | "pi",
   root: string | null,
   out: string,
 ) {
   const sessionsRoot =
-    root
-    ?? (harness === "dsh"
-      ? `${context.home}/.dsh/sessions`
-      : `${context.home}/.local/share/opencode`);
-
-  let summary: OpenCodeHarvestSummary;
-  if (harness === "dsh") {
-    const dsh = yield* harvestDshSessions(sessionsRoot);
-    summary = { ...dsh, duplicateSessionsSkipped: 0 };
-  } else {
-    summary = yield* harvestOpenCodeSessions(sessionsRoot);
-  }
+    harness === "dsh"
+      ? (root ?? `${context.home}/.dsh/sessions`)
+      : harness === "opencode"
+        ? (root ?? `${context.home}/.local/share/opencode`)
+        : (root ?? defaultPiSessionsRoot(context.home));
+  const summary: OpenCodeHarvestSummary =
+    harness === "dsh"
+      ? {
+          ...(yield* harvestDshSessions(sessionsRoot)),
+          duplicateSessionsSkipped: 0,
+        }
+      : harness === "opencode"
+        ? yield* harvestOpenCodeSessions(sessionsRoot)
+        : yield* harvestPiSessions(sessionsRoot);
 
   const body = summary.receipts.map(receipt => JSON.stringify(receipt)).join("\n");
   yield* writeText(out, body === "" ? "" : `${body}\n`);
