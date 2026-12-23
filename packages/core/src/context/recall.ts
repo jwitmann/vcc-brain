@@ -1,9 +1,8 @@
-// Same-session recall core, the lossless counterpart of the compiler:
-// checkpoint `(seq N)` pointers expand back into exact original content from
-// the append-only log. Faithful logic port of the port repo's `recall.mjs`
-// (itself ported from dsh-compaction-vcc@0.7.4 `src/recall.js`). Oracle
-// vectors live in `recall.test.ts`, captured from the original (port selftest
-// run 2026-11-19).
+// Same-session recall core: `(seq N)` pointers expand back into exact
+// original content from the append-only log. Faithful logic port of the
+// port repo's `recall.mjs` (itself ported from dsh-compaction-vcc@0.7.4
+// `src/recall.js`). Oracle vectors live in `recall.test.ts`, captured from
+// the original (port selftest run 2026-11-19).
 //
 // Deliberate deviation: `deriveEventMessage` access is guarded with `isRecord`
 // instead of bare property reads, so non-object sessions return the log-only
@@ -11,23 +10,59 @@
 // (Reflect.apply): the host exposes it as a prototype method over instance
 // state, so a detached call throws on `this`.
 
-import {
-  estimateEntryTokens,
-  isCheckpointSource,
-  projectToolResultText,
-  sanitize,
-  truncateTokens,
-  type MessageSource,
-} from "./compiler.ts";
-import { scrubToolContent } from "../redact/redact.ts";
 import type { RedactPolicy } from "../redact/policy.ts";
+import { scrubToolContent } from "../redact/redact.ts";
 import { isRecord } from "../utils.ts";
 import { sessionEventAt, sessionEvents } from "./session-compat.ts";
+import { estimateEntryTokens, sanitize, truncateTokens } from "./tokens.ts";
 
 // Total budget for one recall operation, in density-aware tokens.
 export const DEFAULT_MAX_RECALL_TOKENS = 16000;
 // Widest single range accepted from one selection, bounding expansion work.
 export const MAX_RECALL_SPAN = 1000;
+
+// Tag pair framing `<compacted-checkpoint>` blocks. Both tags must be present
+// so prose quoting a single tag never counts as a checkpoint.
+export const CHECKPOINT_OPEN_TAG = "<compacted-checkpoint>";
+export const CHECKPOINT_CLOSE_TAG = "</compacted-checkpoint>";
+
+type MessageSource =
+  | {
+      readonly kind?: unknown;
+      readonly [key: string]: unknown;
+    }
+  | null
+  | undefined;
+
+// Whether a message source identifies a landed compaction checkpoint node.
+// Host 0.2.x builds the marker with `compactCheckpointSource()`, which yields
+// `{ kind: "compact-checkpoint", compactionId, sourceCommandId? }`. The legacy
+// `{ kind: "plugin", plugin: "compact" }` shape from earlier hosts is still
+// accepted so checkpoints written by an older host stay recallable.
+export function isCheckpointSource(source: MessageSource): boolean {
+  if (!isRecord(source)) return false;
+  if (source.kind === "compact-checkpoint") return true;
+  return source.kind === "plugin" && source.plugin === "compact";
+}
+
+// Project nested tool-result blocks into one plain-text string: text blocks
+// are joined, images and documents render as VCC-style labels.
+export function projectToolResultText(blocks: unknown): string {
+  const parts: string[] = [];
+  if (!Array.isArray(blocks)) return "";
+  for (const block of blocks) {
+    if (block === null || block === undefined) continue;
+    if (!isRecord(block)) continue;
+    if (block.type === "text") {
+      const raw = block.text;
+      const text = sanitize(typeof raw === "string" ? raw : "");
+      if (text.length > 0) parts.push(text);
+    } else if (block.type === "image") parts.push("[image]");
+    else if (block.type === "document") parts.push("[document]");
+    else parts.push(`[${String(block.type)}]`);
+  }
+  return parts.join("\n");
+}
 
 export type SeqSelection = {
   readonly start: number;

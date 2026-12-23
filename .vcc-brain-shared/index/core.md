@@ -45,6 +45,24 @@ Read-only memory module with no barrel export.
 - `preamble-rollout.ts`, `preamble-rollout.test.ts` — Machine-stable 80/20 preamble selection, beta override, OS identity reads, and fallback coverage
 - `utils.ts` — Generic result, type-guard, and error utilities shared across core modules
 
+#### `packages/core/src/context/`
+
+Runtime context-management and recall modules (Brain never compiles local compaction checkpoints; compaction prompt guidance is prompt-only).
+
+- `store.ts`, `store.test.ts` — Append-only omission payload/index store, tombstone-aware per-session pruning, and cross-session sweeps with safety path checks
+- `trim.ts`, `trim.test.ts` — Tool-output-only trim planning (`planTrim`, `planTrimBatched`), batched omission storage, and size-floor `exceedsTrimLimit` / `DEFAULT_OUTPUT_TRIM_LIMIT`
+- `tokens.ts`, `tokens.test.ts` — `gpt-tokenizer` request token counting and provider-anchored ratio estimator plus shared fixed-density `estimateEntryTokens`, `sanitize`, and `truncateTokens`
+- `triggers.ts`, `triggers.test.ts` — Deterministic trigger evaluation (`ratio`, `hard-cap`, `task-complete`), `exceedsThresholds`, and dedup delta arithmetic
+- `receipts.ts`, `receipts.test.ts` — Append-only per-session context receipt log writers and readers
+- `compaction.ts`, `compaction.test.ts` — `buildCompactionPrompt` `<compaction-instructions>` text for host summarizers with default omission-recovery rule
+- `notices.ts`, `notices.test.ts` — Model-facing omission notice and missing/pruned payload reply strings
+- `anchor.ts`, `anchor.test.ts` — Session task-anchor KV persistence, text views, and preamble resume section rendering
+- `session-slot.ts`, `session-slot.test.ts` — File-backed per-session KV slots (`slotSet`, `slotGet`, `slotClear`)
+- `failure-backoff.ts`, `failure-backoff.test.ts` — File-backed compaction failure backoff state and TTL cooldown helpers
+- `recall.ts`, `recall.test.ts` — Durable-log recall (`recallSession`, `parseSeqSpec`, `resolveRecallReference`, projection helpers, `<compacted-checkpoint>` tag constants) plus session-compat accessor tests
+- `search.ts`, `search.test.ts` — Regex/keyword durable-log search (`searchSession`, `dropPhantomSeqZeroHits`, `InvalidSearchPatternError`)
+- `session-compat.ts` — Cross-version duck-typed session event accessors (`sessionEvents`, `sessionEventAt`) shared by recall and search
+
 #### `packages/core/src/redact/`
 
 - `redact.ts` — Single fail-closed scrub call for every model-read boundary: tool-output, guidance, and checkpoint-body wrappers over the detector, plus fixed refusals

@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { estimateEntryTokens } from "@jwitmann/vcc-brain-core/context/compiler";
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
+import { estimateEntryTokens } from "@jwitmann/vcc-brain-core/context/tokens";
 
 import type { PiContextManagementConfig } from "./context-config.ts";
 import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";

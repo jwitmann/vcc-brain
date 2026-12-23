@@ -1,10 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  CHECKPOINT_CLOSE_TAG,
-  CHECKPOINT_OPEN_TAG,
-} from "@jwitmann/vcc-brain-core/context/compiler";
+import { CHECKPOINT_CLOSE_TAG, CHECKPOINT_OPEN_TAG } from "@jwitmann/vcc-brain-core/context/recall";
 import { storeOmission } from "@jwitmann/vcc-brain-core/context/store";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
@@ -16,8 +13,8 @@ import {
   type PiCheckpointStore,
   readPiCheckpointStore,
 } from "../src/checkpoint-map.ts";
-import { toPiCompactionNodes, toPiSourcedNodes } from "../src/compaction-compiler.ts";
 import { piStateRoots, registerPiContextManagement } from "../src/context-handler.ts";
+import { toPiRecallNode } from "../src/recall-projection.ts";
 import {
   cleanPiMessage,
   recallFromPlacedPiSnapshot,
@@ -60,11 +57,18 @@ function framedSummary(body: string): string {
   ].join("\n");
 }
 
-describe("toPiSourcedNodes", () => {
-  test("raw and cleaned spellings assign identical seqs", () => {
-    // Sourced walks and recall replay can feed raw or cleaned spellings of
-    // the same transcript; both must project identically under
-    // toPiCompilerNode or seq positions after a divergence shift.
+function projectDenseSeqs(messages: readonly unknown[]): number[] {
+  return messages.reduce<number[]>((seqs, message) => {
+    if (toPiRecallNode(message, seqs.length + 1) !== null) seqs.push(seqs.length + 1);
+    return seqs;
+  }, []);
+}
+
+describe("toPiRecallNode projection parity", () => {
+  test("raw and cleaned spellings project identically and consume identical seqs", () => {
+    // Branch recall walks clean raw entries through cleanPiMessage before
+    // toPiRecallNode; both spellings must accept/drop identically so positions
+    // never diverge.
     const raw = [
       { role: "user", content: "hello" },
       {
@@ -83,55 +87,24 @@ describe("toPiSourcedNodes", () => {
       { role: "assistant", content: [{ type: "thinking", thinking: "hmm" }] },
     ];
     const cleaned = raw.map(message => cleanPiMessage(message)).filter(message => message !== null);
-    const rawSeqs = toPiSourcedNodes(
-      raw.map((message, messageIndex) => ({ entryId: "e", messageIndex, message })),
-    ).map(item => item.seq);
-    const cleanedSeqs = toPiSourcedNodes(
-      cleaned.map((message, messageIndex) => ({ entryId: "e", messageIndex, message })),
-    ).map(item => item.seq);
+    expect(cleaned.map(message => toPiRecallNode(message, 7))).toEqual(
+      raw.map(message => toPiRecallNode(message, 7)),
+    );
     // Reasoning-only assistant content projects to a non-null node and
     // consumes a dense seq in both spellings.
-    expect(rawSeqs).toEqual([1, 2, 3, 4]);
-    expect(cleanedSeqs).toEqual(rawSeqs);
+    expect(projectDenseSeqs(raw)).toEqual([1, 2, 3, 4]);
+    expect(projectDenseSeqs(cleaned)).toEqual([1, 2, 3, 4]);
   });
 
-  test("empty messages drop out of both spellings identically", () => {
+  test("empty messages drop out of both spellings without consuming seqs", () => {
     const raw = [
       { role: "user", content: "" },
       { role: "user", content: "kept" },
       { role: "assistant", content: [{ type: "text", text: "" }] },
     ];
     const cleaned = raw.map(message => cleanPiMessage(message)).filter(message => message !== null);
-    const rawSeqs = toPiSourcedNodes(
-      raw.map((message, messageIndex) => ({ entryId: "e", messageIndex, message })),
-    ).map(item => item.seq);
-    const cleanedSeqs = toPiSourcedNodes(
-      cleaned.map((message, messageIndex) => ({ entryId: "e", messageIndex, message })),
-    ).map(item => item.seq);
-    // The empty user text and the empty assistant text consume no seq in
-    // either spelling; only the kept message is addressable.
-    expect(rawSeqs).toEqual([1]);
-    expect(cleanedSeqs).toEqual(rawSeqs);
-  });
-
-  test("assigns the same seqs as toPiCompactionNodes, skips consuming none", () => {
-    const messages = [
-      { role: "user", content: "" },
-      { role: "user", content: "kept" },
-      { role: "assistant", content: [{ type: "text", text: "answer" }] },
-    ];
-    const plain = toPiCompactionNodes(messages).map(node => node.seq);
-    const sourced = toPiSourcedNodes(
-      messages.map((message, messageIndex) => ({
-        entryId: `e${messageIndex}`,
-        messageIndex,
-        message,
-      })),
-    );
-    expect(sourced.map(item => item.seq)).toEqual(plain);
-    expect(sourced.map(item => item.entryId)).toEqual(["e1", "e2"]);
-    // Skipped messages consume no seq but keep their input position.
-    expect(sourced.map(item => item.messageIndex)).toEqual([1, 2]);
+    expect(projectDenseSeqs(raw)).toEqual([1]);
+    expect(projectDenseSeqs(cleaned)).toEqual([1]);
   });
 });
 

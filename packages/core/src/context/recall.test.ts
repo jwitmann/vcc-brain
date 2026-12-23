@@ -1,13 +1,14 @@
 import { expect, test } from "vitest";
 
-import { isCheckpointSource, projectToolResultText } from "./compiler.ts";
 import {
   DEFAULT_MAX_RECALL_TOKENS,
   expandSelections,
   findCheckpointSeqs,
+  isCheckpointSource,
   MAX_RECALL_SPAN,
   parseSeqSpec,
   projectMessageText,
+  projectToolResultText,
   recallSession,
   resolveRecallReference,
 } from "./recall.ts";

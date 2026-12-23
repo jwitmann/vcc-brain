@@ -1,14 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  CHECKPOINT_CLOSE_TAG,
-  CHECKPOINT_OPEN_TAG,
-} from "@jwitmann/vcc-brain-core/context/compiler";
+import { CHECKPOINT_CLOSE_TAG, CHECKPOINT_OPEN_TAG } from "@jwitmann/vcc-brain-core/context/recall";
 import { isSafePathSegment } from "@jwitmann/vcc-brain-core/context/store";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
-import { toPiCompilerNode } from "./compaction-compiler.ts";
-import { cleanPiMessage, type PiCleanedMessage } from "./recall-snapshot.ts";
+import { toPiRecallNode } from "./recall-projection.ts";
+import { cleanPiMessage, type PiPlacedMessage } from "./recall-snapshot.ts";
 
 // Read-only reader for legacy checkpoint pointer mappings plus Pi's
 // branch-history recall/search space builders. New compactions never write
@@ -195,8 +192,8 @@ function stripCheckpointTags(summary: string): string {
 
 // Effective model-visible messages of one raw branch entry. Message entries
 // contribute their message; compaction entries contribute their summary as
-// `compactionSummary`; everything else contributes nothing — mirroring the
-// compiler filter, which skips those roles. Context edits are not applied
+// `compactionSummary`; everything else contributes nothing — matching
+// recall node projection, which skips those roles. Context edits are not applied
 // here (documented limitation, same as the snapshot model it replaces):
 // recall renders the entry as stored.
 function effectiveRawMessages(entry: unknown): unknown[] {
@@ -224,26 +221,6 @@ export type PiRecallSessionManager = {
   getEntry(id: string): unknown;
 };
 
-export type PiPlacedMessage = {
-  // Explicit seq: mapping seqs for summarized ranges (gaps stay gaps so
-  // unresolvable pointers report missing instead of shifting), continuing
-  // dense positions for the live tail and pure-walk spaces.
-  readonly seq: number;
-  readonly cleaned: PiCleanedMessage;
-  // Checkpoint-node marker for fallback-walk compaction texts, detected
-  // through the compiler's own tag rule (never set for mapping markers,
-  // which render stripped by the invariant above).
-  readonly checkpoint: boolean;
-};
-
-// Seq keep/drop and checkpoint detection run every cleaned candidate
-// through the compiler: it is the single authority on which messages
-// consume seqs (empty text, system roles, and unknown shapes drop out)
-// and which replay as checkpoints (only user text carrying both tags;
-// other roles never tag-pair, even when quoting the tags). Drops stay
-// gaps (reported as missing), never shifted neighbors — there is no
-// second tag-matching implementation to drift.
-
 // Build the ordered resolution space for recall and search. With a usable
 // legacy mapping (its `firstKeptEntryId` still on the branch): mapped seqs
 // read exact originals via `getEntry` (drops stay gaps, never shifted
@@ -255,7 +232,9 @@ export type PiPlacedMessage = {
 // summaries carry `checkpoint: true`, native and `pi-tuck` summaries replay
 // as plain user text (`checkpoint: false`). `(seq N)` positions come from
 // `vcc-brain-search` on current branch history (branch navigation shifts
-// them); checkpoint ordinals resolve straight off the branch.
+// them); checkpoint ordinals resolve straight off the branch. Keep/drop
+// runs through `toPiRecallNode` as the single authority (no second
+// tag-matching rule to drift); skips consume no dense seq.
 export function buildPiRecallSpace(
   manager: PiRecallSessionManager,
   store: PiCheckpointStore | null,
@@ -301,7 +280,7 @@ export function buildPiRecallSpace(
           continue;
         }
         const cleaned = cleanPiMessage({ role: "user", content: stripCheckpointTags(summary) });
-        if (cleaned === null || toPiCompilerNode(cleaned, seqEntry.seq) === null) {
+        if (cleaned === null || toPiRecallNode(cleaned, seqEntry.seq) === null) {
           continue;
         }
         // Stripped text never tag-pairs, so markers stay plain seq events
@@ -317,7 +296,7 @@ export function buildPiRecallSpace(
         seqEntry.messageIndex >= 0 && seqEntry.messageIndex < candidates.length
           ? cleanPiMessage(candidates[seqEntry.messageIndex])
           : null;
-      const node = cleaned === null ? null : toPiCompilerNode(cleaned, seqEntry.seq);
+      const node = cleaned === null ? null : toPiRecallNode(cleaned, seqEntry.seq);
       if (cleaned === null || node === null) {
         continue;
       }
@@ -338,7 +317,7 @@ export function buildPiRecallSpace(
     for (const entry of branch.slice(cutIndex)) {
       for (const raw of effectiveRawMessages(entry)) {
         const cleaned = cleanPiMessage(raw);
-        const node = cleaned === null ? null : toPiCompilerNode(cleaned, nextSeq);
+        const node = cleaned === null ? null : toPiRecallNode(cleaned, nextSeq);
         if (cleaned === null || node === null) {
           continue;
         }
@@ -352,7 +331,7 @@ export function buildPiRecallSpace(
   for (const entry of branch) {
     for (const raw of effectiveRawMessages(entry)) {
       const cleaned = cleanPiMessage(raw);
-      const node = cleaned === null ? null : toPiCompilerNode(cleaned, nextSeq);
+      const node = cleaned === null ? null : toPiRecallNode(cleaned, nextSeq);
       if (cleaned === null || node === null) {
         continue;
       }
@@ -363,7 +342,7 @@ export function buildPiRecallSpace(
   return space;
 }
 
-function isCompactCheckpoint(node: NonNullable<ReturnType<typeof toPiCompilerNode>>): boolean {
+function isCompactCheckpoint(node: NonNullable<ReturnType<typeof toPiRecallNode>>): boolean {
   const source = node.message?.source;
   return (
     source !== null

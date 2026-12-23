@@ -8,11 +8,14 @@ import {
   ESTIMATOR_SCALE_MAX,
   ESTIMATOR_SCALE_MIN,
   estimateContextTokens,
+  estimateEntryTokens,
   estimatePostTrimTokens,
   estimateSystemTokens,
   type RequestMessage,
   type StepTokenCounts,
+  sanitize,
   scaleTokens,
+  truncateTokens,
 } from "./tokens.ts";
 import { exceedsThresholds } from "./triggers.ts";
 
@@ -238,4 +241,34 @@ test("post-trim step anchor calibrates untrimmed next estimate instead of underc
   // Within 15% of the ~60k untrimmed size (old positional estimate was ~11,192).
   expect(Math.abs(estimate - 63_000) / 60_132).toBeLessThan(0.15);
   expect(exceedsThresholds(estimate, 100_000, { ratio: 0.3, hardCapTokens: 500_000 })).toBe(true);
+});
+
+test("fixed-density entry estimate and sanitizer match original oracle vectors", () => {
+  expect(estimateEntryTokens("1".repeat(100))).toBe(30);
+  expect(sanitize("a\r\n\x1b[31mhi\x00!")).toBe("a\nhi!");
+  // Thai uses the 0.6 CJK weight and splits into 10 single-character tokens.
+  expect(estimateEntryTokens("สวัสดีครับ")).toBe(10);
+  expect(truncateTokens("สวัสดีครับ สวัสดีครับ สวัสดีครับ", 1, null)).toEqual({
+    text: "ส...(truncated)",
+    truncated: true,
+  });
+});
+
+test("truncateTokens preserves tokens and provenance ref under dual budgets", () => {
+  expect(truncateTokens("one two three four", 2, null)).toEqual({
+    text: "one two...(truncated)",
+    truncated: true,
+  });
+  expect(truncateTokens("one two three four", 2, "seq 5")).toEqual({
+    text: "one two...(truncated from seq 5)",
+    truncated: true,
+  });
+  expect(truncateTokens(`${"x".repeat(40)}😀${"y".repeat(40)}`, 10, null)).toEqual({
+    text: `${"x".repeat(40)}...(truncated)`,
+    truncated: true,
+  });
+});
+
+test("truncateTokens untruncated inputs round-trip byte-identical", () => {
+  expect(truncateTokens("one two", 5, null)).toEqual({ text: "one two", truncated: false });
 });

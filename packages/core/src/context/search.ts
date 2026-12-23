@@ -1,20 +1,20 @@
-// Keyword/regex search over the durable session log, the retrieval
-// counterpart of the compiler: scans every event's projected content and
-// returns matching events with `(seq N)` pointers that recall restores in
-// full. Faithful logic port of the port repo's `search.mjs` (itself ported
-// from dsh-compaction-vcc@0.7.4 `src/search.js`). Oracle vectors live in
-// `search.test.ts`, captured from the original (port selftest run 2026-11-19).
+// Keyword/regex search over the durable session log: scans every event's
+// projected content and returns matching events with `(seq N)` pointers that
+// recall restores in full. Faithful logic port of the port repo's `search.mjs`
+// (itself ported from dsh-compaction-vcc@0.7.4 `src/search.js`). Oracle vectors
+// live in `search.test.ts`, captured from the original (port selftest run
+// 2026-11-19).
 //
 // Deliberate deviations: `deriveEventMessage` access is guarded with
 // `isRecord` instead of bare property reads; `sessionEventAt` is not imported
 // (the original imports it but never calls it — carrying a dead import would
 // trip the linter).
 
-import { scrubToolContent } from "../redact/redact.ts";
 import type { RedactPolicy } from "../redact/policy.ts";
-import { estimateEntryTokens, sanitize, truncateTokens } from "./compiler.ts";
+import { scrubToolContent } from "../redact/redact.ts";
 import { deriveSessionMessage, projectMessageText } from "./recall.ts";
 import { sessionEvents } from "./session-compat.ts";
+import { estimateEntryTokens, sanitize, truncateTokens } from "./tokens.ts";
 
 // Cap on the number of matching events shown in one result.
 export const DEFAULT_MAX_SEARCH_HITS = 50;

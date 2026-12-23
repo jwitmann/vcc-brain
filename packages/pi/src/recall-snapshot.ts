@@ -1,24 +1,23 @@
 import {
   DEFAULT_MAX_RECALL_TOKENS,
-  recallSession,
-  resolveRecallReference,
   type RecallBlock,
   type RecallMessage,
   type RecallResult,
+  recallSession,
+  resolveRecallReference,
   type SeqSelection,
 } from "@jwitmann/vcc-brain-core/context/recall";
 import {
   DEFAULT_MAX_SEARCH_HITS,
   dropPhantomSeqZeroHits,
   InvalidSearchPatternError,
-  searchSession,
   type SearchResult,
+  searchSession,
 } from "@jwitmann/vcc-brain-core/context/search";
 import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 
-import { stringifyPiInput, toPiCompilerNode } from "./compaction-compiler.ts";
-export { stringifyPiInput } from "./compaction-compiler.ts";
+import { stringifyPiInput } from "./recall-projection.ts";
 
 // Pi message cleaning and recall/search rendering for same-session
 // recall. The resolution space no longer comes from a rewritten snapshot
@@ -30,14 +29,13 @@ export { stringifyPiInput } from "./compaction-compiler.ts";
 // post-cut `compactionSummary`) and content parts (`text`, `thinking`,
 // `toolCall`, image) do not match core's `RequestMessage` part model.
 //
-// Seq contract: space seqs are assigned by the same `toPiCompilerNode`
-// rule as checkpoint compilation — dense 1-based, skipped messages consume
-// no seq — so recall `(seq N)` selections address the same events the
-// checkpoint text names. A landed checkpoint replays as a
-// `compactionSummary` message kept as a checkpoint event (tag-paired),
-// so checkpoint-ordinal recall keeps working after the cut.
+// Seq contract: space seqs come from `buildPiRecallSpace` — dense 1-based
+// over the current branch with skipped messages consuming no seq, or explicit
+// legacy-mapping seqs — so recall `(seq N)` selections address the placed
+// events. Legacy tag-paired summaries carry `checkpoint: true` in the space
+// and project with checkpoint source metadata below.
 
-export type PiCleanedPart = {
+type PiCleanedPart = {
   readonly type: string;
   readonly text?: string;
   readonly id?: string;
@@ -53,7 +51,7 @@ export type PiCleanedMessage = {
   readonly content: readonly (PiCleanedPart | null)[];
 };
 
-export type PiSnapshotEvent = {
+type PiSnapshotEvent = {
   readonly seq: number;
   readonly type: string;
   readonly data: {
@@ -132,7 +130,7 @@ export function cleanPiMessage(message: unknown): PiCleanedMessage | null {
   }
   // Post-cut checkpoint replay: the host projects the landed compaction as
   // a `compactionSummary` message carrying the full summary text. Kept as
-  // user text (tag-paired into a checkpoint node by `toPiCompilerNode`, or
+  // user text (tag-paired as a checkpoint by recall node projection, or
   // a plain text node for foreign summaries) so pre-cut content stays
   // recoverable after the cut instead of shifting every later seq.
   if (message.role === "compactionSummary") {
@@ -179,7 +177,7 @@ function piRecallBlock(part: PiCleanedPart): RecallBlock {
   }
 }
 
-export function piSnapshotMessageToRecall(message: PiCleanedMessage): RecallMessage {
+function piSnapshotMessageToRecall(message: PiCleanedMessage): RecallMessage {
   const content = Array.isArray(message?.content) ? message.content : [];
   const blocks: RecallBlock[] = [];
   for (const part of content) {
@@ -189,52 +187,21 @@ export function piSnapshotMessageToRecall(message: PiCleanedMessage): RecallMess
   return { role: message?.role ?? "user", content: blocks };
 }
 
-export function toPiSnapshotEvents(messages: readonly PiCleanedMessage[]): PiSnapshotEvent[] {
-  const list = Array.isArray(messages) ? messages : [];
-  const events: PiSnapshotEvent[] = [];
-  for (const cleaned of list) {
-    if (cleaned === null || cleaned === undefined) continue;
-    // Shared seq rule with checkpoint compilation: the same
-    // `toPiCompilerNode` filter assigns both, so snapshot `(seq N)` and
-    // checkpoint `(seq N)` name the same message by construction.
-    const node = toPiCompilerNode(cleaned, events.length + 1);
-    if (node === null || node.message === null) continue;
-    const role = node.message.role;
-    const source =
-      node.message.source !== null
-      && node.message.source !== undefined
-      && typeof node.message.source.kind === "string"
-        ? { kind: node.message.source.kind }
-        : undefined;
-    const type =
-      role === "user" ? "user/message" : role === "tool" ? "tool/result" : "assistant/message";
-    events.push({
-      seq: node.seq,
-      type,
-      data: {
-        message: cleaned,
-        ...(source === undefined ? {} : { source }),
-      },
-    });
-  }
-  return events;
-}
-
 export type PiPlacedMessage = {
   // Explicit seq: mapping seqs for summarized ranges (gaps stay gaps so
   // unresolvable pointers report missing instead of shifting), continuing
   // dense positions for the live tail and pure-walk spaces.
   readonly seq: number;
   readonly cleaned: PiCleanedMessage;
-  // Checkpoint-node marker for fallback-walk compaction texts, detected
-  // through the compiler's own tag rule (never set for mapping markers,
+  // Checkpoint-node marker for branch-walk compaction texts, detected by
+  // recall node projection's tag rule (never set for mapping markers,
   // which render stripped by the invariant in checkpoint-map.ts).
   readonly checkpoint: boolean;
 };
 
 // Events with caller-assigned seqs for resolution spaces with honest gaps.
-// Dense spaces (pure branch walks) assign the same seqs `toPiSnapshotEvents`
-// would; mapped spaces keep their mapping seqs so later drops shift nothing.
+// Dense spaces use dense 1-based seqs from `buildPiRecallSpace`; mapped spaces
+// keep their mapping seqs so later drops shift nothing.
 export function toPlacedPiSnapshotEvents(space: readonly PiPlacedMessage[]): PiSnapshotEvent[] {
   const list = Array.isArray(space) ? space : [];
   return list.map(item => {
@@ -251,7 +218,7 @@ export function toPlacedPiSnapshotEvents(space: readonly PiPlacedMessage[]): PiS
   });
 }
 
-export function makePiSnapshotSessionFromEvents(events: readonly PiSnapshotEvent[]): {
+function makePiSnapshotSessionFromEvents(events: readonly PiSnapshotEvent[]): {
   readonly snapshotEvents: () => readonly PiSnapshotEvent[];
   readonly eventAt: (seq: number) => PiSnapshotEvent | undefined;
   readonly events: readonly PiSnapshotEvent[];

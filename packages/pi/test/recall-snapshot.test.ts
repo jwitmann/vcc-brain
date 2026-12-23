@@ -1,14 +1,14 @@
 import { describe, expect, test } from "vitest";
 
-import { toPiCompactionNodes } from "../src/compaction-compiler.ts";
+import { buildPiRecallSpace } from "../src/checkpoint-map.ts";
 import {
   cleanPiMessage,
+  type PiCleanedMessage,
+  type PiPlacedMessage,
   recallFromPlacedPiSnapshot,
   resolvePiPlacedSelections,
   searchPlacedPiSnapshot,
-  toPiSnapshotEvents,
-  type PiCleanedMessage,
-  type PiPlacedMessage,
+  toPlacedPiSnapshotEvents,
 } from "../src/recall-snapshot.ts";
 
 function placedConversation(): PiPlacedMessage[] {
@@ -121,28 +121,36 @@ describe("post-cut checkpoint alignment", () => {
     expect(cleanPiMessage({ role: "compactionSummary", summary: "" })).toBeNull();
   });
 
-  test("snapshot seqs follow the compiler rule with the checkpoint first", async () => {
-    const events = toPiSnapshotEvents([
-      { role: "user", content: [{ type: "text", text: SUMMARY_WITH_TAGS }] },
-      { role: "user", content: [{ type: "text", text: "after the cut" }] },
-    ]);
+  test("placed space tag-paired checkpoint flag emits checkpoint event source", () => {
+    const cleanedFirst = cleanPiMessage({
+      role: "user",
+      content: [{ type: "text", text: SUMMARY_WITH_TAGS }],
+    });
+    const cleanedSecond = cleanPiMessage({
+      role: "user",
+      content: [{ type: "text", text: "after the cut" }],
+    });
+    if (cleanedFirst === null || cleanedSecond === null) {
+      throw new Error("expected non-null cleaned messages");
+    }
+    const space: PiPlacedMessage[] = [
+      { seq: 1, cleaned: cleanedFirst, checkpoint: true },
+      { seq: 2, cleaned: cleanedSecond, checkpoint: false },
+    ];
+    const events = toPlacedPiSnapshotEvents(space);
     expect(events.map(event => event.seq)).toEqual([1, 2]);
     expect(events[0]?.type).toBe("user/message");
     expect(events[0]?.data.source).toEqual({ kind: "compact-checkpoint" });
     expect(events[1]?.data.source).toBeUndefined();
   });
 
-  test("skipped messages consume no seq, matching toCompactionNodes", async () => {
-    const cleaned = [
-      { role: "user", content: [] },
-      { role: "user", content: [{ type: "text", text: "kept" }] },
+  test("branch-walk space skips empty messages without consuming seqs", () => {
+    const branch = [
+      { type: "message", id: "e1", message: { role: "user", content: "" } },
+      { type: "message", id: "e2", message: { role: "user", content: "kept" } },
     ];
-    expect(toPiSnapshotEvents(cleaned).map(event => event.seq)).toEqual([1]);
-    expect(
-      toPiCompactionNodes([
-        { role: "user", content: [] },
-        { role: "user", content: "kept" },
-      ]).map(node => node.seq),
-    ).toEqual([1]);
+    const space = buildPiRecallSpace({ getBranch: () => branch, getEntry: () => null }, null);
+    expect(space.map(item => item.seq)).toEqual([1]);
+    expect(space[0]?.cleaned.content).toEqual([{ type: "text", text: "kept" }]);
   });
 });
