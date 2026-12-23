@@ -53,7 +53,23 @@ export type PiSessionRuntime = {
   readonly refusals: Set<string>;
   readonly triggerState: Map<string, TriggerState>;
   readonly refreshState: Map<string, PiRefreshSessionState>;
-  readonly verbatimSummaries: Map<string, string>;
+  // Memoized pi-tuck presence from runtime artifacts (null until resolved).
+  // Process-level: kept on per-session reset, reset to null on full reset.
+  piTuckPresent: boolean | null;
+  // Brain-initiated ctx.compact requests awaiting their session_compact event.
+  readonly pendingCompactionRequests: Map<
+    string,
+    {
+      readonly cause: TriggerKind;
+      readonly estimate: number;
+      readonly shapedInstructions: boolean;
+      readonly at: number;
+    }
+  >;
+  // Successful compaction completion timestamps per session (idle dedup guard).
+  readonly lastCompactionAtBySession: Map<string, number>;
+  // agent_end timestamps per session, paired with runEndedAt guard in triggers.
+  readonly runEndedAtBySession: Map<string, number>;
   readonly writeQueue: Map<string, Promise<void>>;
   readonly hydrated: Set<string>;
   readonly lastCompactionFailure: Map<string, { readonly at: number; readonly estimate: number }>;
@@ -80,7 +96,10 @@ export function createPiSessionRuntime(): PiSessionRuntime {
     refusals: new Set<string>(),
     triggerState: new Map<string, TriggerState>(),
     refreshState: new Map<string, PiRefreshSessionState>(),
-    verbatimSummaries: new Map<string, string>(),
+    piTuckPresent: null,
+    pendingCompactionRequests: new Map(),
+    lastCompactionAtBySession: new Map<string, number>(),
+    runEndedAtBySession: new Map<string, number>(),
     writeQueue: new Map<string, Promise<void>>(),
     hydrated: new Set<string>(),
     lastCompactionFailure: new Map<string, { readonly at: number; readonly estimate: number }>(),
@@ -105,7 +124,10 @@ export function resetPiSessionRuntime(
     runtime.refusals.clear();
     runtime.triggerState.clear();
     runtime.refreshState.clear();
-    runtime.verbatimSummaries.clear();
+    runtime.piTuckPresent = null;
+    runtime.pendingCompactionRequests.clear();
+    runtime.lastCompactionAtBySession.clear();
+    runtime.runEndedAtBySession.clear();
     runtime.writeQueue.clear();
     runtime.hydrated.clear();
     runtime.lastCompactionFailure.clear();
@@ -117,7 +139,9 @@ export function resetPiSessionRuntime(
   runtime.refusals.delete(sessionID);
   runtime.triggerState.delete(sessionID);
   runtime.refreshState.delete(sessionID);
-  runtime.verbatimSummaries.delete(sessionID);
+  runtime.pendingCompactionRequests.delete(sessionID);
+  runtime.lastCompactionAtBySession.delete(sessionID);
+  runtime.runEndedAtBySession.delete(sessionID);
   runtime.writeQueue.delete(sessionID);
   runtime.hydrated.delete(sessionID);
   runtime.lastCompactionFailure.delete(sessionID);

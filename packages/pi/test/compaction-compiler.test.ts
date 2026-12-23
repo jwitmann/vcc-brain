@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  compilePiCompaction,
-  resolvePiCompilerConfig,
-  toPiCompilerNode,
-  toPiCompactionNodes,
-} from "../src/compaction-compiler.ts";
+import { toPiCompactionNodes, toPiCompilerNode } from "../src/compaction-compiler.ts";
 
 function userMessage(text: string): unknown {
   return { role: "user", content: text, timestamp: 1 };
@@ -120,62 +115,5 @@ describe("toPiCompactionNodes", () => {
       toolResultMessage("b"),
     ]);
     expect(nodes.map(node => node.seq)).toEqual([1, 2]);
-  });
-});
-
-describe("compilePiCompaction", () => {
-  // Success-case inputs must beat the framing overhead (header + recall
-  // guide): the tool result carries a realistic bulky log that excerpts
-  // down, which is exactly when compilation shrinks.
-  const bulkyLog = " INFO build src/module/file.ts:123 ok\n".repeat(120);
-  const messages = [
-    userMessage("summarize the build output"),
-    toolResultMessage(bulkyLog),
-  ] as readonly unknown[];
-
-  it("compiles a framed checkpoint smaller than the discarded range", () => {
-    const compiled = compilePiCompaction(messages, undefined, resolvePiCompilerConfig(null));
-    if (compiled === undefined) throw new Error("expected a checkpoint");
-    expect(compiled.summary).toContain("[vcc-compaction");
-    expect(compiled.summary).toContain("2 messages");
-    expect(compiled.summaryTokens).toBeLessThan(10_000);
-  });
-
-  it("re-enters a previous summary as a compact-checkpoint node", () => {
-    const compiled = compilePiCompaction(messages, "old summary", resolvePiCompilerConfig(null));
-    if (compiled === undefined) throw new Error("expected a checkpoint");
-    expect(compiled.summary).toContain("[vcc-compaction");
-    expect(compiled.summary).toContain("3 messages");
-    expect(compiled.summary).toContain("old summary");
-  });
-
-  it("abstains when the checkpoint is not smaller than the discarded range (H6)", () => {
-    // A tiny summarized range can never beat the framing overhead, no
-    // matter how large the kept tail is: the budget is the discarded
-    // range itself, never whole-context tokens.
-    const tiny = [userMessage("do the thing"), toolResultMessage("done")] as readonly unknown[];
-    expect(compilePiCompaction(tiny, undefined, resolvePiCompilerConfig(null))).toBeUndefined();
-  });
-
-  it("abstains when there is nothing to compile", () => {
-    expect(compilePiCompaction([], undefined, resolvePiCompilerConfig(null))).toBeUndefined();
-  });
-
-  it("abstains when compilation yields zero entries", () => {
-    const reasoningOnly = [
-      assistantMessage([{ type: "thinking", thinking: "hmm" }]),
-    ] as readonly unknown[];
-    expect(
-      compilePiCompaction(reasoningOnly, undefined, resolvePiCompilerConfig(null)),
-    ).toBeUndefined();
-  });
-
-  it("recall guide disambiguates current vs other sessions", () => {
-    const config = resolvePiCompilerConfig(null);
-    expect(config.framing.recallGuide).toContain("vcc-brain-recall");
-    expect(config.framing.recallGuide).toContain("vcc-brain-read_omitted");
-    expect(config.framing.recallGuide).toContain("vcc-brain-recall-session");
-    expect(config.framing.recallGuide).toContain("OTHER sessions only");
-    expect(config.framing.recallGuide).toContain("never invent an execute/search workaround");
   });
 });

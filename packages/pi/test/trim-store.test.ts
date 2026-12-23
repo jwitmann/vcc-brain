@@ -38,11 +38,15 @@ type RegisteredTool = {
 
 function captureTools(): Map<string, RegisteredTool> {
   const tools = new Map<string, RegisteredTool>();
-  registerPiContextManagement({
-    registerTool: (definition: { readonly name: string }) => {
-      tools.set(definition.name, definition as unknown as RegisteredTool);
-    },
-  } as never);
+  registerPiContextManagement(
+    {
+      on: () => undefined,
+      registerTool: (definition: { readonly name: string }) => {
+        tools.set(definition.name, definition as unknown as RegisteredTool);
+      },
+    } as never,
+    createPiSessionRuntime(),
+  );
   return tools;
 }
 
@@ -422,4 +426,37 @@ describe("maybeTrimPiContext receipt audit gating", () => {
     await ensurePiSessionHydrated(restarted, receiptRoot, piStateRoots(dir).base, sessionID);
     expect(restarted.triggerState.get(sessionID)?.fired.ratio).toBe(90_000);
   });
+});
+
+test("maybeTrimPiContext skips tuck_recall locators and tiny outputs while trimming large outputs", async () => {
+  const dir = await tempDir();
+  const sessionID = "s-coexist-trim";
+  const { receiptRoot } = piStateRoots(dir);
+  const runtime = createPiSessionRuntime();
+  setPiBrainAvailable(runtime, sessionID, true);
+  const context = {
+    sessionManager: {
+      getSessionId: () => sessionID,
+      getSessionDir: () => dir,
+    },
+    getContextUsage: () => ({ tokens: 90_000, contextWindow: 100_000 }),
+    hasUI: false,
+  } as never;
+  const loadBlock = async () => ({
+    contextManagement: { enabled: true, ratio: 0.8, hardCapTokens: 200_000, keepRecentTurns: 0 },
+  });
+  const locatorText = `head [pi-tuck: characters 10-2000 of 3000 are not shown; read them with tuck_recall {"entryId":"e1","offset":10}] ${"x".repeat(3_000)}`;
+  const tinyText = "brief";
+  const bigText = "y".repeat(8_000);
+  const messages = [
+    toolResult("t1", locatorText),
+    toolResult("t2", tinyText),
+    toolResult("t3", bigText),
+  ];
+  await maybeTrimPiContext(messages, context, runtime, loadBlock);
+  expect(textOf(messages[0])).toBe(locatorText);
+  expect(textOf(messages[1])).toBe(tinyText);
+  expect(textOf(messages[2])).toContain("<tool-output-omission-notice>");
+  const receipts = await readReceipts(receiptRoot, sessionID);
+  expect(receipts.ok && receipts.value.filter(entry => entry.kind === "trim")).toHaveLength(1);
 });

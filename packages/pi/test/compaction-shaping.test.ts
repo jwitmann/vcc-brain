@@ -1,45 +1,61 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
+import { readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
-  buildPiCompactionOverride,
-  isPiTuckPresent,
-  piCompactionCause,
-  registerPiCompactionShaping,
+  PENDING_REQUEST_TTL_MS,
+  registerPiCompactionLifecycle,
 } from "../src/compaction-shaping.ts";
 import {
+  isPiTuckPresent,
+  piAgentDir,
+  piSettingsFile,
+  piStateRoots,
+  registerPiContextManagement,
+  resolvePiTuckPresent,
+  syncPiSessionRecallToolActivity,
+} from "../src/context-handler.ts";
+import {
   createPiSessionRuntime,
-  setPiBrainAvailable,
+  ensurePiSessionHydrated,
   type PiSessionRuntime,
+  piShouldSuppressCompactionRequest,
+  setPiBrainAvailable,
 } from "../src/session-runtime.ts";
 
-// Override inputs must beat the framing overhead (header + recall guide):
-// the tool result carries a realistic bulky log that excerpts down, which
-// is exactly when verbatim compilation shrinks.
-const bulkyLog = " INFO build src/module/file.ts:123 ok\n".repeat(120);
+type Handler = (event: never, context: never) => Promise<unknown> | unknown;
 
-describe("piCompactionCause", () => {
-  test("maps Pi reasons onto receipt causes", () => {
-    expect(piCompactionCause("manual")).toBe("manual");
-    expect(piCompactionCause("threshold")).toBe("ratio");
-    expect(piCompactionCause("overflow")).toBe("hard-cap");
-  });
-});
+function makeContext(sessionID: string, sessionDir: string) {
+  return {
+    hasUI: false,
+    getContextUsage: () => ({ tokens: 95_000, contextWindow: 100_000, percent: 95 }),
+    sessionManager: {
+      getSessionId: () => sessionID,
+      getSessionDir: () => sessionDir,
+    },
+    ui: {
+      setStatus: vi.fn(),
+      notify: vi.fn(),
+      theme: { fg: (_color: string, text: string) => text },
+    },
+  };
+}
 
-describe("registerPiCompactionShaping", () => {
+describe("registerPiCompactionLifecycle", () => {
   let dir = "";
   let home = "";
   let runtime: PiSessionRuntime;
 
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "pi-shape-"));
-    home = await mkdtemp(join(tmpdir(), "pi-home-"));
+    dir = await mkdtemp(join(tmpdir(), "pi-lifecycle-"));
+    home = await mkdtemp(join(tmpdir(), "pi-lifecycle-home-"));
     runtime = createPiSessionRuntime();
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", "");
   });
 
   afterEach(async () => {
@@ -48,555 +64,271 @@ describe("registerPiCompactionShaping", () => {
     vi.unstubAllEnvs();
   });
 
-  function extension() {
-    const handlers = new Map<string, (...args: never[]) => unknown>();
-    registerPiCompactionShaping(
+  async function writeSettings(block: Record<string, unknown>): Promise<void> {
+    await mkdir(piAgentDir(home), { recursive: true });
+    await writeFile(
+      piSettingsFile(home),
+      JSON.stringify({ "vcc-brain": { contextManagement: block } }),
+      "utf8",
+    );
+  }
+
+  function extension(targetRuntime: PiSessionRuntime) {
+    const handlers = new Map<string, Handler>();
+    registerPiCompactionLifecycle(
       {
-        on: (event: string, handler: (...args: never[]) => unknown) => handlers.set(event, handler),
+        on: (event: string, handler: Handler) => handlers.set(event, handler),
       } as unknown as ExtensionAPI,
-      runtime,
+      targetRuntime,
     );
     return handlers;
   }
 
-  function shapeContext() {
-    return {
-      hasUI: false,
-      getContextUsage: () => ({ tokens: 12000, contextWindow: 100000, percent: 12 }),
-      sessionManager: {
-        getSessionId: () => "shape-session",
-        getSessionDir: () => dir,
-      },
-      ui: { setStatus: vi.fn(), notify: vi.fn(), theme: { fg: (_c: string, t: string) => t } },
-    };
-  }
-
-  function compactEvent() {
+  function compactEvent(
+    reason: "manual" | "threshold" | "overflow" = "manual",
+    fromExtension = false,
+    summary = "summary body text",
+    tokensBefore = 120_000,
+  ) {
     return {
       type: "session_compact",
-      compactionEntry: { tokensBefore: 12000 },
-      fromExtension: false,
-      reason: "threshold",
+      reason,
+      fromExtension,
       willRetry: false,
+      compactionEntry: { summary, tokensBefore, firstKeptEntryId: "kept-id" },
     };
   }
 
-  async function enable() {
-    const { writeFile, mkdir } = await import("node:fs/promises");
-    await mkdir(join(home, ".pi", "agent"), { recursive: true });
-    await writeFile(
-      join(home, ".pi", "agent", "settings.json"),
-      JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
-    );
-    vi.stubEnv("HOME", home);
-  }
-
-  test("stays silent when context management is disabled", async () => {
-    vi.stubEnv("HOME", home);
-    const handlers = extension();
-    const handler = handlers.get("session_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    const result = await handler(compactEvent(), shapeContext());
-    expect(result).toBe(undefined);
+  test("registers no session_before_compact override handler", async () => {
+    await writeSettings({ enabled: true });
+    const handlers = extension(runtime);
+    expect(handlers.has("session_before_compact")).toBe(false);
+    expect(handlers.has("session_compact")).toBe(true);
+    expect(handlers.has("session_compact_failed")).toBe(true);
   });
 
-  test("records an unknown-engine compact receipt when enabled", async () => {
-    await enable();
-    setPiBrainAvailable(runtime, "shape-session", true);
-    const handlers = extension();
-    const handler = handlers.get("session_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    await handler(compactEvent(), shapeContext());
-    const receipt = await readFile(join(dir, "vcc-brain", "receipts", "shape-session.log"), "utf8");
-    expect(receipt).toContain('"engine":"unknown"');
-    expect(receipt).toContain('"trigger":"ratio"');
-    expect(receipt).toContain('"summarized":12000');
-  });
-
-  test("stays silent without an initialized Brain, even when enabled", async () => {
-    await enable();
-    const handlers = extension();
-    const handler = handlers.get("session_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    await handler(compactEvent(), shapeContext());
-    const receipt = await readFile(join(dir, "vcc-brain", "receipts", "shape-session.log"), "utf8");
-    expect(receipt).toContain('"kind":"refusal"');
-    expect(receipt).toContain('"reason":"brain-unavailable"');
-    expect(receipt).not.toContain('"engine"');
-  });
-});
-
-describe("buildPiCompactionOverride", () => {
-  function preparation() {
-    return {
-      firstKeptEntryId: "entry-9",
-      tokensBefore: 10_000,
-      messagesToSummarize: [
-        { role: "user", content: "summarize the build output", timestamp: 1 },
-        {
-          role: "toolResult",
-          toolCallId: "call-1",
-          toolName: "read",
-          content: [{ type: "text", text: bulkyLog }],
-          isError: false,
-          timestamp: 2,
-        },
-      ],
-      turnPrefixMessages: [],
-      isSplitTurn: false,
-      previousSummary: undefined,
-    };
-  }
-
-  test("returns a verbatim override echoing the host cut", () => {
-    const override = buildPiCompactionOverride(preparation(), null);
-    if (override === undefined) throw new Error("expected an override");
-    expect(override.firstKeptEntryId).toBe("entry-9");
-    expect(override.tokensBefore).toBe(10_000);
-    expect(override.summary).toContain("[vcc-compaction");
-  });
-
-  test("honors the passed redaction policy for the compiled checkpoint", () => {
-    // The override summary replaces history in the model's view, so the
-    // adapter must hand the compiler the policy it renders everything else
-    // under. Both directions are asserted: masking under the default policy,
-    // and verbatim under an explicit off-switch -- which only holds if the
-    // parameter actually reaches the compiler instead of being ignored.
-    const secret = `ghp_${"b".repeat(36)}`;
-    const base = preparation();
-    const prep = {
-      ...base,
-      messagesToSummarize: [
-        { role: "user", content: `deploy with token ${secret}`, timestamp: 1 },
-        ...base.messagesToSummarize.slice(1),
-      ],
-    };
-    const masked = buildPiCompactionOverride(prep, DEFAULT_REDACT_POLICY);
-    if (masked === undefined) throw new Error("expected an override");
-    expect(masked.summary).toContain("deploy with token");
-    expect(masked.summary).not.toContain(secret);
-
-    const verbatim = buildPiCompactionOverride(prep, {
-      ...DEFAULT_REDACT_POLICY,
-      enabled: false,
+  test("matched backstop self-request records shaped engine and trigger/summarized parity", async () => {
+    await writeSettings({ enabled: true });
+    const sessionID = "s-shaped";
+    setPiBrainAvailable(runtime, sessionID, true);
+    runtime.pendingCompactionRequests.set(sessionID, {
+      cause: "task-complete",
+      estimate: 95_000,
+      shapedInstructions: true,
+      at: Date.now(),
     });
-    if (verbatim === undefined) throw new Error("expected an override");
-    expect(verbatim.summary).toContain(secret);
+    runtime.triggerState.set(sessionID, { fired: { "task-complete": 95_000 } });
+    const handlers = extension(runtime);
+    const handler = handlers.get("session_compact");
+    if (!handler) throw new Error("session_compact not registered");
+    await handler(compactEvent("manual", false) as never, makeContext(sessionID, dir) as never);
+
+    const receipts = await readReceipts(piStateRoots(dir).receiptRoot, sessionID);
+    expect(receipts.ok).toBe(true);
+    if (!receipts.ok) return;
+    expect(receipts.value).toHaveLength(1);
+    const receipt = receipts.value[0];
+    if (receipt?.kind !== "compact") throw new Error("expected compact receipt");
+    expect(receipt.engine).toBe("shaped");
+    expect(receipt.trigger).toBe("task-complete");
+    expect(receipt.summarized).toBe(95_000);
+    expect(typeof receipt.summaryTokens).toBe("number");
+    expect(receipt.summaryTokens ?? 0).toBeGreaterThan(0);
+    expect(typeof runtime.lastCompactionAtBySession.get(sessionID)).toBe("number");
+    expect(runtime.pendingCompactionRequests.has(sessionID)).toBe(false);
+
+    const restarted = createPiSessionRuntime();
+    await ensurePiSessionHydrated(
+      restarted,
+      piStateRoots(dir).receiptRoot,
+      piStateRoots(dir).base,
+      sessionID,
+    );
+    expect(restarted.triggerState.get(sessionID)?.fired).toEqual({ "task-complete": 95_000 });
   });
 
-  test("includes the turn prefix in the summarized scope", () => {
-    const override = buildPiCompactionOverride(
+  test("pi-tuck executed cut for a Brain request records unknown engine and keeps parity", async () => {
+    await writeSettings({ enabled: true });
+    const sessionID = "s-coexist-cut";
+    setPiBrainAvailable(runtime, sessionID, true);
+    runtime.pendingCompactionRequests.set(sessionID, {
+      cause: "task-complete",
+      estimate: 95_000,
+      shapedInstructions: false,
+      at: Date.now(),
+    });
+    runtime.triggerState.set(sessionID, { fired: { "task-complete": 95_000 } });
+    const handlers = extension(runtime);
+    const handler = handlers.get("session_compact");
+    if (!handler) throw new Error("session_compact not registered");
+    await handler(
+      compactEvent("manual", true, "pi-tuck summary", 130_000) as never,
+      makeContext(sessionID, dir) as never,
+    );
+
+    const receipts = await readReceipts(piStateRoots(dir).receiptRoot, sessionID);
+    expect(receipts.ok && receipts.value).toHaveLength(1);
+    if (!receipts.ok) return;
+    const receipt = receipts.value[0];
+    if (receipt?.kind !== "compact") throw new Error("expected compact receipt");
+    expect(receipt.engine).toBe("unknown");
+    expect(receipt.trigger).toBe("task-complete");
+    expect(receipt.summarized).toBe(95_000);
+    expect(typeof receipt.summaryTokens).toBe("number");
+
+    const restarted = createPiSessionRuntime();
+    await ensurePiSessionHydrated(
+      restarted,
+      piStateRoots(dir).receiptRoot,
+      piStateRoots(dir).base,
+      sessionID,
+    );
+    expect(restarted.triggerState.get(sessionID)?.fired).toEqual({ "task-complete": 95_000 });
+  });
+
+  test("host-initiated threshold cut records manual so restart hydration does not stamp fired", async () => {
+    await writeSettings({ enabled: true });
+    const sessionID = "s-host-cut";
+    setPiBrainAvailable(runtime, sessionID, true);
+    const handlers = extension(runtime);
+    const handler = handlers.get("session_compact");
+    if (!handler) throw new Error("session_compact not registered");
+    await handler(compactEvent("threshold", false) as never, makeContext(sessionID, dir) as never);
+
+    const receipts = await readReceipts(piStateRoots(dir).receiptRoot, sessionID);
+    expect(receipts.ok && receipts.value).toHaveLength(1);
+    if (!receipts.ok) return;
+    const receipt = receipts.value[0];
+    if (receipt?.kind !== "compact") throw new Error("expected compact receipt");
+    expect(receipt.trigger).toBe("manual");
+    expect(receipt.engine).toBe("unknown");
+    expect(typeof receipt.summaryTokens).toBe("number");
+
+    const restarted = createPiSessionRuntime();
+    await ensurePiSessionHydrated(
+      restarted,
+      piStateRoots(dir).receiptRoot,
+      piStateRoots(dir).base,
+      sessionID,
+    );
+    expect(restarted.triggerState.get(sessionID)?.fired).toEqual({});
+  });
+
+  test("expired pending request is ignored and deleted", async () => {
+    await writeSettings({ enabled: true });
+    const sessionID = "s-expired";
+    setPiBrainAvailable(runtime, sessionID, true);
+    runtime.pendingCompactionRequests.set(sessionID, {
+      cause: "ratio",
+      estimate: 90_000,
+      shapedInstructions: true,
+      at: Date.now() - PENDING_REQUEST_TTL_MS - 10_000,
+    });
+    const handlers = extension(runtime);
+    const handler = handlers.get("session_compact");
+    if (!handler) throw new Error("session_compact not registered");
+    await handler(compactEvent("manual", false) as never, makeContext(sessionID, dir) as never);
+
+    const receipts = await readReceipts(piStateRoots(dir).receiptRoot, sessionID);
+    expect(receipts.ok && receipts.value).toHaveLength(1);
+    if (!receipts.ok) return;
+    const receipt = receipts.value[0];
+    expect(receipt?.kind === "compact" && receipt.trigger).toBe("manual");
+    expect(runtime.pendingCompactionRequests.has(sessionID)).toBe(false);
+  });
+
+  test("completion timestamp and pending cleanup run when context management is disabled", async () => {
+    await writeSettings({ enabled: false });
+    const sessionID = "s-disabled";
+    runtime.pendingCompactionRequests.set(sessionID, {
+      cause: "ratio",
+      estimate: 90_000,
+      shapedInstructions: true,
+      at: Date.now(),
+    });
+    runtime.lastCompactionFailure.set(sessionID, { at: Date.now(), estimate: 80_000 });
+    const handlers = extension(runtime);
+    const handler = handlers.get("session_compact");
+    if (!handler) throw new Error("session_compact not registered");
+    await handler(compactEvent("manual", false) as never, makeContext(sessionID, dir) as never);
+
+    expect(typeof runtime.lastCompactionAtBySession.get(sessionID)).toBe("number");
+    expect(runtime.pendingCompactionRequests.has(sessionID)).toBe(false);
+    expect(runtime.lastCompactionFailure.has(sessionID)).toBe(false);
+    const receipts = await readReceipts(piStateRoots(dir).receiptRoot, sessionID);
+    expect(receipts.ok && receipts.value).toEqual([]);
+  });
+
+  test("session_compact_failed on non-abort failure deletes pending and records failure backoff", async () => {
+    await writeSettings({ enabled: true });
+    const sessionID = "s-failed";
+    runtime.pendingCompactionRequests.set(sessionID, {
+      cause: "ratio",
+      estimate: 95_000,
+      shapedInstructions: true,
+      at: Date.now(),
+    });
+    const handlers = extension(runtime);
+    const handler = handlers.get("session_compact_failed");
+    if (!handler) throw new Error("session_compact_failed not registered");
+    await handler(
       {
-        ...preparation(),
-        isSplitTurn: true,
-        turnPrefixMessages: [{ role: "user", content: "keep going", timestamp: 3 }],
-      },
-      null,
+        type: "session_compact_failed",
+        reason: "manual",
+        aborted: false,
+        errorMessage: "Compaction failed: provider timeout",
+      } as never,
+      makeContext(sessionID, dir) as never,
     );
-    if (override === undefined) throw new Error("expected an override");
-    expect(override.summary).toContain("3 messages");
-  });
 
-  test("abstains on a tiny range even when the kept tail is large (H6)", () => {
-    // tokensBefore counts the whole context including the kept tail; the
-    // shrink budget is the discarded range only, so a large tail cannot
-    // smuggle a growing checkpoint through.
-    const tiny = {
-      ...preparation(),
-      tokensBefore: 10_000,
-      messagesToSummarize: [
-        { role: "user", content: "do the thing", timestamp: 1 },
-        {
-          role: "toolResult",
-          toolCallId: "call-1",
-          toolName: "read",
-          content: [{ type: "text", text: "done" }],
-          isError: false,
-          timestamp: 2,
-        },
-      ],
-    };
-    expect(buildPiCompactionOverride(tiny, null)).toBeUndefined();
-  });
-
-  test("rejects negative and non-finite token counts", () => {
-    expect(buildPiCompactionOverride({ ...preparation(), tokensBefore: -5 }, null)).toBeUndefined();
-    expect(
-      buildPiCompactionOverride({ ...preparation(), tokensBefore: Number.NaN }, null),
-    ).toBeUndefined();
-  });
-
-  test("ignores the turn prefix unless the turn is split", () => {
-    const prefixed = {
-      ...preparation(),
-      turnPrefixMessages: [{ role: "user", content: "keep going", timestamp: 3 }],
-    };
-    const unsplit = buildPiCompactionOverride({ ...prefixed, isSplitTurn: false }, null);
-    if (unsplit === undefined) throw new Error("expected an override");
-    expect(unsplit.summary).toContain("2 messages");
-  });
-});
-
-describe("verbatim override receipts", () => {
-  let dir = "";
-  let home = "";
-  let runtime: PiSessionRuntime;
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "pi-verbatim-"));
-    home = await mkdtemp(join(tmpdir(), "pi-verbatim-home-"));
-    runtime = createPiSessionRuntime();
-  });
-
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-    await rm(home, { recursive: true, force: true });
-    vi.unstubAllEnvs();
-  });
-
-  function extension() {
-    const handlers = new Map<string, (...args: never[]) => unknown>();
-    registerPiCompactionShaping(
-      {
-        on: (event: string, handler: (...args: never[]) => unknown) => handlers.set(event, handler),
-      } as unknown as ExtensionAPI,
-      runtime,
-    );
-    return handlers;
-  }
-
-  function withBrain(): void {
-    setPiBrainAvailable(runtime, "verbatim-session", true);
-  }
-
-  function shapeContext() {
-    return {
-      hasUI: false,
-      getContextUsage: () => ({ tokens: 10000, contextWindow: 100000, percent: 10 }),
-      sessionManager: {
-        getSessionId: () => "verbatim-session",
-        getSessionDir: () => dir,
-      },
-      ui: { setStatus: vi.fn(), notify: vi.fn(), theme: { fg: (_c: string, t: string) => t } },
-    };
-  }
-
-  async function enable() {
-    const { writeFile, mkdir } = await import("node:fs/promises");
-    await mkdir(join(home, ".pi", "agent"), { recursive: true });
-    await writeFile(
-      join(home, ".pi", "agent", "settings.json"),
-      JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
-    );
-    vi.stubEnv("HOME", home);
-  }
-
-  function beforeEvent() {
-    return {
-      type: "session_before_compact",
-      preparation: {
-        firstKeptEntryId: "entry-9",
-        tokensBefore: 10_000,
-        messagesToSummarize: [
-          { role: "user", content: "summarize the build output", timestamp: 1 },
-          {
-            role: "toolResult",
-            toolCallId: "call-1",
-            toolName: "read",
-            content: [{ type: "text", text: bulkyLog }],
-            isError: false,
-            timestamp: 2,
-          },
-        ],
-        turnPrefixMessages: [],
-        isSplitTurn: false,
-        previousSummary: undefined,
-      },
-      branchEntries: [],
-      reason: "threshold",
-      willRetry: false,
-      signal: new AbortController().signal,
-    };
-  }
-
-  test("override then compact records a vcc-engine receipt", async () => {
-    await enable();
-    withBrain();
-    const handlers = extension();
-    const before = handlers.get("session_before_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    const result = (await before(beforeEvent(), shapeContext())) as {
-      readonly compaction?: { readonly summary: string };
-    };
-    expect(result?.compaction?.summary).toContain("[vcc-compaction");
-    const after = handlers.get("session_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    await after(
-      {
-        type: "session_compact",
-        compactionEntry: {
-          summary: result?.compaction?.summary ?? "",
-          tokensBefore: 10_000,
-        },
-        fromExtension: true,
-        reason: "threshold",
-        willRetry: false,
-      },
-      shapeContext(),
-    );
-    const receipt = await readFile(
-      join(dir, "vcc-brain", "receipts", "verbatim-session.log"),
-      "utf8",
-    );
-    expect(receipt).toContain('"engine":"vcc"');
-  });
-
-  test("abstain then compact records an unknown-engine receipt", async () => {
-    await enable();
-    withBrain();
-    const handlers = extension();
-    const before = handlers.get("session_before_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    const tiny = {
-      ...beforeEvent(),
-      preparation: {
-        ...beforeEvent().preparation,
-        tokensBefore: 1,
-        // A range the framing overhead cannot beat: the guard abstains no
-        // matter what tokensBefore claims.
-        messagesToSummarize: [
-          { role: "user", content: "do the thing", timestamp: 1 },
-          {
-            role: "toolResult",
-            toolCallId: "call-1",
-            toolName: "read",
-            content: [{ type: "text", text: "done" }],
-            isError: false,
-            timestamp: 2,
-          },
-        ],
-      },
-    };
-    expect(await before(tiny, shapeContext())).toBe(undefined);
-    const after = handlers.get("session_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    await after(
-      {
-        type: "session_compact",
-        compactionEntry: { summary: "host summary", tokensBefore: 1 },
-        fromExtension: false,
-        reason: "threshold",
-        willRetry: false,
-      },
-      shapeContext(),
-    );
-    const receipt = await readFile(
-      join(dir, "vcc-brain", "receipts", "verbatim-session.log"),
-      "utf8",
-    );
-    expect(receipt).toContain('"engine":"unknown"');
-  });
-
-  test("firing override persists the seq-to-entry mapping", async () => {
-    await enable();
-    withBrain();
-    const userMsg = { role: "user", content: "summarize the build output", timestamp: 1 };
-    const toolMsg = {
-      role: "toolResult",
-      toolCallId: "call-1",
-      toolName: "read",
-      content: [{ type: "text", text: bulkyLog }],
-      isError: false,
-      timestamp: 2,
-    };
-    const keptMsg = { role: "user", content: "kept tail", timestamp: 3 };
-    // Raw branch entries, exactly as the host summarized them: mapping
-    // needs no session-manager projection call on any host shape.
-    const branchEntries = [
-      { type: "message", id: "e1", timestamp: 1, message: userMsg },
-      { type: "message", id: "e2", timestamp: 2, message: toolMsg },
-      { type: "message", id: "entry-9", timestamp: 3, message: keptMsg },
-    ];
-    const handlers = extension();
-    const before = handlers.get("session_before_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    const result = (await before(
-      {
-        type: "session_before_compact",
-        preparation: {
-          firstKeptEntryId: "entry-9",
-          tokensBefore: 10_000,
-          messagesToSummarize: [userMsg, toolMsg],
-          turnPrefixMessages: [],
-          isSplitTurn: false,
-          previousSummary: undefined,
-        },
-        branchEntries,
-        reason: "threshold",
-        willRetry: false,
-        signal: new AbortController().signal,
-      },
-      shapeContext(),
-    )) as { readonly compaction?: { readonly summary: string } };
-    expect(result?.compaction?.summary).toContain("[vcc-compaction");
-    const stored = JSON.parse(
-      await readFile(join(dir, "vcc-brain", "checkpoint-maps", "verbatim-session.json"), "utf8"),
-    );
-    expect(stored.mappings).toHaveLength(1);
-    expect(stored.mappings[0].entries).toEqual([
-      { seq: 1, entryId: "e1", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
-      { seq: 2, entryId: "e2", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
-    ]);
-  });
-
-  test("a stale mode key is ignored: the override still fires", async () => {
-    await enable();
-    const { writeFile } = await import("node:fs/promises");
-    await writeFile(
-      join(home, ".pi", "agent", "settings.json"),
-      JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true, mode: "vcc" } } }),
-    );
-    withBrain();
-    const userMsg = { role: "user", content: "summarize the build output", timestamp: 1 };
-    const toolMsg = {
-      role: "toolResult",
-      toolCallId: "call-1",
-      toolName: "read",
-      content: [{ type: "text", text: bulkyLog }],
-      isError: false,
-      timestamp: 2,
-    };
-    const keptMsg = { role: "user", content: "kept tail", timestamp: 3 };
-    const handlers = extension();
-    const before = handlers.get("session_before_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    const result = (await before(
-      {
-        type: "session_before_compact",
-        preparation: {
-          firstKeptEntryId: "entry-9",
-          tokensBefore: 10_000,
-          messagesToSummarize: [userMsg, toolMsg],
-          turnPrefixMessages: [],
-          isSplitTurn: false,
-          previousSummary: undefined,
-        },
-        branchEntries: [
-          { type: "message", id: "e1", timestamp: 1, message: userMsg },
-          { type: "message", id: "e2", timestamp: 2, message: toolMsg },
-          { type: "message", id: "entry-9", timestamp: 3, message: keptMsg },
-        ],
-        reason: "threshold",
-        willRetry: false,
-        signal: new AbortController().signal,
-      },
-      shapeContext(),
-    )) as {
-      readonly compaction?: { readonly summary?: unknown };
-    };
-    expect(result?.compaction?.summary).toContain("[vcc-compaction");
-    expect(existsSync(join(dir, "vcc-brain", "checkpoint-maps", "verbatim-session.json"))).toBe(
+    expect(runtime.pendingCompactionRequests.has(sessionID)).toBe(false);
+    expect(runtime.lastCompactionAtBySession.has(sessionID)).toBe(false);
+    expect(piShouldSuppressCompactionRequest(runtime, sessionID, 95_000, 100_000, Date.now())).toBe(
       true,
     );
   });
 
-  test("host failure records backoff; success clears it", async () => {
-    await enable();
-    withBrain();
-    const handlers = extension();
-    const failed = handlers.get("session_compact_failed") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    await failed({ type: "session_compact_failed", reason: "threshold" }, shapeContext());
-    expect(runtime.lastCompactionFailure.has("verbatim-session")).toBe(true);
-    const after = handlers.get("session_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    await after(
-      {
-        type: "session_compact",
-        compactionEntry: { summary: "host summary", tokensBefore: 10000 },
-        fromExtension: false,
-        reason: "threshold",
-        willRetry: false,
-      },
-      shapeContext(),
-    );
-    expect(runtime.lastCompactionFailure.has("verbatim-session")).toBe(false);
-    const receipt = await readFile(
-      join(dir, "vcc-brain", "receipts", "verbatim-session.log"),
-      "utf8",
-    );
-    expect(receipt).toContain('"engine":"unknown"');
-  });
+  test("session_compact_failed with aborted true (pi-tuck refusal or user abort) deletes pending without backoff", async () => {
+    await writeSettings({ enabled: true });
+    const handlers = extension(runtime);
+    const handler = handlers.get("session_compact_failed");
+    if (!handler) throw new Error("session_compact_failed not registered");
 
-  test("failed compaction drops the pending override", async () => {
-    await enable();
-    withBrain();
-    const handlers = extension();
-    const before = handlers.get("session_before_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    const result = (await before(beforeEvent(), shapeContext())) as {
-      readonly compaction?: { readonly summary: string };
-    };
-    expect(result?.compaction?.summary).toContain("[vcc-compaction");
-    const failed = handlers.get("session_compact_failed") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    await failed({ type: "session_compact_failed", reason: "threshold" }, shapeContext());
-    // A later host compact must not inherit the dropped override.
-    const after = handlers.get("session_compact") as (
-      event: unknown,
-      context: unknown,
-    ) => Promise<unknown>;
-    await after(
-      {
-        type: "session_compact",
-        compactionEntry: { summary: result?.compaction?.summary ?? "", tokensBefore: 10_000 },
-        fromExtension: true,
-        reason: "threshold",
-        willRetry: false,
-      },
-      shapeContext(),
-    );
-    const receipt = await readFile(
-      join(dir, "vcc-brain", "receipts", "verbatim-session.log"),
-      "utf8",
-    );
-    expect(receipt).toContain('"engine":"unknown"');
+    for (const [index, reason] of (["threshold", "manual"] as const).entries()) {
+      const sessionID = `s-aborted-${String(index)}`;
+      runtime.pendingCompactionRequests.set(sessionID, {
+        cause: "task-complete",
+        estimate: 95_000,
+        shapedInstructions: false,
+        at: Date.now(),
+      });
+      await handler(
+        {
+          type: "session_compact_failed",
+          reason,
+          aborted: true,
+          fromExtension: false,
+          willRetry: false,
+        } as never,
+        makeContext(sessionID, dir) as never,
+      );
+
+      expect(runtime.pendingCompactionRequests.has(sessionID)).toBe(false);
+      expect(runtime.lastCompactionFailure.has(sessionID)).toBe(false);
+      expect(
+        piShouldSuppressCompactionRequest(runtime, sessionID, 95_000, 100_000, Date.now()),
+      ).toBe(false);
+    }
   });
 });
 
-describe("pi-tuck deferral", () => {
+describe("pi-tuck runtime-artifact detection and loadout filter", () => {
   let home = "";
-  let runtime: PiSessionRuntime;
 
   beforeEach(async () => {
-    home = await mkdtemp(join(tmpdir(), "pi-tuck-home-"));
-    runtime = createPiSessionRuntime();
+    home = await mkdtemp(join(tmpdir(), "pi-tuck-detect-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", "");
   });
 
   afterEach(async () => {
@@ -604,157 +336,176 @@ describe("pi-tuck deferral", () => {
     vi.unstubAllEnvs();
   });
 
-  function handlers() {
-    const seen = new Map<string, (...args: never[]) => unknown>();
-    registerPiCompactionShaping(
-      {
-        on: (event: string, handler: (...args: never[]) => unknown) => seen.set(event, handler),
+  function mockPi(options: {
+    tools?: readonly Record<string, unknown>[];
+    commands?: readonly Record<string, unknown>[];
+    active?: readonly string[];
+  }) {
+    let active = [...(options.active ?? [])];
+    const setActiveTools = vi.fn((names: string[]) => {
+      active = [...names];
+    });
+    const getAllTools = vi.fn(() => options.tools ?? []);
+    const getCommands = vi.fn(() => options.commands ?? []);
+    return {
+      pi: {
+        getAllTools,
+        getCommands,
+        getActiveTools: () => [...active],
+        setActiveTools,
+        on: vi.fn(),
+        registerTool: vi.fn(),
       } as unknown as ExtensionAPI,
-      runtime,
-    );
-    return seen;
-  }
-
-  function withBrain(): void {
-    setPiBrainAvailable(runtime, "tuck-session", true);
-  }
-
-  function shapeContext(dir: string) {
-    return {
-      hasUI: false,
-      getContextUsage: () => ({ tokens: 10000, contextWindow: 100000, percent: 10 }),
-      sessionManager: {
-        getSessionId: () => "tuck-session",
-        getSessionDir: () => dir,
-      },
-      ui: { setStatus: vi.fn(), notify: vi.fn(), theme: { fg: (_c: string, t: string) => t } },
+      getAllTools,
+      setActiveTools,
+      currentActive: () => [...active],
     };
   }
 
-  function beforeEvent() {
-    return {
-      type: "session_before_compact",
-      preparation: {
-        firstKeptEntryId: "entry-9",
-        tokensBefore: 10_000,
-        messagesToSummarize: [
-          { role: "user", content: "summarize the build output", timestamp: 1 },
-          {
-            role: "toolResult",
-            toolCallId: "call-1",
-            toolName: "read",
-            content: [{ type: "text", text: bulkyLog }],
-            isError: false,
-            timestamp: 2,
-          },
-        ],
-        turnPrefixMessages: [],
-        isSplitTurn: false,
-        previousSummary: undefined,
-      },
-      branchEntries: [],
-      reason: "threshold",
-      willRetry: false,
-      signal: new AbortController().signal,
-    };
-  }
-
-  test("isPiTuckPresent follows the agent-dir marker file", async () => {
-    vi.stubEnv("HOME", home);
-    expect(isPiTuckPresent(undefined)).toBe(false);
-    const { writeFile, mkdir } = await import("node:fs/promises");
-    await mkdir(join(home, ".pi", "agent"), { recursive: true });
-    await writeFile(join(home, ".pi", "agent", "pi-tuck.json"), "{}");
-    expect(isPiTuckPresent(undefined)).toBe(true);
-  });
-
-  test("override stays holstered when pi-tuck is installed", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pi-tuck-dir-"));
-    try {
-      const { writeFile, mkdir } = await import("node:fs/promises");
-      await mkdir(join(home, ".pi", "agent"), { recursive: true });
-      await writeFile(join(home, ".pi", "agent", "settings.json"), "{}");
-      await writeFile(join(home, ".pi", "agent", "pi-tuck.json"), "{}");
-      vi.stubEnv("HOME", home);
-      // contextManagement must be enabled so the deferral (not the gate)
-      // is what abstains: rewrite settings with the block enabled.
-      await writeFile(
-        join(home, ".pi", "agent", "settings.json"),
-        JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
-      );
-      const seen = handlers();
-      const before = seen.get("session_before_compact") as (
-        event: unknown,
-        context: unknown,
-      ) => Promise<unknown>;
-      expect(await before(beforeEvent(), shapeContext(dir))).toBe(undefined);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("clobbered override is not mislabeled vcc", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pi-clobber-"));
-    try {
-      const { writeFile, mkdir } = await import("node:fs/promises");
-      await mkdir(join(home, ".pi", "agent"), { recursive: true });
-      await writeFile(
-        join(home, ".pi", "agent", "settings.json"),
-        JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
-      );
-      vi.stubEnv("HOME", home);
-      withBrain();
-      const seen = handlers();
-      const before = seen.get("session_before_compact") as (
-        event: unknown,
-        context: unknown,
-      ) => Promise<unknown>;
-      const result = (await before(beforeEvent(), shapeContext(dir))) as {
-        readonly compaction?: { readonly summary: string };
-      };
-      expect(result?.compaction?.summary).toContain("[vcc-compaction");
-      // A later handler won the last-wins merge: the persisted summary is
-      // not ours, so the receipt must not claim the vcc engine.
-      const after = seen.get("session_compact") as (
-        event: unknown,
-        context: unknown,
-      ) => Promise<unknown>;
-      await after(
+  test("detects pi-tuck from tuck_recall tool without pi-tuck.json and memoizes", () => {
+    const agentDir = piAgentDir(home);
+    expect(existsSync(join(agentDir, "pi-tuck.json"))).toBe(false);
+    const { pi, getAllTools } = mockPi({
+      tools: [
         {
-          type: "session_compact",
-          compactionEntry: { summary: "someone else won", tokensBefore: 10_000 },
-          fromExtension: true,
-          reason: "threshold",
-          willRetry: false,
+          name: "tuck_recall",
+          sourceInfo: { source: "npm:pi-tuck", path: "/any/p", origin: "package", scope: "user" },
         },
-        shapeContext(dir),
-      );
-      const receipt = await readFile(
-        join(dir, "vcc-brain", "receipts", "tuck-session.log"),
-        "utf8",
-      );
-      expect(receipt).toContain('"engine":"unknown"');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+      ],
+    });
+    expect(isPiTuckPresent(pi, home)).toBe(true);
+    const runtime = createPiSessionRuntime();
+    expect(resolvePiTuckPresent(runtime, pi, home)).toBe(true);
+    expect(resolvePiTuckPresent(runtime, pi, home)).toBe(true);
+    expect(getAllTools.mock.calls.length).toBeLessThanOrEqual(2);
   });
-});
 
-test("pi-tuck detection follows an overridden agent directory (H8)", async () => {
-  const { isPiTuckPresent } = await import("../src/compaction-shaping.ts");
-  const { writeFile, mkdir } = await import("node:fs/promises");
-  const localHome = await mkdtemp(join(tmpdir(), "pi-tuck-override-"));
-  try {
-    const custom = join(localHome, "custom-agent");
-    await mkdir(custom, { recursive: true });
-    await writeFile(join(custom, "pi-tuck.json"), "{}");
-    // Default location has no marker; only the override does.
-    vi.stubEnv("HOME", localHome);
-    vi.stubEnv("PI_CODING_AGENT_DIR", custom);
-    expect(isPiTuckPresent(undefined)).toBe(true);
-    vi.stubEnv("PI_CODING_AGENT_DIR", join(localHome, "empty-agent"));
-    expect(isPiTuckPresent(undefined)).toBe(false);
-  } finally {
-    await rm(localHome, { recursive: true, force: true });
-  }
+  test("detects pi-tuck from declared package source and from tuck commands", () => {
+    expect(
+      isPiTuckPresent(
+        mockPi({
+          tools: [
+            {
+              name: "other_tool",
+              sourceInfo: {
+                source: "npm:pi-tuck",
+                origin: "package",
+                path: "/random/clone/index.ts",
+              },
+            },
+          ],
+        }).pi,
+        home,
+      ),
+    ).toBe(true);
+    expect(isPiTuckPresent(mockPi({ commands: [{ name: "tuck" }] }).pi, home)).toBe(true);
+    expect(isPiTuckPresent(mockPi({ commands: [{ name: "tuck-incident" }] }).pi, home)).toBe(true);
+  });
+
+  test("never treats a local folder named pi-tuck or loose package prefix as pi-tuck", () => {
+    expect(
+      isPiTuckPresent(
+        mockPi({
+          tools: [
+            {
+              name: "unrelated_tool",
+              sourceInfo: {
+                source: "local",
+                origin: "top-level",
+                path: "/home/dev/pi-tuck/index.ts",
+              },
+            },
+          ],
+        }).pi,
+        home,
+      ),
+    ).toBe(false);
+    expect(
+      isPiTuckPresent(
+        mockPi({
+          tools: [
+            {
+              name: "other",
+              sourceInfo: { source: "npm:pi-tuck-extra", origin: "package", path: "/x" },
+            },
+          ],
+        }).pi,
+        home,
+      ),
+    ).toBe(false);
+    expect(isPiTuckPresent(mockPi({}).pi, home)).toBe(false);
+  });
+
+  test("uses pi-tuck.json as supplementary marker and respects PI_CODING_AGENT_DIR", async () => {
+    const customAgent = join(home, "custom-agent-dir");
+    await mkdir(customAgent, { recursive: true });
+    await writeFile(join(customAgent, "pi-tuck.json"), "{}", "utf8");
+    vi.stubEnv("PI_CODING_AGENT_DIR", customAgent);
+    expect(isPiTuckPresent(mockPi({}).pi, home)).toBe(true);
+    vi.stubEnv("PI_CODING_AGENT_DIR", "");
+    await mkdir(piAgentDir(home), { recursive: true });
+    await writeFile(join(piAgentDir(home), "pi-tuck.json"), "{}", "utf8");
+    expect(isPiTuckPresent(mockPi({}).pi, home)).toBe(true);
+  });
+
+  test("syncPiSessionRecallToolActivity removes only session recall/search tools and is idempotent", () => {
+    const { pi, setActiveTools, currentActive } = mockPi({
+      active: [
+        "read",
+        "tuck_recall",
+        "vcc-brain-recall",
+        "vcc-brain-search",
+        "vcc-brain-read_omitted",
+        "vcc-brain-search-sessions",
+      ],
+    });
+    syncPiSessionRecallToolActivity(pi, true);
+    expect(currentActive()).toEqual([
+      "read",
+      "tuck_recall",
+      "vcc-brain-read_omitted",
+      "vcc-brain-search-sessions",
+    ]);
+    expect(setActiveTools).toHaveBeenCalledTimes(1);
+
+    syncPiSessionRecallToolActivity(pi, true);
+    expect(setActiveTools).toHaveBeenCalledTimes(1);
+  });
+
+  test("syncPiSessionRecallToolActivity never strips or re-adds in backstop", () => {
+    const { pi, setActiveTools, currentActive } = mockPi({
+      active: ["read", "vcc-brain-recall"],
+    });
+    syncPiSessionRecallToolActivity(pi, false);
+    expect(setActiveTools).not.toHaveBeenCalled();
+    expect(currentActive()).toEqual(["read", "vcc-brain-recall"]);
+  });
+
+  test("registerPiContextManagement session_start applies activity filter under pi-tuck", () => {
+    const handlers = new Map<string, (...args: never[]) => unknown>();
+    const sessionTools = [
+      "read",
+      "tuck_recall",
+      "vcc-brain-recall",
+      "vcc-brain-search",
+      "vcc-brain-read_omitted",
+    ];
+    let active = [...sessionTools];
+    const pi = {
+      registerTool: vi.fn(),
+      on: (event: string, handler: (...args: never[]) => unknown) => handlers.set(event, handler),
+      getAllTools: () => [{ name: "tuck_recall" }],
+      getCommands: () => [],
+      getActiveTools: () => [...active],
+      setActiveTools: (names: string[]) => {
+        active = [...names];
+      },
+    } as unknown as ExtensionAPI;
+    const runtime = createPiSessionRuntime();
+    registerPiContextManagement(pi, runtime);
+    const start = handlers.get("session_start");
+    expect(start).toBeDefined();
+    start?.(undefined as never, { sessionManager: { getSessionId: () => "s1" } } as never);
+    expect(active).toEqual(["read", "tuck_recall", "vcc-brain-read_omitted"]);
+  });
 });

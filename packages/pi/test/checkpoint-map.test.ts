@@ -1,25 +1,23 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
-
 import {
   CHECKPOINT_CLOSE_TAG,
   CHECKPOINT_OPEN_TAG,
 } from "@jwitmann/vcc-brain-core/context/compiler";
 import { storeOmission } from "@jwitmann/vcc-brain-core/context/store";
-
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
-  appendPiCheckpointMapping,
   branchCheckpointSummaries,
-  buildPiCheckpointMapping,
   buildPiRecallSpace,
   hasUnmappedVccCheckpoint,
-  readPiCheckpointStore,
+  PI_CHECKPOINT_MAP_VERSION,
+  type PiCheckpointMapping,
   type PiCheckpointStore,
+  readPiCheckpointStore,
 } from "../src/checkpoint-map.ts";
-import { registerPiContextManagement, piStateRoots } from "../src/context-handler.ts";
 import { toPiCompactionNodes, toPiSourcedNodes } from "../src/compaction-compiler.ts";
+import { piStateRoots, registerPiContextManagement } from "../src/context-handler.ts";
 import {
   cleanPiMessage,
   recallFromPlacedPiSnapshot,
@@ -27,6 +25,7 @@ import {
   searchPlacedPiSnapshot,
   toPlacedPiSnapshotEvents,
 } from "../src/recall-snapshot.ts";
+import { createPiSessionRuntime } from "../src/session-runtime.ts";
 
 function userMessage(text: string) {
   return { role: "user", content: text, timestamp: 1 };
@@ -63,10 +62,9 @@ function framedSummary(body: string): string {
 
 describe("toPiSourcedNodes", () => {
   test("raw and cleaned spellings assign identical seqs", () => {
-    // The mapping walk filters raw AgentMessages while recall replays
-    // cleaned messages; both spellings must project identically or every
-    // pointer after a divergence shifts. Same logical transcript, both
-    // spellings, one seq rule.
+    // Sourced walks and recall replay can feed raw or cleaned spellings of
+    // the same transcript; both must project identically under
+    // toPiCompilerNode or seq positions after a divergence shift.
     const raw = [
       { role: "user", content: "hello" },
       {
@@ -91,8 +89,8 @@ describe("toPiSourcedNodes", () => {
     const cleanedSeqs = toPiSourcedNodes(
       cleaned.map((message, messageIndex) => ({ entryId: "e", messageIndex, message })),
     ).map(item => item.seq);
-    // Reasoning-only input consumes a seq at node level in both spellings
-    // (region entry filtering happens later, in the compiler config).
+    // Reasoning-only assistant content projects to a non-null node and
+    // consumes a dense seq in both spellings.
     expect(rawSeqs).toEqual([1, 2, 3, 4]);
     expect(cleanedSeqs).toEqual(rawSeqs);
   });
@@ -137,97 +135,21 @@ describe("toPiSourcedNodes", () => {
   });
 });
 
-describe("buildPiCheckpointMapping", () => {
-  const u1 = userMessage("original question");
-  const a1 = assistantMessage("original answer");
-  const kept = userMessage("kept tail");
+async function seedPiCheckpointMapping(
+  sessionDir: string,
+  sessionID: string,
+  mapping: PiCheckpointMapping,
+): Promise<void> {
+  const directory = join(sessionDir, "vcc-brain", "checkpoint-maps");
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    join(directory, `${sessionID}.json`),
+    `${JSON.stringify({ version: PI_CHECKPOINT_MAP_VERSION, mappings: [mapping] })}\n`,
+    "utf8",
+  );
+}
 
-  function preparation(extra: Record<string, unknown>) {
-    return {
-      firstKeptEntryId: "kept",
-      messagesToSummarize: [u1, a1],
-      turnPrefixMessages: [],
-      previousSummary: undefined,
-      ...extra,
-    };
-  }
-
-  function branch() {
-    return [messageEntry("m1", u1), messageEntry("m2", a1), messageEntry("kept", kept)];
-  }
-
-  test("maps the summarized range to entry ids with stable seqs", () => {
-    const mapping = buildPiCheckpointMapping(branch(), preparation({}), 1, "summary", "t0");
-    expect(mapping?.entries).toEqual([
-      { seq: 1, entryId: "m1", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
-      { seq: 2, entryId: "m2", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
-    ]);
-    expect(mapping?.ordinal).toBe(1);
-    expect(mapping?.firstKeptEntryId).toBe("kept");
-  });
-
-  test("split-turn prefix rides with the range in compiled order", () => {
-    const prefix = userMessage("keep going");
-    const splitBranch = [
-      messageEntry("m1", u1),
-      messageEntry("turn", prefix),
-      messageEntry("kept", kept),
-    ];
-    const mapping = buildPiCheckpointMapping(
-      splitBranch,
-      preparation({ messagesToSummarize: [u1], turnPrefixMessages: [prefix] }),
-      1,
-      "summary",
-      "t0",
-    );
-    expect(mapping?.entries.map(entry => entry.seq)).toEqual([1, 2]);
-    expect(mapping?.entries.map(entry => entry.entryId)).toEqual(["m1", "turn"]);
-  });
-
-  test("a previous summary becomes the seq-1 marker with shifted seqs", () => {
-    const mapping = buildPiCheckpointMapping(
-      [compactionEntry("c0", "old summary", "m1"), ...branch()],
-      preparation({ previousSummary: "old summary" }),
-      2,
-      "summary",
-      "t0",
-    );
-    expect(mapping?.entries).toEqual([
-      { seq: 1, entryId: "c0", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: true },
-      { seq: 2, entryId: "m1", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
-      { seq: 3, entryId: "m2", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
-    ]);
-  });
-
-  test("rejects a diverged branch instead of installing a wrong mapping", () => {
-    expect(
-      buildPiCheckpointMapping(branch(), preparation({ messagesToSummarize: [u1] }), 1, "s", "t0"),
-    ).toBeNull();
-    expect(
-      buildPiCheckpointMapping(
-        branch(),
-        preparation({ messagesToSummarize: [userMessage("different object")] }),
-        1,
-        "s",
-        "t0",
-      ),
-    ).toBeNull();
-    expect(
-      buildPiCheckpointMapping(
-        branch(),
-        preparation({ firstKeptEntryId: "missing" }),
-        1,
-        "s",
-        "t0",
-      ),
-    ).toBeNull();
-    expect(
-      buildPiCheckpointMapping(branch(), preparation({ previousSummary: "unseen" }), 1, "s", "t0"),
-    ).toBeNull();
-  });
-});
-
-describe("checkpoint store persistence", () => {
+describe("checkpoint store reads", () => {
   let dir = "";
 
   beforeEach(async () => {
@@ -242,25 +164,40 @@ describe("checkpoint store persistence", () => {
     expect(await readPiCheckpointStore(dir, "nope")).toBeNull();
   });
 
-  test("append assigns ordinals and round-trips", async () => {
-    const first = await appendPiCheckpointMapping(dir, "s1", {
-      ordinal: 1,
-      createdAt: "t0",
-      firstKeptEntryId: "kept",
-      summary: "first",
-      entries: [
-        { seq: 1, entryId: "m1", messageIndex: 0, entryMessageCount: 1, prevCheckpoint: false },
-      ],
-    });
-    expect(first?.ordinal).toBe(1);
-    const second = await appendPiCheckpointMapping(dir, "s1", {
-      ordinal: 2,
-      createdAt: "t1",
-      firstKeptEntryId: "kept2",
-      summary: "second",
-      entries: [],
-    });
-    expect(second?.ordinal).toBe(2);
+  test("reads persisted mapping records without needing a local writer", async () => {
+    const dirPath = join(dir, "vcc-brain", "checkpoint-maps");
+    await mkdir(dirPath, { recursive: true });
+    await writeFile(
+      join(dirPath, "s1.json"),
+      `${JSON.stringify({
+        version: 1,
+        mappings: [
+          {
+            ordinal: 1,
+            createdAt: "t0",
+            firstKeptEntryId: "kept",
+            summary: "first",
+            entries: [
+              {
+                seq: 1,
+                entryId: "m1",
+                messageIndex: 0,
+                entryMessageCount: 1,
+                prevCheckpoint: false,
+              },
+            ],
+          },
+          {
+            ordinal: 2,
+            createdAt: "t1",
+            firstKeptEntryId: "kept2",
+            summary: "second",
+            entries: [],
+          },
+        ],
+      })}\n`,
+      "utf8",
+    );
     const store = await readPiCheckpointStore(dir, "s1");
     expect(store?.mappings.map(mapping => mapping.ordinal)).toEqual([1, 2]);
   });
@@ -294,7 +231,7 @@ describe("buildPiRecallSpace", () => {
     };
   }
 
-  test("pre-cut branch walk assigns seqs the first checkpoint will name", () => {
+  test("branch walk over pre-cut messages assigns dense seqs 1..N", () => {
     const branch = [messageEntry("m1", u1), messageEntry("m2", a1)];
     const space = buildPiRecallSpace(managerFor(branch), null);
     expect(space.map(item => item.seq)).toEqual([1, 2]);
@@ -438,11 +375,15 @@ type RegisteredTool = {
 
 function captureTools(): Map<string, RegisteredTool> {
   const tools = new Map<string, RegisteredTool>();
-  registerPiContextManagement({
-    registerTool: (definition: { readonly name: string }) => {
-      tools.set(definition.name, definition as unknown as RegisteredTool);
-    },
-  } as never);
+  registerPiContextManagement(
+    {
+      on: () => undefined,
+      registerTool: (definition: { readonly name: string }) => {
+        tools.set(definition.name, definition as unknown as RegisteredTool);
+      },
+    } as never,
+    createPiSessionRuntime(),
+  );
   return tools;
 }
 
@@ -479,7 +420,7 @@ describe("recall tool wiring", () => {
         compactionEntry("c1", summary, "kept"),
         messageEntry("kept", userMessage("kept tail")),
       ];
-      await appendPiCheckpointMapping(dir, "tool-session", {
+      await seedPiCheckpointMapping(dir, "tool-session", {
         ordinal: 1,
         createdAt: "t0",
         firstKeptEntryId: "kept",
@@ -559,7 +500,9 @@ describe("tool output redaction", () => {
   const SECRET = `ghp_${"e".repeat(36)}`;
 
   function sessionContext(dir: string, branch: readonly unknown[]) {
-    const byId = new Map((branch as readonly { readonly id: string }[]).map(e => [e.id, e]));
+    const byId = new Map(
+      (branch as readonly { readonly id: string }[]).map(entry => [entry.id, entry]),
+    );
     return {
       sessionManager: {
         getSessionId: () => "tool-session",

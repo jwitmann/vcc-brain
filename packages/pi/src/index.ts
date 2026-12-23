@@ -2,30 +2,31 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  type AgentPolicy,
+  DEFAULT_AGENT_POLICY,
+  resolveAgentGuidanceText,
+} from "@jwitmann/vcc-brain-core/agent-policy";
 import { loadMemorySnapshot } from "@jwitmann/vcc-brain-core/memory/load";
 import { resolveBrainRoots } from "@jwitmann/vcc-brain-core/memory/roots";
 import { renderPreamble } from "@jwitmann/vcc-brain-core/preamble";
-import {
-  DEFAULT_AGENT_POLICY,
-  resolveAgentGuidanceText,
-  type AgentPolicy,
-} from "@jwitmann/vcc-brain-core/agent-policy";
-import { DEFAULT_REDACT_POLICY, redactConfigHash } from "@jwitmann/vcc-brain-core/redact/policy";
 import { scrubGuidanceText } from "@jwitmann/vcc-brain-core/redact";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_REDACT_POLICY, redactConfigHash } from "@jwitmann/vcc-brain-core/redact/policy";
 
 import packageJson from "../package.json" with { type: "json" };
 import { resolvePiAgentPolicy } from "./agents.ts";
 import { loadPiBrainConfigs } from "./brain-config.ts";
 import { registerCommands } from "./commands.ts";
-import { registerPiCompactionShaping } from "./compaction-shaping.ts";
+import { registerPiCompactionLifecycle } from "./compaction-shaping.ts";
 import {
   loadPiRedactPolicy,
   maybeTrimPiContext,
   memoPiSettingsBlock,
   piStateRoots,
   registerPiContextManagement,
+  resolvePiTuckPresent,
+  syncPiSessionRecallToolActivity,
 } from "./context-handler.ts";
 import { maybeRefreshPiPreambleAndRemind } from "./refresh.ts";
 import { registerPiCrossSessionRecall } from "./search-sessions.ts";
@@ -49,12 +50,12 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
   const detail = installationDetail(import.meta.url);
 
   registerCommands(pi);
-  // Same-session recall/search always register: there is no mode key
-  // (pi-tuck detection governs ownership), so no startup settings read
-  // is needed here.
-  registerPiContextManagement(pi);
+  // Same-session recall/search register in Pi's registry; under pi-tuck they
+  // are removed from the active loadout so only one checkpoint pointer model
+  // is offered to the model. read_omitted and cross-session tools stay active.
+  registerPiContextManagement(pi, runtime);
   registerPiCrossSessionRecall(pi);
-  registerPiCompactionShaping(pi, runtime);
+  registerPiCompactionLifecycle(pi, runtime);
   registerPiTriggers(pi, runtime);
 
   pi.on("context", async (event, context) => {
@@ -147,6 +148,13 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
       // Trim runs for every agent class: reduction is not a memory
       // surface. Shared with the normal path below.
       const runTrim = async (): Promise<void> => {
+        try {
+          // Idempotent loadout holster before trim (also covers reloads or
+          // load-order races after session_start).
+          syncPiSessionRecallToolActivity(pi, resolvePiTuckPresent(runtime, pi, undefined));
+        } catch {
+          // Best-effort: tool filter failures never block TRIM.
+        }
         try {
           await maybeTrimPiContext(
             event.messages as Parameters<typeof maybeTrimPiContext>[0],

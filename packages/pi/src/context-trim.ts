@@ -1,6 +1,10 @@
-import { countTextTokens } from "@jwitmann/vcc-brain-core/context/tokens";
 import { outputOmissionNotice } from "@jwitmann/vcc-brain-core/context/notices";
-import type { OmissionRequest } from "@jwitmann/vcc-brain-core/context/trim";
+import { countTextTokens } from "@jwitmann/vcc-brain-core/context/tokens";
+import {
+  DEFAULT_OUTPUT_TRIM_LIMIT,
+  exceedsTrimLimit,
+  type OmissionRequest,
+} from "@jwitmann/vcc-brain-core/context/trim";
 
 export type PiTrimMessage = {
   readonly role: string;
@@ -39,17 +43,19 @@ function extractText(content: unknown): string | null {
   return null;
 }
 
-// Outputs-only Pi trim planner. Only completed toolResult messages (non-error,
-// with non-empty text content) outside the trailing keep window are candidates.
-// Tool-call inputs, user messages, and error results are never touched —
-// same 2026-11-30 rule as the core planner.
+// Outputs-only Pi trim planner. Candidates are completed non-error
+// toolResult messages with non-empty text, a toolCallId, text above the shared
+// size floor (DEFAULT_OUTPUT_TRIM_LIMIT: 128 words / 1024 chars), and no
+// pi-tuck clip notice/locator marker (never wrap a tuck-clipped excerpt in
+// a `vcc-brain-read_omitted` notice). Tool-call inputs, user messages, and
+// error results are never touched — same 2026-11-30 rule as the core planner.
 //
 // Deliberate Pi deviation (documented, not drift): Pi's AgentMessage shape
 // (`toolResult` messages with TextContent) does not match core's
 // RequestMessage part model, so this is a thin Pi-side collector using the
-// shared omission-notice, token-counter, and OmissionRequest contracts —
-// not a fork of the turn-aware core planner. Turn-aware keep-tail semantics
-// and per-tool size rules land with the context-handler wiring.
+// shared size floor, omission-notice, token-counter, and OmissionRequest
+// contracts rather than core's turn-aware planner. `keepRecentTurns` counts
+// trailing eligible size-worthy tool-result messages in this collector.
 //
 // Two-phase like core's planTrimBatched: planPiTrim collects requests, the
 // caller persists them with storeOmissions (which assigns content IDs), then
@@ -68,9 +74,18 @@ export function planPiTrim(
     if (message.role !== "toolResult") continue;
     if (message.isError === true) continue;
     if (typeof message.toolCallId !== "string" || message.toolCallId.length === 0) continue;
-    if (extractText(message.content) === null) continue;
+    const text = extractText(message.content);
+    if (text === null) continue;
+    // Verified `pi-tuck` `clip.js` clipText forms: both available and
+    // source-only clip notices start with `[pi-tuck:`, and locator calls are
+    // emitted as `tuck_recall {json}` — match those exact markers rather than
+    // bare word `tuck_recall` so code mentioning it is still trimmable.
+    if (text.includes("[pi-tuck:") || text.includes("tuck_recall {")) continue;
+    if (!exceedsTrimLimit(text, DEFAULT_OUTPUT_TRIM_LIMIT)) continue;
     candidateIndexes.push(index);
   }
+  // Apply keep tail after filtering so tiny/locator outputs never consume the
+  // protected trailing window.
   const keep = Number.isFinite(keepRecentTurns) ? Math.max(0, Math.floor(keepRecentTurns)) : 0;
   const eligible = candidateIndexes.slice(0, Math.max(0, candidateIndexes.length - keep));
   const requests: PiTrimRequest[] = [];

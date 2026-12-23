@@ -188,3 +188,29 @@ test("unreceiptedTrim set initializes empty and clears/deletes on reset", () => 
   resetPiSessionRuntime(runtime, null);
   expect(runtime.unreceiptedTrim.size).toBe(0);
 });
+
+test("piTuck, pending compaction, and timestamp fields initialize and reset cleanly", () => {
+  const runtime = createPiSessionRuntime();
+  expect(runtime.piTuckPresent).toBeNull();
+  expect(runtime.pendingCompactionRequests.size).toBe(0);
+  expect(runtime.lastCompactionAtBySession.size).toBe(0);
+  expect(runtime.runEndedAtBySession.size).toBe(0);
+
+  runtime.piTuckPresent = true;
+  runtime.pendingCompactionRequests.set("s1", {
+    cause: "task-complete",
+    estimate: 50_000,
+    shapedInstructions: true,
+    at: 1,
+  });
+  runtime.lastCompactionAtBySession.set("s1", 10);
+  runtime.runEndedAtBySession.set("s1", 9);
+  resetPiSessionRuntime(runtime, "s1");
+  expect(runtime.pendingCompactionRequests.has("s1")).toBe(false);
+  expect(runtime.lastCompactionAtBySession.has("s1")).toBe(false);
+  expect(runtime.runEndedAtBySession.has("s1")).toBe(false);
+  expect(runtime.piTuckPresent).toBe(true);
+
+  resetPiSessionRuntime(runtime, null);
+  expect(runtime.piTuckPresent).toBeNull();
+});

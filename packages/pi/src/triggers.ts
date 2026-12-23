@@ -1,42 +1,44 @@
 import { homedir } from "node:os";
-
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildCompactionPrompt } from "@jwitmann/vcc-brain-core/context/compaction";
 import {
   EMPTY_TRIGGER_STATE,
   evaluateTrigger,
-  type TriggerEvent,
+  type TriggerKind,
+  type TriggerState,
 } from "@jwitmann/vcc-brain-core/context/triggers";
 import { DEFAULT_BRAIN_PATHS } from "@jwitmann/vcc-brain-core/memory/roots";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import type { PiContextManagementConfig } from "./context-config.ts";
-import { loadPiContextConfig, piStateRoots } from "./context-handler.ts";
+import { loadPiContextConfig, piStateRoots, resolvePiTuckPresent } from "./context-handler.ts";
 import {
   ensurePiBrainRefusal,
   ensurePiSessionHydrated,
   isPiBrainAvailable,
-  piShouldSuppressCompactionRequest,
+  type PiSessionRuntime,
   piSessionDir,
   piSessionID,
-  type PiSessionRuntime,
+  piShouldSuppressCompactionRequest,
 } from "./session-runtime.ts";
 
-// Pi threshold triggers: the `turn_end`/`agent_end` counterpart of the
-// opencode request/task-complete triggers. On `turn_end` the handler
-// evaluates the host-reported usage (`getContextUsage`) through core
-// `evaluateTrigger` ("request" event); on `agent_end` it evaluates
-// ("task-complete" event, gated by `compactOnComplete` + floor in core).
-// A firing trigger calls `ctx.compact()` — and this is where Pi shaping
-// actually lands: `CompactOptions.customInstructions` rides the
-// self-requested compaction, so the host summarizer receives the
-// Brain-referencing instructions even though `session_before_compact`
-// offers no shaping return. Dedup state is per session (core
-// `TriggerState` silences repeat fires until real growth returns) and
-// resets on session shutdown.
+// Safe idle compaction triggers for Pi. Pi's `ctx.compact()` wrapper calls
+// `AgentSession.compact()`, which starts with `await this.abort()`: calling it
+// inside `turn_end`, `agent_end`, or `agent_before_settle` can abort a live or
+// imminent follow-up run. Brain therefore never calls `ctx.compact` in those
+// hooks (and registers no `turn_end` handler). Instead `agent_end` only
+// records `runEndedAtBySession`, and `agent_settled` (fired after Pi already
+// cleared `_isAgentRunActive = false`, when `isIdle()` is true) evaluates
+// triggers and schedules a `setTimeout(..., 0)` idle dispatch that re-checks
+// `isIdle()` and generation synchronously before calling `context.compact`.
 //
-// The instructions builder mirrors the opencode shaped path: Brain
-// partition paths referenced (never inlined), the default omission-store
-// recovery rule (Pi has a trim port), no anchor view.
+// Coexistence (`pi-tuck` present): `"request"` pressure stands down (pi-tuck
+// owns pressure cuts) and only `"task-complete"` (`compactOnComplete` +
+// floor) runs — with `customInstructions: undefined` so pi-tuck's own
+// cut logic and entryId-based summaries govern without foreign instructions.
+// Backstop (no `pi-tuck`): pressure and `compactOnComplete` both run
+// (pressure wins ties via the DSH `events.ts` branch-pick pattern) and pass
+// `buildPiTriggerInstructions()` `customInstructions` to the host summarizer.
+
 export function buildPiTriggerInstructions(): string {
   return buildCompactionPrompt({
     brainPaths: [...DEFAULT_BRAIN_PATHS],
@@ -45,93 +47,216 @@ export function buildPiTriggerInstructions(): string {
   });
 }
 
-export async function maybeRequestCompaction(
-  triggerEvent: TriggerEvent,
+export type PiIdleCompactionDispatchArgs = {
+  readonly generation: number;
+  readonly sessionID: string;
+  readonly firedKind: TriggerKind;
+  readonly nextState: TriggerState;
+  readonly estimate: number;
+  readonly piTuck: boolean;
+  readonly runEndedAt: number;
+  readonly now: number;
+};
+
+// Synchronous post-settle dispatch. Returns true iff `context.compact` was
+// called without a synchronous throw. Never throws into a timer; commits
+// `pendingCompactionRequests` and `triggerState` only on successful call.
+// `onError` covers rejections that never emitted `session_compact_failed`
+// (AgentSession.compact awaits `this.abort()` before its `try` block): only
+// while `pending` is still this exact request object does it delete our
+// entry and restore prior `triggerState` without touching failure backoff.
+// Normal failures emit `session_compact_failed` first (consuming `pending`
+// and recording backoff), so `onError` then no-ops.
+export function runPiIdleCompactionDispatch(
   context: ExtensionContext,
   runtime: PiSessionRuntime,
-): Promise<{ readonly requested: boolean }> {
+  args: PiIdleCompactionDispatchArgs,
+): boolean {
+  if (args.generation !== runtime.epoch) {
+    return false;
+  }
+  try {
+    if (!context.isIdle()) {
+      return false;
+    }
+    if (context.hasPendingMessages()) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  if (
+    args.runEndedAt > 0
+    && (runtime.lastCompactionAtBySession.get(args.sessionID) ?? 0) >= args.runEndedAt
+  ) {
+    return false;
+  }
+  if (!isPiBrainAvailable(runtime, args.sessionID)) {
+    return false;
+  }
+
+  const customInstructions = args.piTuck ? undefined : buildPiTriggerInstructions();
+  const shapedInstructions = !args.piTuck;
+  const previousTriggerState = runtime.triggerState.get(args.sessionID);
+  const pendingRequest = {
+    cause: args.firedKind,
+    estimate: args.estimate,
+    shapedInstructions,
+    at: args.now,
+  };
+  try {
+    context.compact({
+      customInstructions,
+      onError: () => {
+        if (runtime.pendingCompactionRequests.get(args.sessionID) !== pendingRequest) {
+          return;
+        }
+        runtime.pendingCompactionRequests.delete(args.sessionID);
+        if (previousTriggerState === undefined) {
+          runtime.triggerState.delete(args.sessionID);
+        } else {
+          runtime.triggerState.set(args.sessionID, previousTriggerState);
+        }
+      },
+    });
+  } catch {
+    // Dispatch failed synchronously: leave fired and pending unstamped so a
+    // later settle can retry without phantom dedup.
+    return false;
+  }
+  runtime.pendingCompactionRequests.set(args.sessionID, pendingRequest);
+  runtime.triggerState.set(args.sessionID, args.nextState);
+  return true;
+}
+
+// Evaluates triggers on an idle `agent_settled` event and schedules the
+// post-settle timer. `evaluateTrigger` is pure: neither `triggerState` nor
+// `pendingCompactionRequests` is touched unless the timer dispatch lands.
+export async function evaluatePiIdleCompaction(
+  context: ExtensionContext,
+  runtime: PiSessionRuntime,
+  pi: ExtensionAPI,
+  now: number,
+): Promise<void> {
+  try {
+    if (!context.isIdle()) {
+      return;
+    }
+  } catch {
+    return;
+  }
+
   let config: PiContextManagementConfig;
   try {
     config = await loadPiContextConfig(homedir(), undefined);
   } catch {
-    return { requested: false };
+    return;
   }
   if (!config.enabled) {
-    return { requested: false };
+    return;
   }
+
   const sessionID = piSessionID(context);
-  if (sessionID === null) {
-    return { requested: false };
-  }
   const sessionDir = piSessionDir(context);
-  if (sessionDir === null) {
-    return { requested: false };
+  if (sessionID === null || sessionDir === null) {
+    return;
   }
-  const receiptRoot = piStateRoots(sessionDir).receiptRoot;
-  await ensurePiSessionHydrated(runtime, receiptRoot, piStateRoots(sessionDir).base, sessionID);
+  const roots = piStateRoots(sessionDir);
+  await ensurePiSessionHydrated(runtime, roots.receiptRoot, roots.base, sessionID);
   if (!isPiBrainAvailable(runtime, sessionID)) {
-    await ensurePiBrainRefusal(runtime, receiptRoot, sessionID);
-    return { requested: false };
+    await ensurePiBrainRefusal(runtime, roots.receiptRoot, sessionID);
+    return;
   }
+
   let usage: ReturnType<ExtensionContext["getContextUsage"]>;
   try {
     usage = context.getContextUsage();
+    if (!context.isIdle()) {
+      return;
+    }
   } catch {
-    return { requested: false };
-  }
-  if (usage === undefined || usage === null || usage.tokens === null) {
-    return { requested: false };
-  }
-  const decision = evaluateTrigger(
-    runtime.triggerState.get(sessionID) ?? EMPTY_TRIGGER_STATE,
-    triggerEvent,
-    usage.tokens,
-    usage.contextWindow,
-    {
-      ratio: config.ratio,
-      hardCapTokens: config.hardCapTokens,
-      compactOnComplete: config.compactOnComplete,
-      compactFloorTokens: config.compactFloorTokens,
-    },
-  );
-  if (decision.fire === null) {
-    runtime.triggerState.set(sessionID, decision.state);
-    return { requested: false };
+    return;
   }
   if (
-    piShouldSuppressCompactionRequest(
-      runtime,
-      sessionID,
-      usage.tokens,
-      usage.contextWindow,
-      Date.now(),
-    )
+    usage === undefined
+    || usage === null
+    || typeof usage.tokens !== "number"
+    || !Number.isFinite(usage.tokens)
   ) {
-    // Suppressed, not satisfied: keep the previous marker so the cooldown
-    // expiry re-evaluates against the last real request, not against an
-    // estimate that never dispatched.
-    return { requested: false };
+    return;
   }
-  // Shaping always rides the self-requested compaction: there is no mode
-  // key (pi-tuck detection governs override ownership), so the request
-  // always carries our custom instructions.
-  // `compact` takes all-optional options, so one call shape covers it.
-  try {
-    context.compact({ customInstructions: buildPiTriggerInstructions() });
-  } catch {
-    // Dispatch failed: leave the fired marker uninstalled so the next
-    // event can retry instead of waiting for fresh growth.
-    return { requested: false };
+
+  const piTuck = resolvePiTuckPresent(runtime, pi, undefined);
+  const triggerConfig = {
+    ratio: config.ratio,
+    hardCapTokens: config.hardCapTokens,
+    compactOnComplete: config.compactOnComplete,
+    compactFloorTokens: config.compactFloorTokens,
+  };
+  const baseState = runtime.triggerState.get(sessionID) ?? EMPTY_TRIGGER_STATE;
+  const decision = piTuck
+    ? evaluateTrigger(baseState, "task-complete", usage.tokens, usage.contextWindow, triggerConfig)
+    : (() => {
+        const pressure = evaluateTrigger(
+          baseState,
+          "request",
+          usage.tokens,
+          usage.contextWindow,
+          triggerConfig,
+        );
+        const complete = evaluateTrigger(
+          pressure.state,
+          "task-complete",
+          usage.tokens,
+          usage.contextWindow,
+          triggerConfig,
+        );
+        return pressure.fire !== null ? pressure : complete;
+      })();
+
+  if (decision.fire === null) {
+    return;
   }
-  runtime.triggerState.set(sessionID, decision.state);
-  return { requested: true };
+  if (
+    piShouldSuppressCompactionRequest(runtime, sessionID, usage.tokens, usage.contextWindow, now)
+  ) {
+    // Suppressed, not satisfied: keep previous fired marker so cooldown
+    // expiry re-evaluates against the last real request.
+    return;
+  }
+
+  const args: PiIdleCompactionDispatchArgs = {
+    generation: runtime.epoch,
+    sessionID,
+    firedKind: decision.fire,
+    nextState: decision.state,
+    estimate: usage.tokens,
+    piTuck,
+    runEndedAt: runtime.runEndedAtBySession.get(sessionID) ?? 0,
+    now,
+  };
+  // Plain setTimeout(..., 0) without .unref() keeps timer typings portable
+  // and runs after the host finishes its own settle handlers.
+  setTimeout(() => {
+    try {
+      runPiIdleCompactionDispatch(context, runtime, args);
+    } catch {
+      // Never throw from a timer into the host.
+    }
+  }, 0);
 }
 
 export function registerPiTriggers(pi: ExtensionAPI, runtime: PiSessionRuntime): void {
-  pi.on("turn_end", async (_event, context) => {
-    await maybeRequestCompaction("request", context, runtime);
+  pi.on("agent_end", (_event, context) => {
+    const sessionID = piSessionID(context);
+    if (sessionID !== null) {
+      runtime.runEndedAtBySession.set(sessionID, Date.now());
+    }
   });
-  pi.on("agent_end", async (_event, context) => {
-    await maybeRequestCompaction("task-complete", context, runtime);
+  pi.on("agent_settled", async (event, context) => {
+    if ((event as { readonly aborted?: unknown }).aborted === true) {
+      return;
+    }
+    await evaluatePiIdleCompaction(context, runtime, pi, Date.now());
   });
 }

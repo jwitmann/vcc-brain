@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,6 @@ import {
   missingOmissionMessage,
   prunedOmissionMessage,
 } from "@jwitmann/vcc-brain-core/context/notices";
-
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
   hasOmissionMapping,
@@ -217,12 +217,12 @@ export type PiToolRecallSpace = {
   readonly space: readonly PiPlacedMessage[];
 };
 
-// Resolution space for the same-session recall/search tools: exact original
-// content via the session record plus persisted checkpoint mappings, in
-// checkpoint-seq order. Null when there is no live session to read from;
-// an empty space means the session has no recallable history yet. The
-// branch and store ride along so checkpoint ordinals resolve straight off
-// the session record and the unmapped-cut guard can inspect both.
+// Resolution space for the same-session recall/search tools: legacy mapping
+// seqs when covered, otherwise current-branch walk order. Null when there
+// is no live session to read from; an empty space means the session has no
+// recallable history yet. The branch and store ride along so checkpoint
+// ordinals resolve straight off the session record and the unmapped-cut
+// guard can inspect both.
 async function recallSpaceForTool(ctx: {
   readonly sessionManager: PiToolSessionManager;
 }): Promise<PiToolRecallSpace | null> {
@@ -345,10 +345,122 @@ export async function planAndStorePiTrim(
   };
 }
 
-export function registerPiContextManagement(pi: ExtensionAPI): void {
-  // read_omitted, recall, and search always register together. There is
-  // no mode key: pi-tuck detection alone governs override ownership, so no
-  // second pointer model can compete with ours.
+// Exact package-source specs for `pi-tuck` from settings `packages` entries
+// (e.g. `"npm:pi-tuck"`, `"npm:pi-tuck@1.19.12"`, or `"pi-tuck"`). Local
+// directory sources (`source: "local"`, `origin: "top-level"`) never count by
+// folder path: local folder names are not plugin identities.
+function isPiTuckPackageSource(source: string): boolean {
+  if (source === "pi-tuck" || source === "npm:pi-tuck") {
+    return true;
+  }
+  return source.startsWith("pi-tuck@") || source.startsWith("npm:pi-tuck@");
+}
+
+function sourceInfoNamesPiTuck(sourceInfo: unknown): boolean {
+  if (typeof sourceInfo !== "object" || sourceInfo === null) {
+    return false;
+  }
+  const info = sourceInfo as { readonly origin?: unknown; readonly source?: unknown };
+  if (info.origin !== "package" || typeof info.source !== "string") {
+    return false;
+  }
+  return isPiTuckPackageSource(info.source);
+}
+
+// Runtime-artifact `pi-tuck` detection. Prefers `pi.getAllTools()` (`tuck_recall`
+// or declared `npm:pi-tuck` package source) and `pi.getCommands()` (`tuck`,
+// `tuck-incident`), with `pi-tuck.json` as a supplementary marker only — never
+// matching local checkout folder paths.
+export function isPiTuckPresent(pi: ExtensionAPI, homeDir: string | undefined): boolean {
+  try {
+    const tools = pi.getAllTools();
+    if (Array.isArray(tools)) {
+      for (const tool of tools) {
+        if (tool.name === "tuck_recall") {
+          return true;
+        }
+        if (sourceInfoNamesPiTuck(tool.sourceInfo)) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Stale extension context: fall through to commands / marker file.
+  }
+  try {
+    const commands = pi.getCommands();
+    if (Array.isArray(commands)) {
+      for (const command of commands) {
+        if (command.name === "tuck" || command.name === "tuck-incident") {
+          return true;
+        }
+        if (sourceInfoNamesPiTuck(command.sourceInfo)) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Stale extension context: fall through to marker file.
+  }
+  try {
+    const agentDir = piAgentDir(homeDir ?? homedir());
+    return existsSync(join(agentDir, "pi-tuck.json"));
+  } catch {
+    return false;
+  }
+}
+
+// Memoized per runtime (`runtime.piTuckPresent`). Safe to call inside event
+// handlers only (never at extension factory top level before Pi binds tools
+// and commands). Callers inside stale contexts still get try/catch safety
+// from `isPiTuckPresent`.
+export function resolvePiTuckPresent(
+  runtime: PiSessionRuntime,
+  pi: ExtensionAPI,
+  homeDir: string | undefined,
+): boolean {
+  if (runtime.piTuckPresent !== null) {
+    return runtime.piTuckPresent;
+  }
+  const found = isPiTuckPresent(pi, homeDir);
+  runtime.piTuckPresent = found;
+  return found;
+}
+
+// Under `pi-tuck` remove only Brain's session recall/search tools from the
+// active loadout (definitions stay registered in Pi's tool registry so
+// `getAllTools()` still lists them, and TRIM's `vcc-brain-read_omitted`,
+// `pi-tuck`'s `tuck_recall`, and cross-session tools are untouched). Never
+// adds tools and never touches the active list in backstop, so user-disabled
+// tools are never re-enabled. Commutes with pi-tuck's `historyToolNames`,
+// which only adds/removes `tuck_recall`.
+export function syncPiSessionRecallToolActivity(pi: ExtensionAPI, piTuckPresent: boolean): void {
+  if (!piTuckPresent) {
+    return;
+  }
+  try {
+    const current = pi.getActiveTools();
+    const next = current.filter(name => name !== "vcc-brain-recall" && name !== "vcc-brain-search");
+    if (next.length !== current.length) {
+      pi.setActiveTools(next);
+    }
+  } catch {
+    // Stale context or host teardown: tool loadout sync is best-effort.
+  }
+}
+
+export function registerPiContextManagement(pi: ExtensionAPI, runtime: PiSessionRuntime): void {
+  // Definitions for read_omitted, recall, and search always register in Pi's
+  // tool registry so getAllTools() lists them. Active loadout drops recall and
+  // search under `pi-tuck` via syncPiSessionRecallToolActivity (re-applied on
+  // session_start and each context pass).
+  pi.on("session_start", () => {
+    try {
+      syncPiSessionRecallToolActivity(pi, resolvePiTuckPresent(runtime, pi, undefined));
+    } catch {
+      // Loadout holster is best-effort and never blocks session start.
+    }
+  });
   pi.registerTool({
     name: "vcc-brain-read_omitted",
     label: "VCC Brain Read Omitted",
@@ -421,7 +533,8 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
       "Restore this session's history content. "
       + 'Takes a reference type and id: type "seq" with a seq selection like "3-7"; '
       + 'type "result" with a tool-result seq like "3"; type "checkpoint" with an '
-      + 'ordinal like "1" (1 = oldest). Restores are structure-faithful but secret values are masked. Checkpoint `(seq N)` pointers stay stable across compactions. '
+      + 'ordinal like "1" (1 = oldest). Restores are structure-faithful but secret values are masked. '
+      + "Seq positions come from vcc-brain-search over current branch history (branch navigation shifts them); checkpoint ordinals count compaction summaries on this branch. "
       + "Use vcc-brain-recall-session (not this tool) for other sessions.",
     parameters: Type.Object({ type: Type.String(), id: Type.String() }),
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
@@ -466,7 +579,7 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
           content: [
             {
               type: "text",
-              text: "Cannot resolve seq pointers for this session: a checkpoint was persisted without its seq mapping (missing checkpoint-maps entry). Trigger a fresh compaction to install a mapping, then recall again. Checkpoint texts remain available through type checkpoint.",
+              text: "Cannot resolve seq pointers for this session: a checkpoint was persisted without its seq mapping (missing checkpoint-maps entry), and new compactions do not write seq mappings. Use type checkpoint with a branch checkpoint ordinal for checkpoint summaries, vcc-brain-read_omitted for omitted-NNN handles, or cross-session vcc-brain-search-sessions and vcc-brain-recall-session for pre-cut text.",
             },
           ],
           details: null,
@@ -516,7 +629,7 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
     description:
       "Search this session's history by keyword or regex. "
       + "Returns matching events with (seq N) pointers; use vcc-brain-recall to "
-      + "restore any hit's content. Secret values are masked in hits and restores. Works across compactions.",
+      + "restore any hit's content. Searches current branch history positions. Secret values are masked in hits and restores.",
     parameters: Type.Object({ pattern: Type.String() }),
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const input = params as { readonly pattern?: unknown };
@@ -540,7 +653,7 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
           content: [
             {
               type: "text",
-              text: "Cannot search this session: a checkpoint was persisted without its seq mapping (missing checkpoint-maps entry), so hit pointers would not resolve. Trigger a fresh compaction to install a mapping, then search again.",
+              text: "Cannot search this session: a checkpoint was persisted without its seq mapping (missing checkpoint-maps entry), and new compactions do not write seq mappings. Use cross-session vcc-brain-search-sessions to find pre-cut text in session logs, or vcc-brain-recall with type checkpoint for branch checkpoint summaries.",
             },
           ],
           details: null,
@@ -637,8 +750,7 @@ export async function maybeTrimPiContext(
   }
   // Trim writes serialize per session: concurrent `context` events share
   // one content-ID allocator, so unserialized writers can allocate the
-  // same content ID twice. Recall needs no snapshot anymore: it resolves
-  // through the session record plus persisted checkpoint mappings.
+  // same content ID twice. Recall/search resolve branch spaces directly and never touch trim stores.
   await runPiSessionSerialized(runtime, sessionID, async () => {
     const result = await planAndStorePiTrim(
       messages,
