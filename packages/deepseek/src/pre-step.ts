@@ -11,25 +11,33 @@ import {
   shouldSuppressCompactionRequest,
 } from "./runtime.ts";
 
-// Loop-timed enforcement on `agent/pre-step`. DSH offers no anytime
+// Intent dispatch after `turn/end` stashing. DSH offers no anytime
 // admission: `compactNow` outside an idle window throws `busy` (proven live),
-// so the turn/end observer only stashes intent and the actual request fires
-// here, inside the loop's own step boundary — the same hook the host's
-// `compaction-basic` backend uses for its pressure path. The host policy
-// stays authoritative: our call goes through `ctx.compaction.compactIfNeeded`
-// (or `compactNow` when idle), single-flight per session, with the failure
-// backoff consulted before every attempt. When no compaction service is
-// reachable from any scope, the last resort drives the user-facing `/compact`
-// command through the host's own dispatch (`commands.execute`) — the same
-// handler manual `/compact` uses, with its `command/run` + `command/done`
-// lifecycle appended like a typed invocation.
+// so the turn/end observer only stashes intent. Pressure causes (`ratio`,
+// `hard-cap`) run on `agent/pre-step` via `compactIfNeeded` (mid-loop step
+// boundary, same hook the backend's own pressure path uses) or idle
+// `compactIfNeeded`. `task-complete` (`compactOnComplete`) runs ONLY from
+// the idle `agent/status` listener via `compactNow` — an explicit idle
+// forced compaction below backend pressure thresholds, shaped/compiled by
+// whichever backend owns `ctx.compaction` — never mid-loop. Single-flight
+// per session, failure backoff consulted before every attempt. When
+// `compactNow` is unavailable (or no compaction service resolves), the idle
+// caller's last resort drives `/compact` via `commands.execute` (which also
+// calls `compactNow` inside the command's own scope).
 
 export type CompactionService = {
   compactIfNeeded(agent: unknown, trigger: "pressure", signal: AbortSignal): Promise<unknown>;
 };
 
 export type CommandExecution = {
-  readonly result: { readonly kind: string };
+  readonly result: {
+    readonly kind: string;
+    // Outcome text from the host command (always present on real host results;
+    // optional on structural test mocks).
+    readonly text?: string;
+    // Present on a committed `/compact` success (`result.summarySeq`).
+    readonly sourceEventSeq?: number;
+  };
 };
 
 export type CommandsService = {
@@ -44,19 +52,80 @@ export type CommandsService = {
 export type PreStepDeps = DshDeps & {
   readonly config: ContextManagementConfig;
   // Resolved per enforcement attempt, not cached: the backend starts on
-  // first use, so an early miss must not pin the failure. Absent =
-  // unenforced with the stash left intact for the next step.
+  // first use, so an early miss must not pin the failure. A miss skips
+  // backend compaction and leaves the stash for fallback or later retry.
   readonly compaction?: CompactionService;
   readonly compactionForAgent?: (agent: unknown) => CompactionService | null;
-  // Last-resort enforcement when no compaction service resolves: drives
-  // `/compact` through the host command dispatch. Same miss semantics:
-  // absent leaves the stash intact for the next step.
+  // Idle-only last-resort fallback when no compaction service resolves or
+  // task-complete service lacks compactNow: drives `/compact` through the
+  // host command dispatch. Absent leaves the stash intact for a later attempt.
   readonly commands?: CommandsService;
   readonly commandsForAgent?: (agent: unknown) => CommandsService | null;
   // Optional per-project override: resolves the effective block for an
   // agent project. Absent = profile block (pre-override behavior).
   readonly resolveConfig?: (projectDirectory: string) => Promise<ContextManagementConfig>;
 };
+
+// Identifies `dsh-compaction-vcc` by its declared public static property
+// `InstantCompactionEngine.SETTINGS_NAMESPACE === "compaction-vcc"` on the
+// service's constructor — never a module path, folder name, or file read.
+// Total predicate: never throws on null prototypes, null `constructor`,
+// hostile getters, or Proxy traps.
+export function isDshVccCompactionService(service: unknown): boolean {
+  if (typeof service !== "object" || service === null) return false;
+  try {
+    const serviceConstructor = (service as { constructor?: { SETTINGS_NAMESPACE?: unknown } })
+      .constructor;
+    if (
+      serviceConstructor === null
+      || (typeof serviceConstructor !== "function" && typeof serviceConstructor !== "object")
+    ) {
+      return false;
+    }
+    return (
+      (serviceConstructor as { SETTINGS_NAMESPACE?: unknown }).SETTINGS_NAMESPACE
+      === "compaction-vcc"
+    );
+  } catch {
+    return false;
+  }
+}
+
+type CompactNowMethod = (
+  agent: unknown,
+  signal: AbortSignal,
+  sourceCommandId: string | undefined,
+) => Promise<unknown>;
+
+function resolveCompactNow(service: CompactionService): CompactNowMethod | null {
+  const candidate = (service as unknown as { compactNow?: unknown }).compactNow;
+  if (typeof candidate !== "function") return null;
+  return (agent, signal, sourceCommandId) =>
+    Reflect.apply(candidate, service, [agent, signal, sourceCommandId]) as Promise<unknown>;
+}
+
+// `ManualCompactionError` codes (`dsh-compaction`): "busy", "cancelled",
+// "changed", "summary", "commit", "persistence". Only busy/cancelled (or an
+// aborted signal) are non-fault aborts rather than compaction failures.
+function isNonFaultCompactionAbort(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  if (typeof error !== "object" || error === null) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === "busy" || code === "cancelled";
+}
+
+function isBusyCompactionError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  return (error as { code?: unknown }).code === "busy";
+}
+
+// Deletes the pending cause only when it is still the entry recorded for
+// this attempt's clock tick — never clobbers a newer attempt's cause, and
+// no-ops once handleCompactionEnd already consumed it.
+function clearPendingCauseIfCurrent(runtime: DshRuntime, sessionId: string, at: number): void {
+  const current = runtime.pendingCauses.get(sessionId);
+  if (current !== undefined && current.at === at) runtime.pendingCauses.delete(sessionId);
+}
 
 export function registerLoopEnforcement(
   context: Context,
@@ -69,24 +138,40 @@ export function registerLoopEnforcement(
       payload: { readonly agent: unknown; readonly signal: AbortSignal },
       next: () => Promise<PreStepDecision>,
     ): Promise<PreStepDecision> => {
+      // Observe backend identity on the very first model step of a session,
+      // before any cut has had a chance to emit compaction/summary.
+      // Best-effort and guarded so it can never reject the host waterfall.
+      try {
+        const service = deps.compactionForAgent?.(payload.agent) ?? deps.compaction ?? null;
+        const sessionId = readSessionId(payload.agent);
+        if (sessionId !== null && isDshVccCompactionService(service)) {
+          sessionRuntime(runtime, sessionId).vccBackendSeen = true;
+        }
+      } catch {
+        // Backend observation never blocks a model step.
+      }
       const effective = await effectiveContextConfig(deps, payload.agent);
       if (!effective.enabled) return next();
       await maybeEnforceCompaction(payload, { ...deps, config: effective }, runtime, Date.now(), {
-        allowCommandFallback: false,
+        isIdleCaller: false,
       }).catch(() => undefined);
       return next();
     },
   );
-  // Idle-timed fallback: `compactNow` (behind the `/compact` dispatch)
-  // refuses mid-loop agents, so the command path can only run here, when
-  // the driver is down. Same gates, same single-flight and backoff — the
-  // only difference is the command fallback is allowed. Never throws into
-  // the host; a missed agent shape simply does nothing.
+  // Idle-timed `task-complete` dispatch: `compactNow` refuses mid-loop
+  // agents, so it runs here when the driver is down. Awaits the session's
+  // in-flight `turn/end` trigger stash (tracked by events.ts) so it reads
+  // the settled `pendingCompaction` rather than racing the detached async
+  // listener. Never throws into the host; missed shapes simply no-op.
   context.on("agent/status", (payload: unknown) => {
     void (async () => {
       try {
         const update = readStatusUpdate(payload);
         if (update.agent === null || update.status !== "idle") return;
+        const sessionId = readSessionId(update.agent);
+        if (sessionId === null) return;
+        const inFlight = sessionRuntime(runtime, sessionId).triggerStashInFlight;
+        if (inFlight !== null) await inFlight;
         const effective = await effectiveContextConfig(deps, update.agent);
         if (!effective.enabled) return;
         await maybeEnforceCompaction(
@@ -94,7 +179,7 @@ export function registerLoopEnforcement(
           { ...deps, config: effective },
           runtime,
           Date.now(),
-          { allowCommandFallback: true },
+          { isIdleCaller: true },
         ).catch(() => undefined);
       } catch {
         // Never break the host for enforcement.
@@ -128,15 +213,15 @@ function readAgentCwd(agent: unknown): string {
 }
 
 // Exported for tests. Callers pass the clock explicitly (no default args).
-// The command fallback runs only when the caller allows it: `compactNow`
-// (behind the `/compact` dispatch) refuses mid-loop agents, so pre-step
-// callers pass false and idle callers pass true.
+// `task-complete` enforces only for `isIdleCaller: true` (via `compactNow`
+// first, then `/compact` fallback when unavailable); pressure `request`
+// causes run via `compactIfNeeded` for both callers and `/compact` only at idle.
 export async function maybeEnforceCompaction(
   payload: unknown,
   deps: PreStepDeps,
   runtime: DshRuntime,
   now: number,
-  options: { readonly allowCommandFallback: boolean },
+  options: { readonly isIdleCaller: boolean },
 ): Promise<boolean> {
   if (isDshStale(deps)) return false;
   const agent = readAgent(payload);
@@ -166,30 +251,78 @@ export async function maybeEnforceCompaction(
   if (shouldSuppressCompactionRequest(session, pending.estimate, session.contextWindow ?? 0, now)) {
     return false;
   }
+  // Never compact `task-complete` mid-loop: leave the non-expired stash for
+  // the idle listener without calling compactIfNeeded or compactNow.
+  if (pending.cause === "task-complete" && !options.isIdleCaller) {
+    return false;
+  }
 
-  // The cause is recorded at this dispatch site: a rejected call leaves no
-  // entry, so a later host-initiated compaction is still labeled manual.
-  // Recorded BEFORE the attempt, not after success: the receipt is written
-  // when the compaction/end event lands, which can precede the attempt's
-  // own resolution. Every non-success path below deletes the entry, and
-  // receipt reads expire stale ones, so a never-executed intent still
-  // cannot mislabel a later host-initiated compaction.
+  // The cause is recorded at this dispatch site before the attempt: the
+  // receipt is written when `compaction/end` lands, which can precede the
+  // attempt's own resolution. `handleCompactionEnd` consumes it synchronously
+  // on receipt (even when disabled or failed); `clearPendingCauseIfCurrent`
+  // cleans every no-receipt path by exact `at === now` match.
   // The outstanding-request guard keeps one in-flight attempt per session.
   session.compactionInFlight = true;
   try {
     const compaction = deps.compactionForAgent?.(agent) ?? deps.compaction ?? null;
-    if (compaction !== null) {
+    if (isDshVccCompactionService(compaction)) session.vccBackendSeen = true;
+
+    if (pending.cause === "task-complete") {
+      const compactNow = compaction !== null ? resolveCompactNow(compaction) : null;
+      if (compactNow !== null) {
+        runtime.pendingCauses.set(sessionId, { cause: pending.cause, at: now });
+        const compactNowAttempt = { errorEndSeen: false };
+        session.compactNowAttempt = compactNowAttempt;
+        let result: unknown;
+        try {
+          result = await compactNow(agent, signal, undefined);
+        } catch (error) {
+          // Real faults rethrow to outer catch (arms failure backoff once;
+          // handleCompactionEnd deferred it for this attempt). Non-fault
+          // aborts record no backoff here either — handleCompactionEnd
+          // delegated any error end event from this attempt to us.
+          if (!isNonFaultCompactionAbort(error, signal)) throw error;
+          // Non-fault cancel/refusal (busy or cancelled, or signal aborted):
+          // never arm failure backoff. Only busy without outer abort keeps
+          // the non-expired stash for the next idle transition.
+          clearPendingCauseIfCurrent(runtime, sessionId, now);
+          if (!isBusyCompactionError(error) || signal.aborted) {
+            session.pendingCompaction = null;
+          }
+          return false;
+        } finally {
+          if (session.compactNowAttempt === compactNowAttempt) {
+            session.compactNowAttempt = null;
+          }
+        }
+        if (compactNowAttempt.errorEndSeen) {
+          // Defensive: an error compaction/end arrived (delegated to us by
+          // handleCompactionEnd) yet compactNow resolved instead of
+          // rejecting — route to outer catch so fault backoff is not lost.
+          throw new Error("Compaction reported error compaction/end without rejecting");
+        }
+        // Non-null result committed a cut; null means no compactable range
+        // (not a failure). Clear stash and any unconsumed cause without
+        // touching failure backoff.
+        clearPendingCauseIfCurrent(runtime, sessionId, now);
+        session.pendingCompaction = null;
+        return result !== null;
+      }
+      // `compactNow` unavailable on service: fall through past the pressure
+      // block (via else-if below) to the idle-only `/compact` command fallback
+      // (which calls compactNow in command scope).
+    } else if (compaction !== null) {
       runtime.pendingCauses.set(sessionId, { cause: pending.cause, at: now });
       const result = await compaction.compactIfNeeded(agent, "pressure", signal);
-      if (result === null) runtime.pendingCauses.delete(sessionId);
+      clearPendingCauseIfCurrent(runtime, sessionId, now);
       session.pendingCompaction = null;
       return result !== null;
     }
-    // Last resort: no compaction service is reachable from any scope, so
-    // drive `/compact` through the host's own command dispatch — the same
-    // handler a manual invocation uses. Idle callers only: the backend
-    // refuses mid-loop agents, so a pre-step caller never reaches this.
-    const commands = options.allowCommandFallback
+
+    // Idle-only `/compact` fallback when no usable compaction service path
+    // ran above: pre-step callers never drive commands (busy mid-loop).
+    const commands = options.isIdleCaller
       ? (deps.commandsForAgent?.(agent) ?? deps.commands ?? null)
       : null;
     if (commands === null) return false;
@@ -199,14 +332,14 @@ export async function maybeEnforceCompaction(
     // entry but leave the stash — a later composition with /compact still
     // enforces.
     if (execution === undefined) {
-      runtime.pendingCauses.delete(sessionId);
+      clearPendingCauseIfCurrent(runtime, sessionId, now);
       return false;
     }
     if (execution.result.kind !== "success") {
       // Command-reported failure (busy, cancelled): drop the cause entry,
       // arm the backoff like a dispatch throw so pre-steps don't hot-loop,
       // and drop the intent.
-      runtime.pendingCauses.delete(sessionId);
+      clearPendingCauseIfCurrent(runtime, sessionId, now);
       if (session.lastEstimate !== null) {
         await persistCompactionFailure(
           deps.stateDirectory,
@@ -223,15 +356,21 @@ export async function maybeEnforceCompaction(
       session.pendingCompaction = null;
       return false;
     }
+    // `/compact` reports `{ kind: "success", text: "No compactable history yet." }`
+    // with no compaction/end event when compactNow returned null — clean our
+    // cause so it cannot mislabel a later cut, clear intent, and do not report
+    // a compaction as landed. A committed cut already emitted `compaction/end`
+    // (whose handler consumed the cause) and returns true.
+    const noHistory = execution.result.text === "No compactable history yet.";
+    clearPendingCauseIfCurrent(runtime, sessionId, now);
     session.pendingCompaction = null;
-    return true;
+    return !noHistory;
   } catch {
-    // A throw produces no compaction/end event, so no backoff would ever
+    // A throw produces no compaction/end receipt, so no backoff would ever
     // arm: record the failure at the stashed estimate so the next trigger
-    // re-evaluates under the cooldown instead of hot-looping pre-steps.
-    // The cause entry is dropped: nothing executed, so a later host
-    // compaction must stay labeled manual.
-    runtime.pendingCauses.delete(sessionId);
+    // re-evaluates under the cooldown instead of hot-looping. Non-abort
+    // compactNow faults reach here too. Only still-unconsumed causes are cleared.
+    clearPendingCauseIfCurrent(runtime, sessionId, now);
     if (session.lastEstimate !== null) {
       await persistCompactionFailure(
         deps.stateDirectory,

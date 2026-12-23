@@ -35,15 +35,29 @@ export type SessionRuntime = {
   pendingCallNames: Map<string, string>;
   completedCallIds: Set<string>;
   // Compaction intent stashed by the turn/end observer, consumed once by the
-  // agent/pre-step enforcer (compactNow needs an idle agent, so the observer
-  // itself must never compact).
+  // enforcers: pressure on agent/pre-step or idle, task-complete only on idle
+  // agent/status (compactNow needs an idle agent, so the observer itself
+  // must never compact).
   pendingCompaction: {
     readonly cause: TriggerKind;
     readonly estimate: number;
     readonly at: number;
   } | null;
-  // Single-flight guard for in-flight pre-step compactions.
+  // Single-flight guard for in-flight compactions (pre-step pressure, idle
+  // compactNow, and idle command fallback).
   compactionInFlight: boolean;
+  // In-flight detached `turn/end` trigger evaluation/stash. The idle
+  // `agent/status` listener awaits it so it reads the settled stash.
+  triggerStashInFlight: Promise<void> | null;
+  // Non-null only while Brain's direct idle `compactNow` call is in flight.
+  // `handleCompactionEnd` delegates error `compaction/end` backoff to the
+  // awaiting caller (which sees the typed error code for busy/cancelled vs
+  // real fault) by setting `errorEndSeen` instead of recording backoff.
+  compactNowAttempt: { errorEndSeen: boolean } | null;
+  // Sticky per-session flag once a VCC compaction backend is identified via
+  // its service constructor SETTINGS_NAMESPACE or compaction/summary
+  // provider "dsh-compaction-vcc". Stands down `request` pressure stashing.
+  vccBackendSeen: boolean;
   // Last host-reported failed compaction, for failure backoff.
   lastCompactionFailure: { at: number; estimate: number } | null;
   // Canonical preamble fingerprint; null until the first render seeds it.
@@ -142,9 +156,15 @@ export function sessionRuntime(runtime: DshRuntime, sessionId: string): SessionR
     const legacy = existing as unknown as {
       lastCompactionFailure?: unknown;
       lastCompactionSource?: unknown;
+      triggerStashInFlight?: unknown;
+      compactNowAttempt?: unknown;
+      vccBackendSeen?: unknown;
     };
     if (legacy.lastCompactionFailure === undefined) existing.lastCompactionFailure = null;
     if (legacy.lastCompactionSource === undefined) existing.lastCompactionSource = null;
+    if (legacy.triggerStashInFlight === undefined) existing.triggerStashInFlight = null;
+    if (legacy.compactNowAttempt === undefined) existing.compactNowAttempt = null;
+    if (legacy.vccBackendSeen === undefined) existing.vccBackendSeen = false;
     return existing;
   }
   const created: SessionRuntime = {
@@ -156,6 +176,9 @@ export function sessionRuntime(runtime: DshRuntime, sessionId: string): SessionR
     completedCallIds: new Set(),
     pendingCompaction: null,
     compactionInFlight: false,
+    triggerStashInFlight: null,
+    compactNowAttempt: null,
+    vccBackendSeen: false,
     lastCompactionFailure: null,
     preambleFingerprint: null,
     preambleRefreshPending: false,
@@ -256,9 +279,9 @@ export async function ensureRefusalReceipt(
 // through the receipt channel, the in-memory stamp still covers this
 // process. The in-memory mutation lands after the await behind a staleness
 // re-check, so a reload inside the write window leaves no phantom stamp on
-// the live generation's runtime. Three stamp sites share it (pre-step
-// command failure, pre-step throw, compaction-end error); live state wins
-// ties with hydration.
+// the live generation's runtime. Call sites share it (command failure,
+// enforcement/compactNow fault throw, compaction-end error on non-compactNow
+// attempts); live state wins ties with hydration.
 export async function persistCompactionFailure(
   stateDirectory: string,
   runtime: DshRuntime,

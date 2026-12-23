@@ -65,11 +65,12 @@ export function registerCompactionShaping(context: Context, deps: ShapingDeps): 
   );
 }
 
-// Exported for tests. Mutates the trailing instruction message in place;
-// no-ops on any shape it does not recognize. All mutations are attempted
-// defensively: a host-frozen structure returns false instead of throwing,
-// so direct callers inherit the no-throw contract (the waterfall wrapper
-// adds its own guard as well).
+// Exported for tests. Appends one trailing user message carrying the Brain
+// compaction guidance (leaving the host instruction block byte-identical);
+// no-ops on any shape it does not recognize. Appends are attempted
+// defensively: a host-frozen array throws inside the guard and returns false
+// instead of throwing, so direct callers inherit the no-throw contract (the
+// waterfall wrapper adds its own guard as well).
 export function shapeCompactionRequest(options: unknown, deps: ShapingDeps): boolean {
   if (typeof options !== "object" || options === null) return false;
   const record = options as Record<string, unknown>;

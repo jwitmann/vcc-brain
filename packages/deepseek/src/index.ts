@@ -325,13 +325,15 @@ export function apply(context: Context, rawConfig?: unknown): void {
   // live); the agent-scope `get` is the host-blessed read.
   //
   // Proven live in dsh-tui: `agent.ctx.get("tokenMeter")` is present per
-  // agent, `agent.ctx.get("compaction")` is absent everywhere reachable
-  // (agent ctx, scope, loopCtx), `/compact` works (the backend is alive in
-  // command scope). So the meter caches per agent and both enforcement
-  // paths resolve per attempt: cached agent service, live agent-scope read,
-  // then the command-scope capture — with the `/compact` command dispatch
-  // as the last resort. Misses leave the stash intact for the next step
-  // (self-healing once the backend starts).
+  // agent; preset-mounted compaction engines live in an isolate group
+  // (`isolate: { compaction: true }`) so `agent.ctx.get("compaction")` and
+  // root scope reads can miss while `/compact` works (command-compact sits
+  // inside that group). Services therefore resolve per attempt through:
+  // cached agent service, live agent-scope `get("compaction")`, official
+  // `agentPresets.serviceFor(agent, "compaction")` (reads services supplied
+  // inside the agent's isolated preset group), then root capture — with
+  // `/compact` command dispatch as the last resort. Misses leave the stash
+  // intact for the next step (self-healing once the backend starts).
   //
   // One record per session: the agent scope for live-read recovery (an
   // agent created before plugin registration never fires `agent/created`
@@ -428,31 +430,37 @@ export function apply(context: Context, rawConfig?: unknown): void {
     // The FIFO cap still bounds growth without disposal events.
   }
   const compactionForAgent = (agent: unknown): CompactionService | null => {
-    if (typeof agent === "object" && agent !== null) {
-      const record = agent as Record<string, unknown>;
-      const id = readRecordSessionId(record);
-      const cached = id === null ? undefined : agentServices.get(id)?.compaction;
-      if (cached !== undefined) return cached;
-      // Live read: the backend starts on first use, so an agent created
-      // before startup must not pin a miss into the cache.
-      const ctx = record.ctx as { get?: (name: string) => unknown } | null;
-      if (ctx !== null && typeof ctx === "object" && typeof ctx.get === "function") {
-        try {
-          const service = ctx.get("compaction");
-          if (isCompactionServiceLike(service)) {
-            if (id !== null) {
-              const services = agentServices.get(id) ?? {
-                ctx: ctx as { get: (name: string) => unknown },
-              };
-              services.compaction = service;
-              boundedSet(agentServices, id, services);
-            }
-            return service;
-          }
-        } catch {
-          // Fall through to the root capture.
+    if (typeof agent !== "object" || agent === null) return rootServices.compaction;
+    const record = agent as Record<string, unknown>;
+    const id = readRecordSessionId(record);
+    const cached = id === null ? undefined : agentServices.get(id)?.compaction;
+    if (cached !== undefined) return cached;
+    // Live read: the backend starts on first use, so an agent created
+    // before startup must not pin a miss into the cache.
+    const ctx = record.ctx as { get?: (name: string) => unknown } | null;
+    let resolved: CompactionService | null = null;
+    if (ctx !== null && typeof ctx === "object" && typeof ctx.get === "function") {
+      try {
+        const service = ctx.get("compaction");
+        if (isCompactionServiceLike(service)) resolved = service;
+      } catch {
+        // Fall through to preset-isolate service lookup.
+      }
+    }
+    if (resolved === null) resolved = presetCompactionForAgent(context, agent);
+    if (resolved !== null) {
+      if (id !== null) {
+        const existing = agentServices.get(id);
+        if (existing !== undefined) {
+          existing.compaction = resolved;
+        } else if (ctx !== null && typeof ctx === "object" && typeof ctx.get === "function") {
+          boundedSet(agentServices, id, {
+            ctx: ctx as { get: (name: string) => unknown },
+            compaction: resolved,
+          });
         }
       }
+      return resolved;
     }
     return rootServices.compaction;
   };
@@ -509,9 +517,9 @@ export function apply(context: Context, rawConfig?: unknown): void {
     },
     runtime,
   );
-  // Loop-timed enforcement of stashed compaction intent: pre-step for the
-  // host pressure path, agent-idle for the `/compact` command fallback
-  // (the backend refuses mid-loop agents).
+  // Loop-timed enforcement of stashed compaction intent: pre-step for
+  // pressure, agent-idle for task-complete compactNow (with idle-only
+  // `/compact` last-resort fallback) since compactNow refuses mid-loop.
   registerLoopEnforcement(
     context,
     {
@@ -540,6 +548,30 @@ export function apply(context: Context, rawConfig?: unknown): void {
       return cachedProjectConfig(cwd, config).contextManagement;
     },
   });
+}
+
+// Reads `compaction` from an Agent's isolated preset group via the official
+// host `agentPresets.serviceFor(agent, "compaction")` method (public API on
+// `@deepseek-ai/dsh-agent-preset-registry`). Keeps `this` bound to the
+// registry (`this.generationFor` inside serviceFor), checks shape only, and
+// returns null on any missing registry or throwing scope. Never reads file
+// paths or plugin folders.
+function presetCompactionForAgent(context: Context, agent: unknown): CompactionService | null {
+  if (typeof agent !== "object" || agent === null) return null;
+  const agentCtx = (agent as Record<string, unknown>).ctx;
+  if (typeof agentCtx !== "object" || agentCtx === null) return null;
+  try {
+    const getService = (context as unknown as { get?: (name: string) => unknown }).get;
+    if (typeof getService !== "function") return null;
+    const registry = getService.call(context, "agentPresets");
+    if (typeof registry !== "object" || registry === null) return null;
+    const serviceFor = (registry as Record<string, unknown>).serviceFor;
+    if (typeof serviceFor !== "function") return null;
+    const service = Reflect.apply(serviceFor, registry, [{ ctx: agentCtx }, "compaction"]);
+    return isCompactionServiceLike(service) ? service : null;
+  } catch {
+    return null;
+  }
 }
 
 // Narrowing guards for host services read through untyped scopes. Shape

@@ -18,6 +18,9 @@ import {
   shouldSuppressCompactionRequest,
 } from "./runtime.ts";
 
+// `dsh-compaction-vcc` `COMPILER_PROVIDER` provenance written on summary events.
+const DSH_VCC_PROVIDER = "dsh-compaction-vcc";
+
 // Single observer on `session/event` (post-commit feed). DSH has no stream
 // to die, so unlike the opencode port there is no resubscribe bound:
 // teardown is effect disposal. Failures are contained per event; the
@@ -53,8 +56,23 @@ export function registerSessionObservers(
   deps: EventsDeps,
   runtime: DshRuntime,
 ): void {
-  context.on("session/event", (session: unknown, event: unknown) => {
-    void dispatchSessionEvent(session, event, deps, runtime).catch(() => undefined);
+  context.on("session/event", (rawSession: unknown, rawEvent: unknown) => {
+    const session = asSession(rawSession);
+    if (session !== null && asEvent(rawEvent)?.type === "turn/end") {
+      // Track turn/end dispatch so an immediately following agent/status
+      // idle listener can await the stash instead of racing it. The tracked
+      // promise never rejects; only the latest tracked promise clears itself.
+      const state = sessionRuntime(runtime, session.id);
+      const tracked: Promise<void> = dispatchSessionEvent(rawSession, rawEvent, deps, runtime)
+        .catch(() => undefined)
+        .finally(() => {
+          if (state.triggerStashInFlight === tracked) state.triggerStashInFlight = null;
+        });
+      state.triggerStashInFlight = tracked;
+      void tracked;
+      return;
+    }
+    void dispatchSessionEvent(rawSession, rawEvent, deps, runtime).catch(() => undefined);
   });
 }
 
@@ -131,8 +149,10 @@ export async function dispatchSessionEvent(
       // the only record of which backend (vcc or basic) compiled.
       const provider = typeof event.data.provider === "string" ? event.data.provider : null;
       const model = typeof event.data.model === "string" ? event.data.model : null;
+      const state = sessionRuntime(runtime, session.id);
+      if (provider === DSH_VCC_PROVIDER) state.vccBackendSeen = true;
       if (provider !== null && model !== null) {
-        sessionRuntime(runtime, session.id).lastCompactionSource = { provider, model };
+        state.lastCompactionSource = { provider, model };
       }
       return;
     }
@@ -194,35 +214,40 @@ async function handleTurnEnd(
   session.lastEstimate = estimate;
   session.contextWindow = window;
 
-  // Both candidate sets, sharing one dedup store (mirrors opencode's
-  // per-request hook plus completion trigger, which share runtime state).
-  // DSH has no per-request seam, so the turn-end observer evaluates both:
-  // turn-end totals only grow within a turn, so nothing a per-request check
-  // would catch is missed — enforcement is pre-step either way. Pressure
-  // causes win on ties: they name the real reason.
+  // Backstop (no dsh-compaction-vcc detected): both candidate sets share one
+  // dedup store, `request` (ratio, hard-cap) then `task-complete` (floor),
+  // with pressure winning ties. Under dsh-compaction-vcc coexistence the
+  // backend self-schedules pressure on agent/pre-step, so Brain stands down
+  // `request` pressure and evaluates only `task-complete`.
   const triggerConfig = toTriggerConfig(effectiveConfig);
-  const pressure = evaluateTrigger(
-    session.triggerState,
-    "request",
-    estimate,
-    window ?? 0,
-    triggerConfig,
-  );
-  const complete = evaluateTrigger(
-    pressure.state,
-    "task-complete",
-    estimate,
-    window ?? 0,
-    triggerConfig,
-  );
-  const decision = pressure.fire !== null ? pressure : complete;
+  const vccBackend =
+    session.vccBackendSeen || session.lastCompactionSource?.provider === DSH_VCC_PROVIDER;
+  const decision = vccBackend
+    ? evaluateTrigger(session.triggerState, "task-complete", estimate, window ?? 0, triggerConfig)
+    : (() => {
+        const pressure = evaluateTrigger(
+          session.triggerState,
+          "request",
+          estimate,
+          window ?? 0,
+          triggerConfig,
+        );
+        const complete = evaluateTrigger(
+          pressure.state,
+          "task-complete",
+          estimate,
+          window ?? 0,
+          triggerConfig,
+        );
+        return pressure.fire !== null ? pressure : complete;
+      })();
   session.triggerState = decision.state;
   if (decision.fire === null) return;
   if (shouldSuppressCompactionRequest(session, estimate, window ?? 0, Date.now())) return;
 
-  // Intent only. The cause is recorded by the pre-step enforcer at the
-  // dispatch site: a stashed-but-never-enforced intent must never mislabel
-  // a later host-initiated compaction. The stash expires on read.
+  // Intent only. The cause is recorded by our enforcer at the dispatch
+  // site: a stashed-but-never-enforced intent must never mislabel a later
+  // host-initiated compaction. The stash expires on read.
   session.pendingCompaction = { cause: decision.fire, estimate, at: Date.now() };
 }
 
@@ -234,8 +259,25 @@ async function handleCompactionEnd(
   runtime: DshRuntime,
 ): Promise<void> {
   const session = sessionRuntime(runtime, sessionId);
+  // Consume our recorded cause synchronously before the first await: the
+  // session/event listener is detached, so the dispatching attempt can
+  // resolve while this handler is still awaiting I/O below. Capturing here
+  // guarantees the receipt reads this attempt's cause (and disabled or
+  // failed cuts never leak a stale cause onto a later manual cut).
+  const pending = runtime.pendingCauses.get(sessionId);
+  runtime.pendingCauses.delete(sessionId);
   const error = data.error;
   if (typeof error === "string" && error.length > 0) {
+    // Active direct Brain compactNow attempt: compactSurfaceRegion appends
+    // this error compaction/end BEFORE compactNow rejects with its typed
+    // code ("cancelled" for user cancel vs "summary"/"commit"/etc. for
+    // faults). Delegate backoff to the awaiting caller in pre-step.ts which
+    // knows the exact code — writing backoff here would stamp user cancels
+    // and race the caller's microtasks. Runs synchronously before any await.
+    if (session.compactNowAttempt !== null) {
+      session.compactNowAttempt.errorEndSeen = true;
+      return;
+    }
     // The summary stash is deliberately kept: a post-failure retry runs
     // under the same backend, so a later success without a fresh summary
     // still attributes correctly.
@@ -276,7 +318,7 @@ async function handleCompactionEnd(
   const source = session.lastCompactionSource;
   session.lastCompactionSource = null;
   const engine =
-    source === null ? "unknown" : source.provider === "dsh-compaction-vcc" ? "vcc" : "shaped";
+    source === null ? "unknown" : source.provider === DSH_VCC_PROVIDER ? "vcc" : "shaped";
 
   // Price the receipt off a fresh host measurement: mid-turn pressure
   // compactions land before any turn/end evaluation, so lastEstimate may
@@ -293,17 +335,15 @@ async function handleCompactionEnd(
     }
   }
 
-  // Best-effort audit trail. The cause is recorded by our own pre-step
-  // enforcer; a host-initiated compaction (or a stale entry from a
-  // stashed-but-never-enforced intent past its TTL) is labeled manual.
-  // Receipts gate on the session project's effective config.
+  // Best-effort audit trail. The cause was captured above from our own
+  // enforcer's pendingCauses entry; a host-initiated compaction (or an
+  // expired entry past its TTL) is labeled manual. Receipts gate on the
+  // session project's effective config (pending already consumed above).
   if (!(await effectiveContextConfig(deps, rawSession)).enabled) return;
-  const pending = runtime.pendingCauses.get(sessionId);
   const cause =
     pending !== undefined && Date.now() - pending.at <= PENDING_CAUSE_TTL_MS
       ? pending.cause
       : "manual";
-  runtime.pendingCauses.delete(sessionId);
   const written = await appendReceipt(join(deps.stateDirectory, "context-log"), sessionId, {
     kind: "compact",
     trigger: cause,
