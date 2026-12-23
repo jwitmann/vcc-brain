@@ -12,17 +12,21 @@ import {
 
 import { failure, type Result, success } from "./utils.ts";
 
-// DSH-native plugin configuration. Unlike the opencode adapters (which parse
-// `ctx.options`), a Cordis Host plugin receives validated config as the
-// second `apply` argument, declared through an exported schemastery `Config`
-// schema (see dsh-repeat-tool-reminder for the precedent). To avoid a new
-// dependency before the port proves out, this module defines the config
-// shape, defaults, and fail-loud normalization in plain TypeScript; the
-// exported `Config` schema binding follows once `@deepseek-ai/schemastery`
-// is added to peer dependencies.
+// DSH plugin configuration. Unlike OpenCode's `ctx.options`, a Cordis
+// plugin receives `config:` overrides for its loader row (id-targeted
+// `cordis.patch.yml` `config:` or bundle config) as the second `apply`
+// argument. No schemastery `Config` schema is exported, so Cordis passes
+// the plain object to `apply`, which validates it with
+// `parseVccBrainConfig` (returning a Result, never throwing for bad shape
+// or ranges): on error `apply` warns once per activation via `context.logger.warn`
+// (`vcc-brain: ignoring invalid config: ...`) and falls back to
+// DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG. Per-project `<project>/.vcc-brain/config.json`
+// `contextManagement` overrides merge field-by-field over this base.
 //
-// Every feature defaults OFF: a plugin with no config behaves exactly like
-// the current preamble-only adapter.
+// The `contextManagement`, `brainUpdates`, and `preambleRefresh` master
+// switches and `contextManagement.pruneToolResults` all default OFF, so a
+// plugin with no config enables no proactive features (redact still
+// defaults on like other harnesses).
 
 export type ContextManagementConfig = {
   readonly enabled: boolean;
@@ -134,9 +138,14 @@ function readBlock(
   return success(section as Record<string, unknown>);
 }
 
-// Normalizes raw plugin config (the second `apply` argument) with defaults.
-// Absent blocks fall back to disabled defaults; wrong-typed values fail
-// loudly instead of running with unintended thresholds.
+// Normalizes raw plugin config (the second `apply` argument) into a
+// Result over built-in defaults. Absent blocks use built-in defaults;
+// a wrong-typed value or out-of-range number fails its block and the
+// `parseVccBrainConfig` Result rather than returning a partial config,
+// never throwing. `apply` handles that failure by warning once per
+// activation and using DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG, while
+// project-config merging merges
+// valid project blocks over base blocks via resolveProjectField.
 export function parseVccBrainConfig(input: unknown): Result<VccBrainDeepseekConfig, ConfigError> {
   const contextBlock = readBlock(input, "contextManagement");
   if (!contextBlock.ok) return contextBlock;

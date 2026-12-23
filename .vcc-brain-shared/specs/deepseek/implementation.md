@@ -18,7 +18,7 @@ A rendered partition failure is successful canonical Core output and is injected
 
 ## Configuration
 
-The plugin takes an optional second `apply` argument validated with defaults. Every feature defaults OFF; absent config behaves exactly like the preamble-only adapter:
+The plugin takes an optional second `apply` argument validated with defaults. The proactive master switches (`contextManagement.enabled`, `brainUpdates.enabled`, `preambleRefresh.enabled`, and `contextManagement.pruneToolResults`) all default `false` (`redact` defaults on); absent config enables no proactive features:
 
 - `contextManagement`: `enabled`, `ratio`, `hardCapTokens`, `keepRecentTurns`, `compactOnComplete`, `compactFloorTokens`, `pruneToolResults` (default `false`), `pruneThresholdRatio` (default `0.4`, in `(0, 1]`), `pruneFloorTokens` (default `16000`, non-negative). Compaction knobs match the opencode adapters' semantics; `keepRecentTurns` is parsed for compatibility but reserved (no `llm/stream` trim path exists, and host `pruneSession` has no keep-turns parameter). `pruneToolResults` / `pruneThresholdRatio` / `pruneFloorTokens` are DSH-specific active tool-result pruning knobs (see Context Management).
 - `brainUpdates`: `enabled`, `toolCallThreshold` (positive integer).
@@ -26,7 +26,7 @@ The plugin takes an optional second `apply` argument validated with defaults. Ev
 - `redact`: `enabled` (default true), `preset` (`llm` default; one of the `flare-redact` presets), `allows` (exact values never masked). Profile block merged over by the project file's top-level `redact`.
 - `agents`: per-agent `memoryContext` / `maintenance` switches plus `guidance` / `guidanceFiles`, with the `default` entry covering unnamed agents (shared core policy). Identity resolves from the live Agent: the session-creation `agentPreset` name when exposed, else the `subagent` / `main` class from origin, parent linkage, or fork lineage. Guidance files resolve against the session project directory per request; failures warn once per path and drop the file. Absent block or no match means the permissive default, so unconfigured assemblies are unchanged.
 
-Wrong-typed or out-of-range values (`ratio` outside `(0, 1]`, negative token counts) fail loudly at startup with a warning; the plugin falls back to all-disabled defaults.
+Wrong-typed or out-of-range values (`ratio` outside `(0, 1]`, negative token counts) fail `parseVccBrainConfig`'s Result validation rather than throwing; `apply` logs `vcc-brain: ignoring invalid config: ...` via `context.logger.warn` once per plugin activation and falls back to `DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG` (`contextManagement.enabled`, `brainUpdates.enabled`, and `preambleRefresh.enabled` `false`, `redact` on).
 
 ### Per-project override
 
