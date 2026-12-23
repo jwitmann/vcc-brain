@@ -1,6 +1,6 @@
 # Runtime Redaction
 
-Last Updated: December 15, 2026
+Last Updated: December 23, 2026
 
 No VCC Brain tool output ever places a machine-shaped secret into a model turn. Turns leave the machine; everything else is local. Scrubbing is render-time only: stores stay raw on disk, and every model-bound reply scrubs on the way out.
 
@@ -36,7 +36,7 @@ Surfaces, in merge order:
 
 - OpenCode: `vcc-brain.redact` in `opencode.json` (legacy `operator.redact` accepted), merged over by top-level `redact` in `<project>/.vcc-brain/config.json`.
 - Pi: `vcc-brain.redact` in the Pi settings file; no project file.
-- DeepSeek main bundle: profile `redact` merged over by the project file. The standalone tool-recall bundle resolves the project file over the defaults per call: profile-level redact does not reach it.
+- DeepSeek main bundle: profile `redact` merged over by the project file. The standalone recall bundle (`vcc-brain-tool-recall` loader row) resolves the project file over the defaults per call: profile-level `redact` does not reach it.
 - Codex and Claude Code: no harness-side setting. The whole surface is the top-level `redact` in `<project>/.vcc-brain/config.json`, read by the `preamble` command that renders the text they inject. A Tier-2 operator allowlisting a fixture key or diagnosing over-masking edits that file.
 - Helper excerpts resolve the project file per query over the defaults. `recall-cross query` and `recall-cross recall` scope it the same way: `--project-dir` when stated (the adapters pass it on both), else the helper's working directory.
 

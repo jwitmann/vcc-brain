@@ -222,6 +222,7 @@ test("tool parts name the call, cap input, and skip recall tools", () => {
     "vcc-brain-anchor",
     "vcc-brain-recall-session",
     "tool-recall",
+    "vcc-brain-tool-recall",
   ]) {
     expect(
       parseToolPart(JSON.stringify({ name, state: { status: "done", input: {} } })),

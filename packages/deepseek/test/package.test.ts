@@ -38,8 +38,37 @@ describe("DeepSeek adapter package", () => {
 
     expect(patch).toContain("id: vcc-brain");
     expect(patch).toContain("@jwitmann/vcc-brain-deepseek");
-    expect(patch).toContain("id: tool-recall");
+    expect(patch).toContain("id: vcc-brain-tool-recall");
     expect(patch).toContain("@jwitmann/vcc-brain-deepseek/tool");
+    expect(parseBundleRows(patch).map(row => row.id)).toEqual([
+      "vcc-brain",
+      "vcc-brain-tool-recall",
+    ]);
+  });
+
+  test("keeps both recall tool rows when VCC compaction also inserts tool-recall", async () => {
+    const patch = await readFile(resolve(packageDirectory, "cordis.patch.yml"), "utf8");
+    const brainRows = parseBundleRows(patch);
+    expect(new Set(brainRows.map(row => row.id)).size).toBe(brainRows.length);
+
+    const vccBundleRow = { id: "tool-recall", name: "dsh-compaction-vcc/tool" };
+    const profileRow = {
+      id: "tool-recall",
+      name: "file:///profile/node_modules/@deepseek-ai/dsh-compaction-basic/src/tool.js",
+    };
+    const layerOrders = [
+      [...brainRows, vccBundleRow],
+      [vccBundleRow, ...brainRows],
+      [...brainRows, vccBundleRow, profileRow],
+    ];
+
+    for (const rows of layerOrders) {
+      // Mirrors Cordis Group.update keying entries by options.id.
+      const byId = Object.fromEntries(rows.map(row => [row.id, row] as const));
+      expect(byId["vcc-brain-tool-recall"]?.name).toBe("@jwitmann/vcc-brain-deepseek/tool");
+      expect(byId["vcc-brain"]?.name).toBe("@jwitmann/vcc-brain-deepseek");
+      expect(Object.values(byId).some(row => row.id === "tool-recall")).toBe(true);
+    }
   });
 
   test("contributes a static VCC Brain indicator beside the composer readings", async () => {
@@ -356,6 +385,25 @@ type TestAssembly = {
 
 function createAgent(cwd: string): TestAgent {
   return { session: { header: { cwd } } };
+}
+
+function parseBundleRows(patch: string): Array<{ readonly id: string; readonly name: string }> {
+  const rows: Array<{ id: string; name: string }> = [];
+  const lines = patch.split("\n");
+  for (let index = 0; index < lines.length; index++) {
+    const idMatch = /^ {4}- id: (.+)$/.exec(lines[index] ?? "");
+    if (idMatch === null) continue;
+    const nameLine = (lines[index + 1] ?? "").trim();
+    if (!nameLine.startsWith("name:")) continue;
+    rows.push({
+      id: (idMatch[1] ?? "").replace(/^['"]|['"]$/g, ""),
+      name: nameLine
+        .slice("name:".length)
+        .trim()
+        .replace(/^['"]|['"]$/g, ""),
+    });
+  }
+  return rows;
 }
 
 function createRuntime(): {

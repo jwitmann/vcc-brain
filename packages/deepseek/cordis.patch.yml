@@ -1,5 +1,5 @@
 - insert:
     - id: vcc-brain
       name: "@jwitmann/vcc-brain-deepseek"
-    - id: tool-recall
+    - id: vcc-brain-tool-recall
       name: "@jwitmann/vcc-brain-deepseek/tool"

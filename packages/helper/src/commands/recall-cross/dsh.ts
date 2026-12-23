@@ -33,9 +33,10 @@ const NO_RECALL_TITLE = "[no-recall]";
 // Entries are the flat hyphenated tool names registered by
 // `packages/opencode-v2/src/tool.ts`, `packages/pi/src/context-handler.ts`,
 // `packages/pi/src/search-sessions.ts`, and the tool definitions in
-// `packages/deepseek/src/tool.ts`, plus the DeepSeek tool bundle's own row
-// name (`tool-recall`): a log that records the plugin row rather than the
-// tool name must skip it too. Over-skipping is the safe direction here.
+// `packages/deepseek/src/tool.ts`, plus the DeepSeek tool bundle's plugin
+// name (`tool-recall`) and loader row id (`vcc-brain-tool-recall`): a log
+// that records the plugin row rather than the tool name must skip it too.
+// Over-skipping is the safe direction here.
 // Shared with `opencode.ts` and `pi.ts`: the same tool names must never
 // re-enter the index from any harness, so the guard set lives here next to
 // the DSH ingest that first defined it.
@@ -48,6 +49,7 @@ export const RECALL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "vcc-brain-search-sessions",
   "vcc-brain-recall-session",
   "tool-recall",
+  "vcc-brain-tool-recall",
 ]);
 
 export class DshSessionError extends Data.TaggedError("DshSessionError")<{
