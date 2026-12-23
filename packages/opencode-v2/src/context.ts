@@ -1,8 +1,13 @@
 import { appendReceipt, type TrimReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
-  DEFAULT_RETENTION,
+  DEFAULT_GLOBAL_OMISSION_MAX_BYTES,
+  GLOBAL_OMISSION_SWEEP_INTERVAL_MS,
+  OMISSION_FULL_SWEEP_INTERVAL_MS,
+  type RetentionPolicy,
   pruneOmissions,
+  shouldRunOmissionSweep,
   storeOmissions,
+  sweepInactiveOmissions,
 } from "@jwitmann/vcc-brain-core/context/store";
 import { evaluateTrigger, exceedsThresholds } from "@jwitmann/vcc-brain-core/context/triggers";
 import { planTrimBatched, type TrimPlan } from "@jwitmann/vcc-brain-core/context/trim";
@@ -13,7 +18,7 @@ import {
 import type { Context } from "@opencode/plugin/promise/plugin";
 import { join } from "node:path";
 
-import { toTriggerConfig } from "./context-config.ts";
+import { toRetentionPolicy, toTriggerConfig } from "./context-config.ts";
 import { rememberSnapshot } from "./compaction-snapshot.ts";
 import {
   ensureRefusalReceipt,
@@ -25,6 +30,7 @@ import {
   shouldSuppressCompactionRequest,
   type ContextManagementDeps,
   type ContextRuntime,
+  type SessionRuntime,
 } from "./runtime.ts";
 
 // Registers the session "context" hook: estimate the request, evaluate the
@@ -92,7 +98,7 @@ export function registerContextHook(
       return;
     }
 
-    const trimResult = await trimRequest(sessionID, event.messages, deps);
+    const trimResult = await trimRequest(sessionID, event.messages, deps, runtime);
     for (const replacement of trimResult.plan.replacements) {
       const message = event.messages[replacement.messageIndex];
       if (message !== undefined) {
@@ -168,6 +174,7 @@ async function trimRequest(
   sessionID: string,
   messages: readonly RequestMessage[],
   deps: ContextManagementDeps,
+  runtime: ContextRuntime,
 ): Promise<TrimOutcome> {
   const batch = planTrimBatched(messages, { keepRecentTurns: deps.config.keepRecentTurns });
 
@@ -178,34 +185,93 @@ async function trimRequest(
   // context instead of failing the request. A failed whole-batch store
   // resolves nothing, so the build leaves every part intact.
   const ids = stored.ok ? stored.value.ids : new Map<string, string>();
-  const fresh = stored.ok ? stored.value.stored : new Set<string>();
+  const plan = batch.build(ids);
+  const measurement = batch.measure(ids);
 
-  // Bound per-session growth on the write path: a count-only sweep needs no
-  // payload stats. Pruning is best-effort hygiene, never fatal to the request.
-  if (stored.ok && stored.value.ids.size > DEFAULT_RETENTION.maxPayloads) {
-    await pruneOmissions(
-      omittedRoot,
+  if (stored.ok && !isContextStale(deps)) {
+    const freshIds = new Set<string>();
+    for (const key of stored.value.stored) {
+      const id = stored.value.ids.get(key);
+      if (id !== undefined) {
+        freshIds.add(id);
+      }
+    }
+    const session = sessionRuntime(runtime, sessionID);
+    await runOpenCodeOmissionRetention(
       sessionID,
-      {
-        maxAgeMs: null,
-        maxPayloads: DEFAULT_RETENTION.maxPayloads,
-        maxBytes: null,
-      },
+      omittedRoot,
+      deps,
+      session,
+      runtime,
+      freshIds,
       Date.now(),
-      null,
     );
   }
 
-  let omissionCount = 0;
-  let removedTokens = 0;
-  for (const request of batch.requests) {
-    if (fresh.has(request.key)) {
-      omissionCount += 1;
-      removedTokens += request.tokens;
-    }
-  }
+  return {
+    plan,
+    removedTokens: measurement.removedTokens,
+    omissionCount: measurement.omissionCount,
+  };
+}
 
-  return { plan: batch.build(ids), removedTokens, omissionCount };
+// Best-effort retention sweeps; index rows survive as tombstones so notices
+// re-emitted after pruning stay byte-identical. Protected IDs are this
+// batch's freshly stored IDs so new notices never start out pointing at a
+// file already deleted by the sweep that created them. Never gate on
+// ids.size because ids maps all-time assigned keys including tombstones.
+async function runOpenCodeOmissionRetention(
+  sessionID: string,
+  omittedRoot: string,
+  deps: ContextManagementDeps,
+  session: SessionRuntime,
+  runtime: ContextRuntime,
+  freshIds: ReadonlySet<string>,
+  now: number,
+): Promise<void> {
+  const policy = toRetentionPolicy(deps.config);
+  // Count-only sweep needs no stat and only runs when files were newly added.
+  if (policy.maxPayloads !== null && freshIds.size > 0) {
+    await pruneOmissions(
+      omittedRoot,
+      sessionID,
+      { maxAgeMs: null, maxPayloads: policy.maxPayloads, maxBytes: null },
+      now,
+      freshIds,
+    );
+  }
+  // A reload superseded this generation: never stamp shared throttle marks
+  // or run retired-policy sweeps for the live generation to inherit.
+  if (isContextStale(deps)) {
+    return;
+  }
+  if (
+    shouldRunOmissionSweep(session.lastOmissionFullSweepAt, now, OMISSION_FULL_SWEEP_INTERVAL_MS)
+  ) {
+    session.lastOmissionFullSweepAt = now;
+    await pruneOmissions(omittedRoot, sessionID, policy, now, freshIds);
+  }
+  if (isContextStale(deps)) {
+    return;
+  }
+  if (
+    shouldRunOmissionSweep(
+      runtime.lastGlobalOmissionSweepAt,
+      now,
+      GLOBAL_OMISSION_SWEEP_INTERVAL_MS,
+    )
+  ) {
+    runtime.lastGlobalOmissionSweepAt = now;
+    await sweepInactiveOmissions(
+      omittedRoot,
+      {
+        inactiveAgeMs: policy.maxAgeMs,
+        maxTotalBytes: DEFAULT_GLOBAL_OMISSION_MAX_BYTES,
+        excludedSessionIds: new Set([sessionID]),
+      },
+      now,
+    );
+  }
 }
 
 // Shaping ownership: an external compaction engine's presence yields our

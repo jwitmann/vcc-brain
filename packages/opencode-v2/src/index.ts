@@ -21,6 +21,7 @@ import { registerContextHook } from "./context.ts";
 import {
   DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
   parseContextManagementConfig,
+  toRetentionPolicy,
 } from "./context-config.ts";
 import {
   registerCompletionTrigger,
@@ -421,7 +422,11 @@ const VccBrainPlugin = Plugin.define({
           stateDirectory,
           redactPolicy: effectiveRedactPolicy,
         });
-        await registerPruneTool(context, { stateDirectory, redactPolicy: effectiveRedactPolicy });
+        await registerPruneTool(context, {
+          stateDirectory,
+          redactPolicy: effectiveRedactPolicy,
+          retentionPolicy: toRetentionPolicy(config),
+        });
         if (isShapingActive()) {
           await registerRecallTool(context, {
             stateDirectory,

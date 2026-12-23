@@ -91,21 +91,12 @@ them after a generous window. Audit-label-only impact.
 Shipped: causes stamped at request time, consumed with a ten-minute TTL,
 older entries label `manual`; entry always consumed once.
 
-### Bound the omission store — shipped
+### Bound the omission store — shipped (updated 2026-12-23)
 
-The per-session omission store under `~/.vcc-brain/state/omitted/` is
-append-only with no pruning, so long-lived sessions grow without bound.
-Direction: count/byte/age retention in core (`pruneOmissions` plus
-`DEFAULT_RETENTION`: 200 payloads, 32 MiB, 30 days), the count cap
-enforced automatically on every batch store, the full policy exposed
-through an `vcc-brain-prune` tool for the current session. Notices keep
-their content IDs after pruning; recovery of a pruned payload reports
-absence gracefully.
+The per-session omission store lives under `~/.vcc-brain/state/omitted/<sessionID>/`.
+Retention is bounded by configurable `B-1` defaults (`DEFAULT_RETENTION`: 30 days, 32 MiB, 2,000 live payloads) via `contextManagement` keys `omissionRetentionDays`, `omissionMaxBytes`, and `omissionMaxPayloads` (`null` disables a dimension). Automatic sweeps run on store (count-only plus throttled full sweep every 5 minutes), and OpenCode also runs a throttled cross-session sweep (24 hours) bounded by inactivity age and a 512 MiB global payload byte ceiling.
 
-Shipped: `pruneOmissions` (expired, over-count oldest-first, over-bytes
-newest kept; dangling index entries healed on sized sweeps), adapter
-auto-cap on the write path, `vcc-brain-prune` tool, `DEFAULT_RETENTION`
-as the single source for both.
+As of 2026-12-23, `index.jsonl` is append-only and never rewritten on prune: rows remain as tombstones after payload files are pruned, so re-trimming a key whose payload was pruned emits the byte-identical notice (never re-mints IDs) and `read_omitted` reports explicitly that the payload was pruned by retention limits. This supersedes the Oct 28 index-rewrite design; rationale is recorded in `docs/dev/decisions.md` (2026-12-23). Receipts are never pruned.
 
 ### Measure brain-reminder compliance — OPEN (standing)
 

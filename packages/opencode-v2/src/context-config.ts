@@ -1,6 +1,9 @@
-import { success, type Result } from "./utils.ts";
-import { readOptionBlock, readOptionBoolean, readOptionNumber } from "./options.ts";
+import { DEFAULT_RETENTION, type RetentionPolicy } from "@jwitmann/vcc-brain-core/context/store";
 import type { TriggerConfig } from "@jwitmann/vcc-brain-core/context/triggers";
+import { failure, success, type Result } from "./utils.ts";
+import { readOptionBlock, readOptionBoolean, readOptionNumber } from "./options.ts";
+
+const DAY_MS = 86_400_000;
 
 // Parses the vcc-brain.contextManagement block from ctx.options. Absent means
 // the defaults (disabled); a present block with a wrong-typed value is a
@@ -19,6 +22,9 @@ export type ContextManagementConfig = {
   readonly keepRecentTurns: number;
   readonly compactOnComplete: boolean;
   readonly compactFloorTokens: number;
+  readonly omissionRetentionDays: number | null;
+  readonly omissionMaxBytes: number | null;
+  readonly omissionMaxPayloads: number | null;
 };
 
 export const DEFAULT_CONTEXT_MANAGEMENT_CONFIG: ContextManagementConfig = {
@@ -28,6 +34,9 @@ export const DEFAULT_CONTEXT_MANAGEMENT_CONFIG: ContextManagementConfig = {
   keepRecentTurns: 3,
   compactOnComplete: true,
   compactFloorTokens: 32000,
+  omissionRetentionDays: DEFAULT_RETENTION.maxAgeMs / DAY_MS,
+  omissionMaxBytes: DEFAULT_RETENTION.maxBytes,
+  omissionMaxPayloads: DEFAULT_RETENTION.maxPayloads,
 };
 
 // Shared logic takes TriggerConfig; every adapter module converts through
@@ -91,6 +100,30 @@ export function parseContextManagementBlock(
   if (!keepRecentTurns.ok) return keepRecentTurns;
   if (!compactOnComplete.ok) return compactOnComplete;
   if (!compactFloorTokens.ok) return compactFloorTokens;
+  const omissionRetentionDays = readNullablePositiveNumber(
+    path,
+    block,
+    "omissionRetentionDays",
+    base.omissionRetentionDays,
+    false,
+  );
+  if (!omissionRetentionDays.ok) return omissionRetentionDays;
+  const omissionMaxBytes = readNullablePositiveNumber(
+    path,
+    block,
+    "omissionMaxBytes",
+    base.omissionMaxBytes,
+    true,
+  );
+  if (!omissionMaxBytes.ok) return omissionMaxBytes;
+  const omissionMaxPayloads = readNullablePositiveNumber(
+    path,
+    block,
+    "omissionMaxPayloads",
+    base.omissionMaxPayloads,
+    true,
+  );
+  if (!omissionMaxPayloads.ok) return omissionMaxPayloads;
 
   return success({
     enabled: enabled.value,
@@ -99,5 +132,49 @@ export function parseContextManagementBlock(
     keepRecentTurns: keepRecentTurns.value,
     compactOnComplete: compactOnComplete.value,
     compactFloorTokens: compactFloorTokens.value,
+    omissionRetentionDays: omissionRetentionDays.value,
+    omissionMaxBytes: omissionMaxBytes.value,
+    omissionMaxPayloads: omissionMaxPayloads.value,
   });
+}
+
+function readNullablePositiveNumber(
+  path: string,
+  block: Record<string, unknown>,
+  key: string,
+  base: number | null,
+  integer: boolean,
+): Result<number | null, ConfigError> {
+  const raw = block[key];
+  if (raw === undefined) {
+    return success(base);
+  }
+  if (raw === null) {
+    return success(null);
+  }
+  if (
+    typeof raw !== "number"
+    || !Number.isFinite(raw)
+    || raw <= 0
+    || (integer && !Number.isInteger(raw))
+  ) {
+    const kind = integer ? "integer" : "number";
+    return failure({
+      message: `The "${path}.${key}" option must be a positive ${kind} or null.`,
+    });
+  }
+  return success(raw);
+}
+
+export function toRetentionPolicy(
+  config: Pick<
+    ContextManagementConfig,
+    "omissionRetentionDays" | "omissionMaxBytes" | "omissionMaxPayloads"
+  >,
+): RetentionPolicy {
+  return {
+    maxAgeMs: config.omissionRetentionDays === null ? null : config.omissionRetentionDays * DAY_MS,
+    maxBytes: config.omissionMaxBytes,
+    maxPayloads: config.omissionMaxPayloads,
+  };
 }

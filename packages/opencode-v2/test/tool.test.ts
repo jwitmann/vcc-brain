@@ -1,4 +1,9 @@
-import { storeOmission } from "@jwitmann/vcc-brain-core/context/store";
+import {
+  DEFAULT_RETENTION,
+  pruneOmissions,
+  type RetentionPolicy,
+  storeOmission,
+} from "@jwitmann/vcc-brain-core/context/store";
 import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { vol } from "memfs";
 import { execFile } from "node:child_process";
@@ -114,17 +119,21 @@ test("rejects IDs outside the omission shape", async () => {
   expect(result.content).toBe("Invalid content ID: index.jsonl.");
 });
 
-async function addedPruneTool() {
+async function addedPruneTool(retentionPolicy: RetentionPolicy) {
   const editor = { namespace: vi.fn(), add: vi.fn() };
   const context = {
     tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
   } as never;
-  await registerPruneTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
+  await registerPruneTool(context, {
+    stateDirectory: STATE,
+    redactPolicy: DEFAULT_REDACT_POLICY,
+    retentionPolicy,
+  });
   return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
 }
 
 test("registers prune under a flat hyphenated name", async () => {
-  const { editor, tool } = await addedPruneTool();
+  const { editor, tool } = await addedPruneTool(DEFAULT_RETENTION);
 
   expect(editor.namespace).not.toHaveBeenCalled();
   expect(tool.name).toBe("vcc-brain-prune");
@@ -136,7 +145,7 @@ test("prunes the oldest payloads down to the requested cap", async () => {
   await storeOmission(`${STATE}/omitted`, SESSION, "toolu_1:output", "aaaa");
   await storeOmission(`${STATE}/omitted`, SESSION, "toolu_2:output", "bb");
   await storeOmission(`${STATE}/omitted`, SESSION, "toolu_3:output", "c");
-  const { tool } = await addedPruneTool();
+  const { tool } = await addedPruneTool(DEFAULT_RETENTION);
 
   const result = await tool.execute({ maxPayloads: 1 }, { sessionID: SESSION });
 
@@ -147,7 +156,7 @@ test("prunes the oldest payloads down to the requested cap", async () => {
 
 test("prune falls back to defaults on invalid inputs", async () => {
   await storeOmission(`${STATE}/omitted`, SESSION, "toolu_1:output", "a");
-  const { tool } = await addedPruneTool();
+  const { tool } = await addedPruneTool(DEFAULT_RETENTION);
 
   const result = await tool.execute(
     { maxAgeDays: -1, maxPayloads: "many", maxBytes: Number.NaN },
@@ -333,7 +342,11 @@ test("session tool names split into trim support and shaping surface", async () 
     stateDirectory: STATE,
     redactPolicy: DEFAULT_REDACT_POLICY,
   });
-  await registerPruneTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
+  await registerPruneTool(context, {
+    stateDirectory: STATE,
+    redactPolicy: DEFAULT_REDACT_POLICY,
+    retentionPolicy: DEFAULT_RETENTION,
+  });
   await registerRecallTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
   await registerSearchTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
   await registerAnchorTool(context, {
@@ -606,4 +619,57 @@ test("search masks secrets in hits but keeps the seq pointer", async () => {
 
   expect(result.content).not.toContain(SECRET);
   expect(result.content).toContain("(seq");
+});
+
+test("read_omitted distinguishes a pruned mapping from a never-stored ID", async () => {
+  const stored = await storeOmission(
+    `${STATE}/omitted`,
+    SESSION,
+    "toolu_prune:output",
+    "payload bytes",
+  );
+  expect(stored.ok).toBe(true);
+  await pruneOmissions(
+    `${STATE}/omitted`,
+    SESSION,
+    { maxAgeMs: 0, maxPayloads: null, maxBytes: null },
+    Date.now(),
+    null,
+  );
+
+  const { tool } = await addedTool();
+  const prunedReply = await tool.execute({ contentID: "omitted-001" }, { sessionID: SESSION });
+  expect(prunedReply.content).toContain("pruned by retention limits");
+  expect(prunedReply.content).toContain("omitted-001");
+  expect(prunedReply.content).not.toContain("No omitted content found");
+
+  const missingReply = await tool.execute({ contentID: "omitted-777" }, { sessionID: SESSION });
+  expect(missingReply.content).toBe("No omitted content found for Content ID: omitted-777");
+});
+
+test("prune no-arg defaults follow configured retentionPolicy while explicit 0 clears all", async () => {
+  await storeOmission(`${STATE}/omitted`, SESSION, "toolu_a:output", "aa");
+  await storeOmission(`${STATE}/omitted`, SESSION, "toolu_b:output", "bb");
+
+  const { tool: agedTool } = await addedPruneTool({
+    maxAgeMs: null,
+    maxPayloads: 1,
+    maxBytes: null,
+  });
+  const first = await agedTool.execute({}, { sessionID: SESSION });
+  // Count-only sweep skips stat (freedBytes reported 0 by design on count-only sweeps).
+  expect(first.content).toBe("Pruned 1 payload(s), freed 0 byte(s), 1 remaining.");
+
+  const { tool: manualTool } = await addedPruneTool({
+    maxAgeMs: null,
+    maxPayloads: null,
+    maxBytes: null,
+  });
+  // Config disables age/max-count, but explicit maxAgeDays: 0 still clears all.
+  const allPruned = await manualTool.execute({ maxAgeDays: 0 }, { sessionID: SESSION });
+  expect(allPruned.content).toBe("Pruned 1 payload(s), freed 2 byte(s), 0 remaining.");
+
+  // Explicit invalid age input on a null-age default falls back to null (no clear-all).
+  const noopPrune = await manualTool.execute({ maxAgeDays: "bad" }, { sessionID: SESSION });
+  expect(noopPrune.content).toBe("Pruned 0 payload(s), freed 0 byte(s), 0 remaining.");
 });

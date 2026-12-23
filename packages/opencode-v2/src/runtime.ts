@@ -71,10 +71,14 @@ export type SessionRuntime = {
   // process. In-memory like the rest: losing it only costs one redundant
   // rewrite.
   snapshotSeen: SnapshotSeen | null;
+  // In-memory per-process full-sweep throttle stamp; backfilled to null on reload.
+  lastOmissionFullSweepAt: number | null;
 };
 
 export type ContextRuntime = {
   readonly sessions: Map<string, SessionRuntime>;
+  // In-memory per-process cross-session sweep throttle stamp; backfilled to null on reload.
+  lastGlobalOmissionSweepAt: number | null;
   // Sessions that already logged a refusal; the Brain gate records one
   // refusal receipt per session, never one per request.
   readonly refusals: Set<string>;
@@ -176,6 +180,7 @@ export function isContextStale(deps: Pick<ContextManagementDeps, "isCurrent">): 
 export function createContextRuntime(): ContextRuntime {
   return {
     sessions: new Map(),
+    lastGlobalOmissionSweepAt: null,
     refusals: new Set(),
     reportedReceiptFailures: new Set(),
     hydrated: new Set(),
@@ -209,6 +214,10 @@ function readSharedRuntime(): ContextRuntime | null {
 export function sharedContextRuntime(): ContextRuntime {
   const existing = readSharedRuntime();
   if (existing !== null) {
+    const legacy = existing as unknown as { lastGlobalOmissionSweepAt?: number | null };
+    if (legacy.lastGlobalOmissionSweepAt === undefined) {
+      existing.lastGlobalOmissionSweepAt = null;
+    }
     return existing;
   }
   const created = createContextRuntime();
@@ -219,18 +228,21 @@ export function sharedContextRuntime(): ContextRuntime {
 export function sessionRuntime(runtime: ContextRuntime, sessionID: string): SessionRuntime {
   const existing = runtime.sessions.get(sessionID);
   if (existing !== undefined) {
-    // Backfill for sessions created before this field existed (a pinned
-    // globalThis runtime outlives a bundle upgrade): without it the
-    // suppression check would read undefined and throw on `.at`.
+    // Backfill fields added after this session's runtime was created: a
+    // pinned globalThis runtime outlives a bundle upgrade.
     const legacy = existing as unknown as {
       lastCompactionFailure?: unknown;
       snapshotSeen?: unknown;
+      lastOmissionFullSweepAt?: unknown;
     };
     if (legacy.lastCompactionFailure === undefined) {
       existing.lastCompactionFailure = null;
     }
     if (legacy.snapshotSeen === undefined) {
       existing.snapshotSeen = null;
+    }
+    if (legacy.lastOmissionFullSweepAt === undefined) {
+      existing.lastOmissionFullSweepAt = null;
     }
     return existing;
   }
@@ -249,6 +261,7 @@ export function sessionRuntime(runtime: ContextRuntime, sessionID: string): Sess
     preambleRefreshPending: false,
     brainUpdateActivity: EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
     snapshotSeen: null,
+    lastOmissionFullSweepAt: null,
   };
   runtime.sessions.set(sessionID, created);
   return created;

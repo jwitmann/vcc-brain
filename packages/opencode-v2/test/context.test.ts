@@ -1,4 +1,6 @@
 import { readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
+import { listOmissions, storeOmission } from "@jwitmann/vcc-brain-core/context/store";
+import { countTextTokens } from "@jwitmann/vcc-brain-core/context/tokens";
 import { fs, vol } from "memfs";
 import { beforeEach, expect, test, vi } from "vitest";
 
@@ -34,6 +36,9 @@ const CONFIG: ContextManagementConfig = {
   keepRecentTurns: 0,
   compactOnComplete: true,
   compactFloorTokens: 32000,
+  omissionRetentionDays: 30,
+  omissionMaxBytes: 32 * 1024 * 1024,
+  omissionMaxPayloads: 2000,
 };
 
 function contextHookFake(window: number | null) {
@@ -515,4 +520,318 @@ test("surfaces a failed trim receipt once and still applies the trim", async () 
   expect(resultPart.result.value).toContain("<tool-output-omission-notice>");
   expect(reportReceiptFailure).toHaveBeenCalledTimes(1);
   expect(reportReceiptFailure).toHaveBeenCalledWith(SESSION, "trim");
+});
+
+test("trim receipt counts total reduction and replaced parts including pre-existing keys", async () => {
+  await storeOmission(`${STATE}/omitted`, SESSION, "toolu_1:output", BIG_OUTPUT);
+
+  const { context, sessionHook } = contextHookFake(100000);
+  const requestCompaction = vi.fn();
+  registerContextHook(
+    context,
+    {
+      config: CONFIG,
+      stateDirectory: STATE,
+      isBrainAvailable: () => true,
+      reportReceiptFailure: () => undefined,
+      requestCompaction,
+    },
+    createContextRuntime(),
+  );
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  const extraCall = [
+    [{ type: "text", text: "read second report" }],
+    [{ type: "tool-call", id: "toolu_2", name: "read", input: { filePath: "/tmp/other.txt" } }],
+    [
+      {
+        type: "tool-result",
+        id: "toolu_2",
+        name: "read",
+        result: { type: "text", value: BIG_OUTPUT },
+      },
+    ],
+  ];
+  const event = fakeEvent(
+    [...readCall(), ...extraCall],
+    ["user", "assistant", "tool", "user", "assistant", "tool"],
+  );
+  await hook(event);
+
+  const notice1 = ((event.messages[2]?.content[0] ?? {}) as { result: { value: string } }).result
+    .value;
+  const notice2 = ((event.messages[5]?.content[0] ?? {}) as { result: { value: string } }).result
+    .value;
+  expect(notice1).toContain("omitted-001");
+  expect(notice2).toContain("omitted-002");
+
+  const receipts = await readReceipts(`${STATE}/context-log`, SESSION);
+  expect(receipts.ok).toBe(true);
+  if (!receipts.ok || receipts.value[0] === undefined) return;
+  const receipt = receipts.value[0];
+  expect(receipt.kind).toBe("trim");
+  if (receipt.kind !== "trim") return;
+  expect(receipt.omissions).toBe(2);
+  const expectedRemoved =
+    Math.max(0, countTextTokens(BIG_OUTPUT) - countTextTokens(notice1))
+    + Math.max(0, countTextTokens(BIG_OUTPUT) - countTextTokens(notice2));
+  expect(receipt.removed).toBe(expectedRemoved);
+});
+
+test("auto retention prunes old payloads to maxPayloads without dropping index rows or re-minting IDs", async () => {
+  for (let i = 1; i <= 3; i++) {
+    await storeOmission(`${STATE}/omitted`, SESSION, `toolu_old${i}:output`, BIG_OUTPUT);
+  }
+  const autoConfig: ContextManagementConfig = { ...CONFIG, omissionMaxPayloads: 3 };
+  const { context, sessionHook } = contextHookFake(100000);
+  registerContextHook(
+    context,
+    {
+      config: autoConfig,
+      stateDirectory: STATE,
+      isBrainAvailable: () => true,
+      reportReceiptFailure: () => undefined,
+      requestCompaction: () => undefined,
+    },
+    createContextRuntime(),
+  );
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  const partsOf = () => [
+    [{ type: "text", text: "start" }],
+    ...[1, 2, 3].flatMap(i => [
+      [{ type: "tool-call", id: `toolu_old${i}`, name: "read", input: { filePath: `/f${i}` } }],
+      [
+        {
+          type: "tool-result",
+          id: `toolu_old${i}`,
+          name: "read",
+          result: { type: "text", value: BIG_OUTPUT },
+        },
+      ],
+    ]),
+    [{ type: "tool-call", id: "toolu_fresh", name: "read", input: { filePath: "/new" } }],
+    [
+      {
+        type: "tool-result",
+        id: "toolu_fresh",
+        name: "read",
+        result: { type: "text", value: BIG_OUTPUT },
+      },
+    ],
+  ];
+  const roles = [
+    "user",
+    "assistant",
+    "tool",
+    "assistant",
+    "tool",
+    "assistant",
+    "tool",
+    "assistant",
+    "tool",
+  ];
+  const noticeAt = (messages: Array<{ content: unknown[] }>, index: number): string => {
+    const message = messages[index];
+    if (!message) throw new Error(`missing message ${index}`);
+    const part = message.content[0] as { result?: { value?: unknown } } | undefined;
+    if (!part?.result || typeof part.result.value !== "string") {
+      throw new Error(`missing result string at ${index}`);
+    }
+    return part.result.value;
+  };
+  const resultIndices = [2, 4, 6, 8];
+
+  const first = fakeEvent(partsOf(), roles);
+  await hook(first);
+  const firstNotices = resultIndices.map(idx => noticeAt(first.messages, idx));
+  for (const notice of firstNotices) {
+    expect(notice).toContain("<tool-output-omission-notice>");
+  }
+  expect(firstNotices[0]).toContain("omitted-001");
+  expect(firstNotices[3]).toContain("omitted-004");
+
+  // maxPayloads=3 and 4 live payloads with omitted-004 protected: omitted-001 unlinked.
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/omitted-001`)).toBe(false);
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/omitted-004`)).toBe(true);
+  const mappings = await listOmissions(`${STATE}/omitted`, SESSION);
+  expect(mappings.ok && mappings.value.length).toBe(4);
+
+  // Fresh host pass still carries original untrimmed outputs: notices stay byte-identical.
+  const second = fakeEvent(partsOf(), roles);
+  await hook(second);
+  const secondNotices = resultIndices.map(idx => noticeAt(second.messages, idx));
+  expect(secondNotices).toEqual(firstNotices);
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/omitted-001`)).toBe(false);
+});
+
+function setupRetentionHook(config: ContextManagementConfig) {
+  const { context, sessionHook } = contextHookFake(100000);
+  const runtime = createContextRuntime();
+  registerContextHook(
+    context,
+    {
+      config,
+      stateDirectory: STATE,
+      isBrainAvailable: () => true,
+      reportReceiptFailure: () => undefined,
+      requestCompaction: () => undefined,
+    },
+    runtime,
+  );
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+  return { hook, runtime };
+}
+
+test("full sweep byte cap prunes non-protected payloads and 5-minute throttle skips and resumes sweeps", async () => {
+  const seeded = await storeOmission(`${STATE}/omitted`, SESSION, "toolu_old:output", BIG_OUTPUT);
+  expect(seeded.ok).toBe(true);
+  const cfg: ContextManagementConfig = {
+    ...CONFIG,
+    omissionMaxBytes: 10_000,
+    omissionMaxPayloads: null,
+    omissionRetentionDays: null,
+  };
+  const { hook, runtime } = setupRetentionHook(cfg);
+
+  await hook(fakeEvent(readCall(), CALL_ROLES));
+  expect(sessionRuntime(runtime, SESSION).lastOmissionFullSweepAt).not.toBeNull();
+  // Seeded key was not freshly stored by this hook pass (unprotected); batch's fresh file was protected.
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/${seeded.ok ? seeded.value : ""}`)).toBe(false);
+
+  const secondSeed = await storeOmission(
+    `${STATE}/omitted`,
+    SESSION,
+    "toolu_old2:output",
+    BIG_OUTPUT,
+  );
+  expect(secondSeed.ok).toBe(true);
+  const secondId = secondSeed.ok ? secondSeed.value : "";
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/${secondId}`)).toBe(true);
+
+  // Within 5 minutes: full sweep skipped, secondSeed payload survives.
+  await hook(fakeEvent(readCall(), CALL_ROLES));
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/${secondId}`)).toBe(true);
+
+  // Past 5 minutes: full sweep runs again and evicts non-protected secondSeed payload.
+  sessionRuntime(runtime, SESSION).lastOmissionFullSweepAt = Date.now() - 10 * 60 * 1000;
+  await hook(fakeEvent(readCall(), CALL_ROLES));
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/${secondId}`)).toBe(false);
+});
+
+test("full sweep age cap via omissionRetentionDays prunes aged payloads and keeps fresh ones", async () => {
+  const seeded = await storeOmission(
+    `${STATE}/omitted`,
+    SESSION,
+    "toolu_aged:output",
+    "aged payload body",
+  );
+  expect(seeded.ok).toBe(true);
+  const agedId = seeded.ok ? seeded.value : "";
+  const agedPath = `${STATE}/omitted/${SESSION}/${agedId}`;
+  const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(agedPath, fortyDaysAgo, fortyDaysAgo);
+
+  const cfg: ContextManagementConfig = {
+    ...CONFIG,
+    omissionRetentionDays: 30,
+    omissionMaxBytes: null,
+    omissionMaxPayloads: null,
+  };
+  const { hook } = setupRetentionHook(cfg);
+  await hook(fakeEvent(readCall(), CALL_ROLES));
+
+  expect(fs.existsSync(agedPath)).toBe(false);
+  const mappings = await listOmissions(`${STATE}/omitted`, SESSION);
+  expect(mappings.ok && mappings.value.length).toBe(2);
+  const freshIds = mappings.ok
+    ? mappings.value.map(entry => entry.id).filter(id => id !== agedId)
+    : [];
+  for (const id of freshIds) {
+    expect(fs.existsSync(`${STATE}/omitted/${SESSION}/${id}`)).toBe(true);
+  }
+});
+
+test("cross-session sweep runs on first store, cleans expired other sessions, and is throttled 24h", async () => {
+  await storeOmission(`${STATE}/omitted`, "ses_expired_other", [
+    { key: "k1", content: "expired session payload" },
+  ]);
+  const oldPath = `${STATE}/omitted/ses_expired_other/omitted-001`;
+  const oldIndex = `${STATE}/omitted/ses_expired_other/index.jsonl`;
+  const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(oldPath, fortyDaysAgo, fortyDaysAgo);
+  fs.utimesSync(oldIndex, fortyDaysAgo, fortyDaysAgo);
+
+  const cfg: ContextManagementConfig = {
+    ...CONFIG,
+    omissionRetentionDays: 30,
+    omissionMaxBytes: null,
+    omissionMaxPayloads: null,
+  };
+  const { hook, runtime } = setupRetentionHook(cfg);
+  await hook(fakeEvent(readCall(), CALL_ROLES));
+
+  expect(fs.existsSync(oldPath)).toBe(false);
+  expect(fs.existsSync(oldIndex)).toBe(true);
+  const mappings = await listOmissions(`${STATE}/omitted`, SESSION);
+  expect(mappings.ok && mappings.value.length).toBe(1);
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/omitted-001`)).toBe(true);
+  const firstGlobal = runtime.lastGlobalOmissionSweepAt;
+  expect(firstGlobal).not.toBeNull();
+
+  await storeOmission(`${STATE}/omitted`, "ses_second_expired", [
+    { key: "k1", content: "second expired" },
+  ]);
+  const secondOld = `${STATE}/omitted/ses_second_expired/omitted-001`;
+  fs.utimesSync(secondOld, fortyDaysAgo, fortyDaysAgo);
+  fs.utimesSync(`${STATE}/omitted/ses_second_expired/index.jsonl`, fortyDaysAgo, fortyDaysAgo);
+  await hook(fakeEvent(readCall(), CALL_ROLES));
+  expect(runtime.lastGlobalOmissionSweepAt).toBe(firstGlobal);
+  expect(fs.existsSync(secondOld)).toBe(true);
+
+  runtime.lastGlobalOmissionSweepAt = (firstGlobal ?? 0) - 25 * 60 * 60 * 1000;
+  await hook(fakeEvent(readCall(), CALL_ROLES));
+  expect(fs.existsSync(secondOld)).toBe(false);
+});
+
+test("generation superseded during storeOmissions never runs sweeps or touches shared throttle stamps", async () => {
+  await storeOmission(`${STATE}/omitted`, SESSION, "toolu_keep:output", BIG_OUTPUT);
+  const cfg: ContextManagementConfig = {
+    ...CONFIG,
+    omissionMaxBytes: 100,
+    omissionMaxPayloads: 1,
+    omissionRetentionDays: 1,
+  };
+  const { context, sessionHook } = contextHookFake(100000);
+  const runtime = createContextRuntime();
+  let checks = 0;
+  registerContextHook(
+    context,
+    {
+      config: cfg,
+      stateDirectory: STATE,
+      isBrainAvailable: () => true,
+      isShapingActive: () => false,
+      isCurrent: () => {
+        checks += 1;
+        // With shaping off: entry check (call 1) passes; post-store check (call 2) sees superseded generation.
+        return checks === 1;
+      },
+      reportReceiptFailure: () => undefined,
+      requestCompaction: () => undefined,
+    },
+    runtime,
+  );
+  const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
+
+  await hook(fakeEvent(readCall(), CALL_ROLES));
+  // storeOmissions completed (2 rows), but retention was skipped before sweeping:
+  // pre-seeded omitted-001 (unprotected by freshIds, byte cap 100) survives on disk
+  // and no shared throttle stamps were burned.
+  const mappings = await listOmissions(`${STATE}/omitted`, SESSION);
+  expect(mappings.ok && mappings.value.length).toBe(2);
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/omitted-001`)).toBe(true);
+  expect(fs.existsSync(`${STATE}/omitted/${SESSION}/omitted-002`)).toBe(true);
+  expect(runtime.lastGlobalOmissionSweepAt).toBeNull();
+  expect(sessionRuntime(runtime, SESSION).lastOmissionFullSweepAt).toBeNull();
 });

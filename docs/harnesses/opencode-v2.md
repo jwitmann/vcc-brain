@@ -92,7 +92,10 @@ Alternative: organization-wide defaults through the `plugins` entry's `options` 
             "hardCapTokens": 250000,
             "keepRecentTurns": 3,
             "compactOnComplete": true,
-            "compactFloorTokens": 32000
+            "compactFloorTokens": 32000,
+            "omissionRetentionDays": 30,
+            "omissionMaxBytes": 33554432,
+            "omissionMaxPayloads": 2000
           }
         }
       }
@@ -107,6 +110,9 @@ Alternative: organization-wide defaults through the `plugins` entry's `options` 
 - `keepRecentTurns`: the most recent assistant turns are never trimmed.
 - `compactOnComplete`: call for a host compaction at the end of successful runs — the call only; the active engine performs the summary.
 - `compactFloorTokens`: skip end-of-run compaction below this size; small sessions gain nothing from it.
+- `omissionRetentionDays`: positive number of days for maximum age of retained omitted payloads (default `30`). Set `null` to disable age-based eviction; `0` is invalid.
+- `omissionMaxBytes`: positive integer maximum total live omitted payload bytes per session (default `33554432`, 32 MiB), oldest evicted first. Set `null` to disable; `0` is invalid.
+- `omissionMaxPayloads`: positive integer maximum live omitted payload files kept per session (default `2000`) as an inode guard. Set `null` to disable; `0` is invalid.
 
 #### What it leaves behind
 
@@ -117,13 +123,15 @@ trim trigger=hard-cap tokens=20206 removed=8305 omissions=1
 compact trigger=task-complete summarized=11951
 ```
 
+`trim` receipts record `tokens` as the pre-trim context estimate, and `removed` / `omissions` as the total tokens removed and replaced part count across all replacements applied on that request.
+
 Compact receipts name their cause: the firing trigger, or `manual` for compactions you (or the host) initiated. Refusals look like `refusal reason=brain-unavailable`.
 
-Trimmed payloads live as plain files under `~/.vcc-brain/state/omitted/<sessionID>/<contentID>`, with an index per session. These are operational state, not Brain documents: never cataloged, safe to delete when the session is done with.
+Trimmed payloads live as plain files under `~/.vcc-brain/state/omitted/<sessionID>/<contentID>`, with an append-only `index.jsonl` mapping `key` to `contentID` per session. Pruning deletes payload files only and never rewrites `index.jsonl`, so a key always keeps its `contentID` and re-trimming after pruning re-emits the byte-identical notice without rewriting files. Old `index.jsonl` rows stay as tiny tombstones so content IDs never recycle. Defaults are 30 days, 32 MiB, and 2,000 live payloads, plus cross-session cleanup of payloads in sessions inactive over `omissionRetentionDays` and a 512 MiB global payload byte ceiling. These are operational state, not Brain documents: never cataloged, safe to delete when the session is done with.
 
 #### Recovering trimmed content
 
-A notice in place of trimmed output names a content ID. In the same session, ask the agent to call `vcc-brain-read_omitted` with that ID — or call it yourself with the ID from the receipt log. IDs from other sessions do not resolve; re-trimming a session reuses the same IDs.
+A notice in place of trimmed output names a content ID. In the same session, ask the agent to call `vcc-brain-read_omitted` with that ID — or call it yourself with the ID from the receipt log. IDs from other sessions do not resolve; re-trimming a session reuses the same IDs. When retention prunes a payload file, its notice keeps its ID and `vcc-brain-read_omitted` replies that the payload was pruned by retention limits and to re-read the file or re-run the command (distinct from the not-found reply for an ID never stored). `vcc-brain-prune` prunes on demand using your configured limits when called with no arguments; passing `maxAgeDays: 0` clears unprotected payloads immediately.
 
 Checkpoints are a separate mechanism with their own recovery tools (`vcc-brain-recall`, `vcc-brain-search`); see the implementation spec for the contract.
 

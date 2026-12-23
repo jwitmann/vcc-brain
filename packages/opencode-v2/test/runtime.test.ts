@@ -238,3 +238,39 @@ test("shared runtime is pinned to globalThis so a module reload keeps it", () =>
     (globalThis as unknown as { __vccBrainContextRuntime: unknown }).__vccBrainContextRuntime,
   ).toBe(runtime);
 });
+
+test("sessionRuntime initializes and backfills lastOmissionFullSweepAt", () => {
+  const runtime = createContextRuntime();
+  const session = sessionRuntime(runtime, "ses_sweep");
+  expect(session.lastOmissionFullSweepAt).toBeNull();
+
+  (session as { lastOmissionFullSweepAt?: number | null }).lastOmissionFullSweepAt = undefined;
+  expect(sessionRuntime(runtime, "ses_sweep").lastOmissionFullSweepAt).toBeNull();
+
+  expect(runtime.lastGlobalOmissionSweepAt).toBeNull();
+});
+
+test("sharedContextRuntime backfills lastGlobalOmissionSweepAt on a pinned legacy runtime", () => {
+  const key = "__vccBrainContextRuntime";
+  const shared = globalThis as Record<string, unknown>;
+  const hadOwn = Object.prototype.hasOwnProperty.call(shared, key);
+  const previous = shared[key];
+  try {
+    shared[key] = {
+      sessions: new Map(),
+      refusals: new Set(),
+      reportedReceiptFailures: new Set(),
+      hydrated: new Set(),
+      pendingCauses: new Map(),
+      pendingAnchors: new Map(),
+    };
+    const runtime = sharedContextRuntime();
+    expect(runtime.lastGlobalOmissionSweepAt).toBeNull();
+  } finally {
+    if (hadOwn) {
+      shared[key] = previous;
+    } else {
+      delete shared[key];
+    }
+  }
+});

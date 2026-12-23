@@ -2,7 +2,12 @@ import { join } from "node:path";
 import { InvalidSearchPatternError } from "@jwitmann/vcc-brain-core/context/search";
 import { anchorClear } from "@jwitmann/vcc-brain-core/context/anchor";
 import {
-  DEFAULT_RETENTION,
+  missingOmissionMessage,
+  prunedOmissionMessage,
+} from "@jwitmann/vcc-brain-core/context/notices";
+import {
+  hasOmissionMapping,
+  type RetentionPolicy,
   pruneOmissions,
   readOmission,
 } from "@jwitmann/vcc-brain-core/context/store";
@@ -109,14 +114,23 @@ export async function registerReadOmittedTool(
         if (!stored.ok) {
           return { content: `Could not read omitted content for Content ID: ${contentID}.` };
         }
+        let text = stored.value;
+        if (text === null) {
+          const mapping = await hasOmissionMapping(
+            join(deps.stateDirectory, "omitted"),
+            toolContext.sessionID,
+            contentID,
+          );
+          text =
+            mapping.ok && mapping.value
+              ? prunedOmissionMessage(contentID)
+              : missingOmissionMessage(contentID);
+        }
         // Scrubbed, not verbatim: tool results enter turns, and turns
         // leave the machine. No vcc-brain tool output ever places a
         // secret into a turn; secrets are retrievable outside our tools.
         return {
-          content: scrubToolContent(
-            stored.value ?? `No omitted content found for Content ID: ${contentID}`,
-            deps.redactPolicy,
-          ),
+          content: scrubToolContent(text, deps.redactPolicy),
         };
       },
     });
@@ -129,7 +143,11 @@ export async function registerReadOmittedTool(
 // recoverable through vcc-brain-read_omitted only while retained; receipts
 // keep their content IDs regardless, and pruning never touches receipts.
 // Flat hyphenated name, same as the other tools (see above).
-export async function registerPruneTool(context: Context, deps: ReadOmittedDeps): Promise<void> {
+export type PruneToolDeps = ReadOmittedDeps & {
+  readonly retentionPolicy: RetentionPolicy;
+};
+
+export async function registerPruneTool(context: Context, deps: PruneToolDeps): Promise<void> {
   await context.tool.transform(editor => {
     editor.add({
       name: "vcc-brain-prune",
@@ -138,34 +156,35 @@ export async function registerPruneTool(context: Context, deps: ReadOmittedDeps)
       description:
         "Prune the current session's omitted tool output store "
         + "by age, count, and size. Recover pruned payloads first if they are "
-        + "still needed: pruning deletes the files vcc-brain-read_omitted serves.",
+        + "still needed: pruning deletes the files vcc-brain-read_omitted serves. "
+        + "Omitted limits default to the configured contextManagement omission retention policy. "
+        + "After pruning, read_omitted reports pruned handles.",
       input: {
         type: "object",
         properties: {
           maxAgeDays: {
             type: "number",
-            description: "Drop payloads older than this many days.",
+            description:
+              "Drop payloads older than this many days (0 drops all unprotected payloads). Omit to use configured omissionRetentionDays.",
           },
           maxPayloads: {
             type: "number",
-            description: "Keep at most this many payloads, newest first.",
+            description:
+              "Keep at most this many live payloads, newest first. Omit to use configured omissionMaxPayloads.",
           },
           maxBytes: {
             type: "number",
-            description: "Keep at most this many payload bytes, newest first.",
+            description:
+              "Keep at most this many live payload bytes, newest first. Omit to use configured omissionMaxBytes.",
           },
         },
       },
       execute: async (input, toolContext) => {
-        const options = asPruneOptions(input);
+        const policy = asPrunePolicy(input, deps.retentionPolicy);
         const pruned = await pruneOmissions(
           join(deps.stateDirectory, "omitted"),
           toolContext.sessionID,
-          {
-            maxAgeMs: options.maxAgeDays * 24 * 60 * 60 * 1000,
-            maxPayloads: options.maxPayloads,
-            maxBytes: options.maxBytes,
-          },
+          policy,
           Date.now(),
           null,
         );
@@ -183,24 +202,32 @@ export async function registerPruneTool(context: Context, deps: ReadOmittedDeps)
   });
 }
 
-function asPruneOptions(input: unknown): {
-  readonly maxAgeDays: number;
-  readonly maxPayloads: number;
-  readonly maxBytes: number;
-} {
-  const record = typeof input === "object" && input !== null ? input : {};
+const DAY_MS = 86_400_000;
+
+function asPrunePolicy(input: unknown, defaults: RetentionPolicy): RetentionPolicy {
+  const record =
+    typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
+  const days = resolveNonNegative(
+    record,
+    "maxAgeDays",
+    defaults.maxAgeMs === null ? null : defaults.maxAgeMs / DAY_MS,
+  );
   return {
-    maxAgeDays: readNonNegativeNumber(record, "maxAgeDays", DEFAULT_RETENTION.maxAgeMs / 86400000),
-    maxPayloads: readNonNegativeNumber(record, "maxPayloads", DEFAULT_RETENTION.maxPayloads),
-    maxBytes: readNonNegativeNumber(record, "maxBytes", DEFAULT_RETENTION.maxBytes),
+    maxAgeMs: days === null ? null : days * DAY_MS,
+    maxPayloads: resolveNonNegative(record, "maxPayloads", defaults.maxPayloads),
+    maxBytes: resolveNonNegative(record, "maxBytes", defaults.maxBytes),
   };
 }
 
-function readNonNegativeNumber(record: object, key: string, fallback: number): number {
+function resolveNonNegative(
+  record: Record<string, unknown>,
+  key: string,
+  fallback: number | null,
+): number | null {
   if (!(key in record)) {
     return fallback;
   }
-  const value = (record as Record<string, unknown>)[key];
+  const value = record[key];
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 

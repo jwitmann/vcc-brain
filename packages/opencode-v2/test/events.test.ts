@@ -31,12 +31,14 @@ const STATE = "/home/.vcc-brain/state";
 
 const CONFIG: ContextManagementConfig = {
   enabled: true,
-  mode: "full",
   ratio: 0.8,
   hardCapTokens: 250000,
   keepRecentTurns: 3,
   compactOnComplete: true,
   compactFloorTokens: 32000,
+  omissionRetentionDays: 30,
+  omissionMaxBytes: 32 * 1024 * 1024,
+  omissionMaxPayloads: 2000,
 };
 
 const STEP_TOKENS = {
