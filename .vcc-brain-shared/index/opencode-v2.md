@@ -28,13 +28,13 @@ read_if: Working in packages/opencode-v2 or changing OpenCode V2 preamble inject
 - `preamble.ts` — Core-backed immutable per-session preamble loading and caching
 - `agent-config.ts` — Adapter-idiom façade over the shared core agents contract: option/block parsing and single-key resolution
 - `guidance.ts` — Setup-time agent guidance file loading and tagged section composition
-- `tool.ts` — Same-session recall/search/restore and cross-session tools with per-call policy scrubbing
-- `compaction.ts`, `compaction-compiler.ts`, `compaction-snapshot.ts` — Compaction hook, checkpoint compiler config, and snapshot recall/search with pre-truncation scrubbing
+- `tool.ts` — Omission restore/prune tools, task anchor tool, and cross-session tools (no per-session checkpoint recall/search tools) with policy scrubbing on model-bound replies
+- `compaction.ts` — Prompt-shaped backstop compaction hook (`buildCompactionPrompt` instructions plus anchor consume and `shaped` receipts; never overrides `event.result`)
 - `refresh.ts`, `refresh-config.ts`, `brain-updates.ts`, `brain-updates-config.ts` — Preamble refresh and brain-update reminder with required policy fingerprinting
 - `context.ts`, `context-config.ts`, `options.ts` — Context hook deps, context management config, and shared option parsing
 - `project-config.ts` — Project file config loading, including the merged `redact` block
 - `redact-config.ts` — Adapter-idiom façade over the shared core `redact` block parser
-- `events.ts`, `runtime.ts`, `anchor.ts`, `provider-detect.ts` — Event wiring, runtime state, task anchor resume, and provider detection
+- `events.ts`, `runtime.ts`, `anchor.ts`, `provider-detect.ts` — Event wiring, runtime state, task anchor consume, and identity/tool-only external compaction engine detection (never path-based)
 - `tui.tsx` — RPC status client, connecting/readiness and partition UI, idle refresh, and notification listener
 - `utils.ts` — Generic result type and constructors
 
@@ -46,7 +46,7 @@ read_if: Working in packages/opencode-v2 or changing OpenCode V2 preamble inject
 - `commands.test.ts` — User-command preservation, instruction content, and prompt admission coverage
 - `preamble.test.ts` — Session immutability and policy-flip cache invalidation coverage
 - `tool.test.ts` — Same-session and cross-session tool output masking coverage
-- `compaction.test.ts`, `compaction-compiler.test.ts`, `compaction-snapshot.test.ts` — Compaction override, checkpoint compiler config, and snapshot recall/search masking coverage
+- `compaction.test.ts` — Shaped-only backstop compaction prompt, anchor consumption, receipt attribution, and no-snapshot coverage
 - `redact-config.test.ts`, `project-config.test.ts`, `project-config-setup.test.ts` — Adapter-idiom `redact`/project parsing coverage
 - `tui.test.ts` — Status display, slot registration, toasts, and idle refresh coverage
 

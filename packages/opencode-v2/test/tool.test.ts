@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import {
   DEFAULT_RETENTION,
   pruneOmissions,
@@ -6,23 +7,18 @@ import {
 } from "@jwitmann/vcc-brain-core/context/store";
 import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { vol } from "memfs";
-import { execFile } from "node:child_process";
 import { beforeEach, expect, test, vi } from "vitest";
-
-import { writeCompactionSnapshot } from "../src/compaction-snapshot.ts";
+import { createContextRuntime } from "../src/runtime.ts";
 import {
   CONTEXT_MANAGEMENT_TOOL_NAMES,
-  SHAPING_TOOL_NAMES,
-  TRIM_TOOL_NAMES,
   registerAnchorTool,
   registerPruneTool,
   registerReadOmittedTool,
   registerRecallSessionTool,
-  registerRecallTool,
   registerSearchSessionsTool,
-  registerSearchTool,
+  SHAPING_TOOL_NAMES,
+  TRIM_TOOL_NAMES,
 } from "../src/tool.ts";
-import { createContextRuntime } from "../src/runtime.ts";
 
 vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
 
@@ -75,7 +71,10 @@ test("registers under a flat hyphenated name", async () => {
   expect(editor.namespace).not.toHaveBeenCalled();
   expect(tool.name).toBe("vcc-brain-read_omitted");
   expect(tool.options).toEqual({ codemode: false });
-  expect(tool.description).toContain("omitted by VCC Brain trimming or compaction");
+  expect(tool.description.split(".")[0]).toBe(
+    "Read original tool output content omitted by VCC Brain trimming",
+  );
+  expect(tool.description).not.toContain("snapshot of previously");
 });
 
 test("retrieves a stored payload by content ID", async () => {
@@ -166,36 +165,6 @@ test("prune falls back to defaults on invalid inputs", async () => {
   expect(result.content).toBe("Pruned 0 payload(s), freed 0 byte(s), 1 remaining.");
 });
 
-const SNAPSHOT_MESSAGES = [
-  { id: "m1", role: "user", content: [{ type: "text", text: "please fix the login bug" }] },
-  {
-    id: "m2",
-    role: "assistant",
-    content: [{ type: "tool-call", id: "t1", name: "read", input: { file_path: "auth.js" } }],
-  },
-  {
-    id: "m3",
-    role: "tool",
-    content: [
-      {
-        type: "tool-result",
-        id: "t1",
-        name: "read",
-        result: { type: "text", value: "file contents line one" },
-      },
-    ],
-  },
-];
-
-async function addedRecallTool(redactPolicy = DEFAULT_REDACT_POLICY) {
-  const editor = { namespace: vi.fn(), add: vi.fn() };
-  const context = {
-    tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
-  } as never;
-  await registerRecallTool(context, { stateDirectory: STATE, redactPolicy });
-  return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
-}
-
 async function addedAnchorTool() {
   const editor = { namespace: vi.fn(), add: vi.fn() };
   const context = {
@@ -240,99 +209,6 @@ test("anchor stages and clears through the tool", async () => {
   expect(cleared.content).toBe("Task anchor cleared.");
 });
 
-async function addedSearchTool(redactPolicy = DEFAULT_REDACT_POLICY) {
-  const editor = { namespace: vi.fn(), add: vi.fn() };
-  const context = {
-    tool: { transform: vi.fn(async (callback: (editor: unknown) => void) => callback(editor)) },
-  } as never;
-  await registerSearchTool(context, { stateDirectory: STATE, redactPolicy });
-  return { editor, tool: editor.add.mock.calls[0]?.[0] as AddedTool };
-}
-
-async function seedSnapshot(): Promise<void> {
-  const written = await writeCompactionSnapshot(
-    `${STATE}/context-snapshot`,
-    SESSION,
-    SNAPSHOT_MESSAGES,
-    "2026-11-20T00:00:00Z",
-  );
-  expect(written.ok).toBe(true);
-}
-
-test("recall restores snapshot content by seq selection", async () => {
-  await seedSnapshot();
-  const { tool } = await addedRecallTool();
-
-  const result = await tool.execute({ type: "seq", id: "1-2" }, { sessionID: SESSION });
-
-  expect(result.content).toContain("**vcc-brain-recall seq 1-2**");
-  expect(result.content).toContain("please fix the login bug");
-  expect(result.content).toContain("[tool-call read]");
-});
-
-test("recall resolves result and checkpoint references", async () => {
-  await seedSnapshot();
-  const { tool } = await addedRecallTool();
-
-  const resultRef = await tool.execute({ type: "result", id: "result 3" }, { sessionID: SESSION });
-  expect(resultRef.content).toContain("file contents line one");
-
-  const missing = await tool.execute({ type: "result", id: "result 99" }, { sessionID: SESSION });
-  expect(missing.content).toContain("not found in this session");
-});
-
-test("recall hands a foreign checkpoint to the owning engine", async () => {
-  // Foreign header but no checkpoint tags our detector can serve: recall
-  // must route to the owning engine instead of reporting zero checkpoints.
-  const written = await writeCompactionSnapshot(
-    `${STATE}/context-snapshot`,
-    SESSION,
-    [
-      {
-        id: "m1",
-        role: "user",
-        content: [
-          {
-            type: "text",
-            text: "[other-vcc-compaction rev-9: 4 messages -> 1 entries]\n\ndistant summary without tags",
-          },
-        ],
-      },
-    ],
-    "2026-11-20T00:00:00Z",
-  );
-  expect(written.ok).toBe(true);
-  const { tool } = await addedRecallTool();
-
-  const result = await tool.execute({ type: "checkpoint", id: "1" }, { sessionID: SESSION });
-
-  expect(result.content).toContain("[other-vcc-compaction rev-9: 4 messages -> 1 entries]");
-  expect(result.content).toContain("owning engine's recall tool");
-});
-
-test("recall registers under a flat hyphenated name", async () => {
-  const { editor, tool } = await addedRecallTool();
-
-  expect(editor.namespace).not.toHaveBeenCalled();
-  expect(tool.name).toBe("vcc-brain-recall");
-  expect(tool.options).toEqual({ codemode: false });
-});
-
-test("recall description routes other sessions to recall-session", async () => {
-  const { tool } = await addedRecallTool();
-
-  expect(tool.description).toContain("THIS session");
-  expect(tool.description).toContain("vcc-brain-recall-session (not this tool)");
-});
-
-test("search registers under a flat hyphenated name", async () => {
-  const { editor, tool } = await addedSearchTool();
-
-  expect(editor.namespace).not.toHaveBeenCalled();
-  expect(tool.name).toBe("vcc-brain-search");
-  expect(tool.options).toEqual({ codemode: false });
-});
-
 test("session tool names split into trim support and shaping surface", async () => {
   const editor = { namespace: vi.fn(), add: vi.fn(), remove: vi.fn() };
   const context = {
@@ -347,8 +223,8 @@ test("session tool names split into trim support and shaping surface", async () 
     redactPolicy: DEFAULT_REDACT_POLICY,
     retentionPolicy: DEFAULT_RETENTION,
   });
-  await registerRecallTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
-  await registerSearchTool(context, { stateDirectory: STATE, redactPolicy: DEFAULT_REDACT_POLICY });
+  expect(SHAPING_TOOL_NAMES).toEqual(["vcc-brain-anchor"]);
+  expect(TRIM_TOOL_NAMES).toEqual(["vcc-brain-read_omitted", "vcc-brain-prune"]);
   await registerAnchorTool(context, {
     stateDirectory: STATE,
     redactPolicy: DEFAULT_REDACT_POLICY,
@@ -360,51 +236,11 @@ test("session tool names split into trim support and shaping surface", async () 
   // stand-down removes the tail, never the trim tools.
   expect(names).toEqual([...TRIM_TOOL_NAMES, ...SHAPING_TOOL_NAMES]);
   expect(names).toEqual([...CONTEXT_MANAGEMENT_TOOL_NAMES]);
-});
-
-test("recall validates input and reports a missing snapshot", async () => {
-  const { tool } = await addedRecallTool();
-
-  expect((await tool.execute({}, { sessionID: SESSION })).content).toBe(
-    "Missing or invalid input: type must be one of seq, result, checkpoint.",
-  );
-  expect((await tool.execute({ type: "seq", id: " " }, { sessionID: SESSION })).content).toBe(
-    "Missing required input: id.",
-  );
-  expect((await tool.execute({ type: "seq", id: "1" }, { sessionID: SESSION })).content).toBe(
-    "No compaction snapshot yet for this session. Recall is available after the first compaction.",
-  );
-
-  const unsafe = await tool.execute({ type: "seq", id: "1" }, { sessionID: "../evil" });
-  expect(unsafe.content).toBe("Could not read compaction snapshot for this session.");
-});
-
-test("search finds snapshot content with recall pointers", async () => {
-  await seedSnapshot();
-  const { tool } = await addedSearchTool();
-
-  const result = await tool.execute({ pattern: "login" }, { sessionID: SESSION });
-
-  expect(result.content).toContain("**vcc-brain-search login**");
-  expect(result.content).toContain("[seq 1");
-  expect(result.content).toContain("use recall");
-});
-
-test("search validates input and reports a missing snapshot", async () => {
-  const { tool } = await addedSearchTool();
-
-  expect((await tool.execute({}, { sessionID: SESSION })).content).toBe(
-    "Missing required input: pattern.",
-  );
-  expect((await tool.execute({ pattern: "  " }, { sessionID: SESSION })).content).toBe(
-    "Missing required input: pattern.",
-  );
-  expect((await tool.execute({ pattern: "login" }, { sessionID: SESSION })).content).toBe(
-    "No compaction snapshot yet for this session. Search is available after the first compaction.",
-  );
-
-  const unsafe = await tool.execute({ pattern: "login" }, { sessionID: "../evil" });
-  expect(unsafe.content).toBe("Could not read compaction snapshot for this session.");
+  expect(CONTEXT_MANAGEMENT_TOOL_NAMES).toEqual([
+    "vcc-brain-read_omitted",
+    "vcc-brain-prune",
+    "vcc-brain-anchor",
+  ]);
 });
 
 async function addedSearchSessionsTool() {
@@ -584,43 +420,6 @@ test("read_omitted returns verbatim only when the policy disables scrubbing", as
   expect(result.content).toContain(SECRET);
 });
 
-test("recall masks secrets while keeping seq structure intact", async () => {
-  const written = await writeCompactionSnapshot(
-    `${STATE}/context-snapshot`,
-    SESSION,
-    [
-      { id: "m1", role: "user", content: [{ type: "text", text: `use token ${SECRET} here` }] },
-      ...SNAPSHOT_MESSAGES,
-    ],
-    "2026-11-20T00:00:00Z",
-  );
-  expect(written.ok).toBe(true);
-  const { tool } = await addedRecallTool();
-
-  const result = await tool.execute({ type: "seq", id: "1-3" }, { sessionID: SESSION });
-
-  expect(result.content).not.toContain(SECRET);
-  expect(result.content).toContain("use token");
-  expect(result.content).toContain("[seq 1: user]");
-});
-
-test("search masks secrets in hits but keeps the seq pointer", async () => {
-  await seedSnapshot();
-  const written = await writeCompactionSnapshot(
-    `${STATE}/context-snapshot`,
-    SESSION,
-    [{ id: "m1", role: "user", content: [{ type: "text", text: `deploy token ${SECRET}` }] }],
-    "2026-11-20T00:00:00Z",
-  );
-  expect(written.ok).toBe(true);
-  const { tool } = await addedSearchTool();
-
-  const result = await tool.execute({ pattern: "deploy" }, { sessionID: SESSION });
-
-  expect(result.content).not.toContain(SECRET);
-  expect(result.content).toContain("(seq");
-});
-
 test("read_omitted distinguishes a pruned mapping from a never-stored ID", async () => {
   const stored = await storeOmission(
     `${STATE}/omitted`,
@@ -672,4 +471,14 @@ test("prune no-arg defaults follow configured retentionPolicy while explicit 0 c
   // Explicit invalid age input on a null-age default falls back to null (no clear-all).
   const noopPrune = await manualTool.execute({ maxAgeDays: "bad" }, { sessionID: SESSION });
   expect(noopPrune.content).toBe("Pruned 0 payload(s), freed 0 byte(s), 0 remaining.");
+});
+
+test("cross-session tool descriptions never name nonexistent vcc-brain-recall or vcc-brain-search", async () => {
+  const search = await addedSearchSessionsTool();
+  const recall = await addedRecallSessionTool();
+  for (const { tool } of [search, recall]) {
+    expect(tool.description).not.toMatch(/vcc-brain-recall(?!-session)/);
+    expect(tool.description).not.toMatch(/vcc-brain-search(?!-sessions)/);
+    expect(tool.description).toContain("vcc-brain-read_omitted");
+  }
 });

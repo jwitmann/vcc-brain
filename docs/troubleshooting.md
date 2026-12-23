@@ -53,3 +53,7 @@ Entries compare exactly, never as patterns, and reordering them changes nothing.
 ### Context Management Is Inert
 
 Context management, preamble refresh, and brain-update nudges require an initialized Brain (`/vcc-brain:user-init` or `/vcc-brain:project-init`) and stay off without one — by design, never silently degraded. When a trigger fires while Brainless, the adapter records a refusal receipt instead of acting. Check the session context log at `~/.vcc-brain/state/context-log/<sessionID>.log`: `refusal reason=brain-unavailable` means the Brain gate, not a bug. Trim and compaction receipts in the same file show what fired, what was removed, and which engine ran. On the DeepSeek Harness there is additionally no trim by design (the host owns tool-result reduction), so only compaction receipts appear.
+
+#### Old OpenCode Snapshot Or Checkpoint Recall Files
+
+OpenCode no longer writes or reads per-session `context-snapshot` files and never registers `vcc-brain-recall` or `vcc-brain-search`. If `~/.vcc-brain/state/context-snapshot/` exists from an older version, it is never read and can be deleted safely. Older `[vcc-compaction ...]` checkpoints already present in session histories remain readable as plain summary text, but `(seq N)` checkpoint recall on OpenCode now comes from `opencode-vcc-compaction` (`vcc_recall` and `vcc_search` tools). Brain's `vcc-brain-read_omitted` continues to restore Brain-trimmed tool outputs, and `vcc-brain-search-sessions` / `vcc-brain-recall-session` restore past sessions.

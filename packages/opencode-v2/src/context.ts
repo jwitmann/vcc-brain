@@ -18,7 +18,6 @@ import {
 import { evaluateTrigger, exceedsThresholds } from "@jwitmann/vcc-brain-core/context/triggers";
 import { planTrimBatched, type TrimPlan } from "@jwitmann/vcc-brain-core/context/trim";
 import type { Context } from "@opencode/plugin/promise/plugin";
-import { rememberSnapshot } from "./compaction-snapshot.ts";
 import { toRetentionPolicy, toTriggerConfig } from "./context-config.ts";
 import {
   type ContextManagementDeps,
@@ -56,7 +55,7 @@ export function registerContextHook(
 
     await ensureSessionHydrated(deps.stateDirectory, runtime, sessionID);
     // A reload during hydration may have superseded this generation before
-    // it touches Brain refusals, shared runtime fields, or snapshots.
+    // it touches Brain refusals or shared runtime fields.
     if (isContextStale(deps)) {
       return;
     }
@@ -65,34 +64,6 @@ export function registerContextHook(
       return;
     }
     const session = sessionRuntime(runtime, sessionID);
-
-    // Per-turn snapshot maintenance: the recall/search tools read the
-    // last-written snapshot, so every request refreshes it while shaping is
-    // active. Runs on the untrimmed messages (trim below replaces content
-    // with omission notices) and is growth-guarded, so idle turns cost no
-    // I/O. Best-effort: a failed write leaves the previous snapshot in
-    // place. Snapshot maintenance follows shaping ownership: an external
-    // engine's presence skips it (our recall tools yield, so nothing of
-    // ours reads it), while trim and compaction requests below keep
-    // running. A reload may have landed during hydration above: re-check
-    // before the disk write, and again before touching shared state, so a
-    // superseded generation neither regresses the file nor the guard.
-    if (isShapingActive(deps)) {
-      if (isContextStale(deps)) {
-        return;
-      }
-      const remembered = await rememberSnapshot(
-        join(deps.stateDirectory, "context-snapshot"),
-        sessionID,
-        event.messages as readonly unknown[],
-        new Date().toISOString(),
-        session.snapshotSeen,
-      );
-      if (isContextStale(deps)) {
-        return;
-      }
-      session.snapshotSeen = remembered.seen;
-    }
 
     // Tokenize untrimmed messages once per pass; the calibrated scale converts
     // local counts to provider-comparable estimates both before and after trim.
@@ -304,11 +275,4 @@ async function runOpenCodeOmissionRetention(
       now,
     );
   }
-}
-
-// Shaping ownership: an external compaction engine's presence yields our
-// checkpoint stack (snapshots, shaping, recall). Undefined means sole
-// provider, so shaping stays active for existing callers and tests.
-function isShapingActive(deps: Pick<ContextManagementDeps, "isShapingActive">): boolean {
-  return deps.isShapingActive === undefined || deps.isShapingActive();
 }

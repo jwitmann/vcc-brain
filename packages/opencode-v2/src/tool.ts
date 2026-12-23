@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { InvalidSearchPatternError } from "@jwitmann/vcc-brain-core/context/search";
 import { anchorClear } from "@jwitmann/vcc-brain-core/context/anchor";
 import {
   missingOmissionMessage,
@@ -7,8 +6,8 @@ import {
 } from "@jwitmann/vcc-brain-core/context/notices";
 import {
   hasOmissionMapping,
-  type RetentionPolicy,
   pruneOmissions,
+  type RetentionPolicy,
   readOmission,
 } from "@jwitmann/vcc-brain-core/context/store";
 import { runHelperBinary } from "@jwitmann/vcc-brain-core/helper-binary";
@@ -16,16 +15,6 @@ import { scrubToolContent } from "@jwitmann/vcc-brain-core/redact";
 import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { isRecord, isStringArray } from "@jwitmann/vcc-brain-core/utils";
 import type { Context } from "@opencode/plugin/promise/plugin";
-import {
-  classifySnapshotStore,
-  findForeignCheckpointHeader,
-  formatRecallReply,
-  formatSearchReply,
-  readCompactionSnapshot,
-  recallFromSnapshot,
-  resolveRecallSelections,
-  searchSnapshot,
-} from "./compaction-snapshot.ts";
 import { stageAnchor } from "./anchor.ts";
 import type { ContextRuntime } from "./runtime.ts";
 
@@ -40,17 +29,15 @@ export type ReadOmittedDeps = {
 const OMISSION_ID_PATTERN = /^omitted-\d+$/;
 
 // Session-scoped tools owned by context management, split by stand-down
-// behavior. A deferred stand-down (external compaction engine loaded after
-// our setup) removes the shaping/recall surface again so the agent sees
-// exactly one recall/checkpoint stack; trim support stays because trimming
-// keeps running with the engine present. Cross-session tools stay: they read host
-// history through the helper, independent of engine.
+// behavior. Brain never registers same-session checkpoint recall/search tools
+// on OpenCode: per-session checkpoint recall belongs to `opencode-vcc-compaction`
+// (or to `vcc-brain-read_omitted` for Brain-trimmed omission handles). A deferred
+// stand-down (external compaction engine loaded after our setup) removes
+// `SHAPING_TOOL_NAMES` again; trim support stays because trimming keeps running
+// with the engine present. Cross-session tools also stay: they read host history
+// through the helper, independent of engine.
 export const TRIM_TOOL_NAMES: readonly string[] = ["vcc-brain-read_omitted", "vcc-brain-prune"];
-export const SHAPING_TOOL_NAMES: readonly string[] = [
-  "vcc-brain-recall",
-  "vcc-brain-search",
-  "vcc-brain-anchor",
-];
+export const SHAPING_TOOL_NAMES: readonly string[] = ["vcc-brain-anchor"];
 export const CONTEXT_MANAGEMENT_TOOL_NAMES: readonly string[] = [
   ...TRIM_TOOL_NAMES,
   ...SHAPING_TOOL_NAMES,
@@ -80,8 +67,8 @@ export async function registerReadOmittedTool(
       // the execute sandbox (tools.*), never as a native function call.
       options: { codemode: false },
       description:
-        "Read original tool output content omitted by VCC Brain trimming or compaction. "
-        + "This reads the snapshot of previously executed tool I/O; contents should be expected "
+        "Read original tool output content omitted by VCC Brain trimming. "
+        + "This reads previously executed tool I/O; contents should be expected "
         + "to be stale. Secret values are masked in the returned content. Only use it when stale content is strictly required and similar "
         + "information cannot be obtained via new tool calls.",
       input: {
@@ -231,162 +218,6 @@ function resolveNonNegative(
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
-// Registers vcc-brain-recall: restores the exact original content of compacted
-// history from the per-session snapshot by seq selection, tool-result
-// reference, or checkpoint ordinal. The checkpoint guide names this tool, so
-// a compiled summary's `(seq N)` pointers stay dereferenceable.
-// Flat hyphenated name, same as the other tools (see above).
-export async function registerRecallTool(context: Context, deps: ReadOmittedDeps): Promise<void> {
-  await context.tool.transform(editor => {
-    editor.add({
-      name: "vcc-brain-recall",
-      // Directly callable (see above).
-      options: { codemode: false },
-      description:
-        "Restore content compacted away by VCC Brain instant-compaction in THIS session. "
-        + 'Takes a reference type and id: type "seq" with a seq selection like "3-7"; '
-        + 'type "result" with a tool-result seq like "3"; type "checkpoint" with an '
-        + 'ordinal like "1" (1 = oldest). Restores are structure-faithful but secret values are masked. Only works after the first compaction in this session. '
-        + "Use vcc-brain-recall-session (not this tool) for other sessions.",
-      input: {
-        type: "object",
-        properties: {
-          type: {
-            type: "string",
-            description: "Reference type: seq, result, or checkpoint.",
-          },
-          id: {
-            type: "string",
-            description: 'Type-dependent reference. E.g.: "3-7", "3", "1".',
-          },
-        },
-        required: ["type", "id"],
-      },
-      execute: async (input, toolContext) => {
-        if (
-          !isRecord(input)
-          || (input.type !== "seq" && input.type !== "result" && input.type !== "checkpoint")
-        ) {
-          return {
-            content: "Missing or invalid input: type must be one of seq, result, checkpoint.",
-          };
-        }
-        if (typeof input.id !== "string" || input.id.trim() === "") {
-          return { content: "Missing required input: id." };
-        }
-        const read = await readCompactionSnapshot(
-          join(deps.stateDirectory, "context-snapshot"),
-          toolContext.sessionID,
-        );
-        const classified = classifySnapshotStore(read);
-        if (classified.status === "failed") {
-          return { content: "Could not read compaction snapshot for this session." };
-        }
-        if (classified.status === "empty") {
-          return {
-            content:
-              "No compaction snapshot yet for this session. Recall is available after the first compaction.",
-          };
-        }
-        const resolved = resolveRecallSelections(classified.messages, input.type, input.id);
-        if (resolved.errors.length > 0 || resolved.selections.length === 0) {
-          // A foreign engine's checkpoint carries no ordinals in our
-          // snapshot: hand the agent to the owning engine's recall tool
-          // instead of reporting zero checkpoints.
-          if (input.type === "checkpoint") {
-            const foreign = findForeignCheckpointHeader(classified.messages);
-            if (foreign !== null) {
-              return {
-                content:
-                  `This session's checkpoint was compiled by an external compaction engine (${foreign}), `
-                  + "not by VCC Brain instant-compaction, so vcc-brain-recall has no checkpoint ordinals for it. "
-                  + "Restore it with the owning engine's recall tool (for the opencode-vcc-port engine: vcc-recall).",
-              };
-            }
-          }
-          return {
-            content: resolved.errors.length > 0 ? resolved.errors.join("; ") : "Nothing to recall.",
-          };
-        }
-        const recalled = recallFromSnapshot(
-          classified.messages,
-          resolved.selections,
-          null,
-          deps.redactPolicy,
-        );
-        // Scrubbed (see read_omitted above): restores are
-        // structure-faithful but value-masked — no tool output places a
-        // secret into a turn.
-        return {
-          content: scrubToolContent(
-            formatRecallReply(input.type, input.id, recalled),
-            deps.redactPolicy,
-          ),
-        };
-      },
-    });
-  });
-}
-
-// Registers vcc-brain-search: keyword/regex search over the compacted
-// session history in the per-session snapshot. Hits carry `(seq N)` pointers
-// that vcc-brain-recall restores in full.
-// Flat hyphenated name, same as the other tools (see above).
-export async function registerSearchTool(context: Context, deps: ReadOmittedDeps): Promise<void> {
-  await context.tool.transform(editor => {
-    editor.add({
-      name: "vcc-brain-search",
-      // Directly callable (see above).
-      options: { codemode: false },
-      description:
-        "Search this session's compacted history by keyword or regex. "
-        + "Returns matching events with (seq N) pointers; use vcc-brain-recall to "
-        + "restore any hit's full content. Secret values are masked in hits and restores. Only works after the first compaction in this session.",
-      input: {
-        type: "object",
-        properties: {
-          pattern: {
-            type: "string",
-            description: 'Keyword or regex to search for. E.g.: "login".',
-          },
-        },
-        required: ["pattern"],
-      },
-      execute: async (input, toolContext) => {
-        if (!isRecord(input) || typeof input.pattern !== "string" || input.pattern.trim() === "") {
-          return { content: "Missing required input: pattern." };
-        }
-        const read = await readCompactionSnapshot(
-          join(deps.stateDirectory, "context-snapshot"),
-          toolContext.sessionID,
-        );
-        const classified = classifySnapshotStore(read);
-        if (classified.status === "failed") {
-          return { content: "Could not read compaction snapshot for this session." };
-        }
-        if (classified.status === "empty") {
-          return {
-            content:
-              "No compaction snapshot yet for this session. Search is available after the first compaction.",
-          };
-        }
-        try {
-          const found = searchSnapshot(classified.messages, input.pattern, null, deps.redactPolicy);
-          // Scrubbed (see read_omitted above): hits enter turns.
-          return {
-            content: scrubToolContent(formatSearchReply(input.pattern, found), deps.redactPolicy),
-          };
-        } catch (error) {
-          if (error instanceof InvalidSearchPatternError) {
-            return { content: `Invalid search pattern: ${error.source}.` };
-          }
-          throw error;
-        }
-      },
-    });
-  });
-}
-
 export type SearchSessionsDeps = {
   // Setup-time project directory (one setup per project directory):
   // passed as `--project` so scope ordering matches this project.
@@ -417,7 +248,7 @@ export async function registerSearchSessionsTool(
         "Search OTHER sessions (cross-session recall) for keywords, scoped to this project plus mutual peers. "
         + "Returns matching turns with stored session ids (like opencode:ses_..., dsh:<uuid>, or pi:<id>); "
         + "call vcc-brain-recall-session to restore a session's full turns. "
-        + "Use vcc-brain-search (not this tool) for the current conversation. "
+        + "For Brain-trimmed payloads in this session use vcc-brain-read_omitted (not this tool); checkpoint recall belongs to opencode-vcc-compaction (vcc_recall/vcc_search) when installed. "
         + "OpenCode results require one `vcc-brain-helper recall-cross index` run on this machine first.",
       input: {
         type: "object",
@@ -495,7 +326,7 @@ export async function registerRecallSessionTool(
         "Restore the full turns of one indexed past session by its stored session id "
         + "(like opencode:ses_..., dsh:<uuid>, or pi:<id>), optionally a single turn by sequence number. "
         + "Secret values are masked in the restored turns. "
-        + "Use vcc-brain-recall (not this tool) for the current conversation.",
+        + "For Brain-trimmed payloads in this session use vcc-brain-read_omitted (not this tool).",
       input: {
         type: "object",
         properties: {

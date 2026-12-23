@@ -2,8 +2,8 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { failure, hasNodeErrorCode, type Result, success } from "../utils.ts";
-import { isSafePathSegment } from "./store.ts";
 import type { CompactionCause } from "./compaction.ts";
+import { isSafePathSegment } from "./store.ts";
 
 // Receipt log: one JSON line per trim or compaction under
 // <root>/<sessionID>.log, append-only, plain text. The caller supplies the
@@ -32,11 +32,11 @@ export type CompactReceipt = {
   readonly trigger: CompactionCause;
   readonly at: string;
   readonly summarized: number;
-  // Which engine produced the replacement history: the deterministic VCC
-  // compiler ("vcc"), the host model under our shaped prompt ("shaped"), or
-  // a host-chosen backend the adapter cannot see ("unknown", DSH). Old logs
-  // predate the field and still validate; it exists so later analysis can
-  // tell compiled checkpoints from prose ones without parsing text.
+  // Attribution of which engine produced the replacement history: VCC
+  // compiler backends ("vcc", e.g. dsh-compaction-vcc on DSH, Pi's interim
+  // override, or historical OpenCode override logs), prompt-shaped host
+  // summarization ("shaped"), or an unattributed backend ("unknown").
+  // Old logs predate the field and still validate.
   readonly engine: "vcc" | "shaped" | "unknown";
   // Estimated tokens of the replacement summary, or null when the adapter
   // never sees it (shaped path: the host model summarizes; DSH: the backend

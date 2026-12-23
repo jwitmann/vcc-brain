@@ -1,17 +1,19 @@
 import { isRecord } from "@jwitmann/vcc-brain-core/utils";
 import type { Context } from "@opencode/plugin/promise/plugin";
 
-// External compaction-engine detection. One compaction/recall provider must
-// own a session: when another engine is active, our context management
-// stands down (auto-disable at setup, deferred stand-down on first session
-// activity) instead of running a second snapshot/recall stack whose
-// checkpoint shapes the agent can confuse.
+// External compaction-engine detection. One compaction provider owns a
+// session: when another engine is active, Brain stands its compaction prompt
+// shaping and anchor tool down instead of running a second compaction stack.
 //
-// Detection is capability-shaped, not path-shaped where possible: exact
-// foreign recall tool names, plus the local path/id of the observed
-// external engine (the opencode-vcc-port project). Unknown engines stay
-// undetected (fail-closed); the recall-side foreign-header handoff covers
-// whatever setup-time detection misses.
+// Detection uses declared engine identity and registered tool names only,
+// never local directory names or filesystem paths:
+// - exact plugin id `opencode-vcc-compaction` (exported by the engine under any
+//   checkout folder name),
+// - exact package source target `opencode-vcc-compaction` (with optional
+//   `@...` version or dist-tag suffix, for npm plugins whose `id` is omitted),
+// - exact foreign recall tool names (`vcc_recall` / `vcc_search` and hyphenated
+//   `vcc-recall` / `vcc-search` tool names).
+// Local folder names are never supported identifiers. Unknown engines resolve to null.
 
 // Recall/search tool names registered by the observed external engine.
 // Ours are `vcc-brain-*`, so these never collide with our own surface.
@@ -25,8 +27,11 @@ const EXTERNAL_RECALL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "vcc_search",
 ]);
 
-// Local directory name (and plugin id) of the observed external engine.
-const EXTERNAL_ENGINE_SEGMENT = "opencode-vcc-port";
+const EXTERNAL_ENGINE_PLUGIN_ID = "opencode-vcc-compaction";
+
+function isExternalEnginePackageTarget(target: string): boolean {
+  return target === EXTERNAL_ENGINE_PLUGIN_ID || target.startsWith(`${EXTERNAL_ENGINE_PLUGIN_ID}@`);
+}
 
 export type ExternalProviderSignal = {
   readonly kind: "plugin" | "tool";
@@ -52,17 +57,26 @@ export function detectExternalCompactionProvider(
   const pluginList = Array.isArray(plugins) ? plugins : [];
   for (const plugin of pluginList) {
     if (!isRecord(plugin)) continue;
-    if (typeof plugin.id === "string" && plugin.id === EXTERNAL_ENGINE_SEGMENT) {
-      return { kind: "plugin", detail: `external compaction plugin "${plugin.id}" is active` };
+    // A configured but failed plugin never loaded its hooks or tools, so it
+    // cannot own compaction: only an active (or unstatused) entry counts.
+    if (isRecord(plugin.state) && plugin.state.status === "failed") continue;
+    if (plugin.id === EXTERNAL_ENGINE_PLUGIN_ID) {
+      return {
+        kind: "plugin",
+        detail: `external compaction plugin "${EXTERNAL_ENGINE_PLUGIN_ID}" is active`,
+      };
     }
     const source = plugin.source;
     if (
       isRecord(source)
-      && source.type === "local"
-      && typeof source.path === "string"
-      && source.path.split("/").includes(EXTERNAL_ENGINE_SEGMENT)
+      && source.type === "package"
+      && typeof source.target === "string"
+      && isExternalEnginePackageTarget(source.target)
     ) {
-      return { kind: "plugin", detail: `external compaction plugin at "${source.path}" is active` };
+      return {
+        kind: "plugin",
+        detail: `external compaction package "${source.target}" is active`,
+      };
     }
   }
   return null;

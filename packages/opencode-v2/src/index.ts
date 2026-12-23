@@ -47,9 +47,7 @@ import {
   registerPruneTool,
   registerReadOmittedTool,
   registerRecallSessionTool,
-  registerRecallTool,
   registerSearchSessionsTool,
-  registerSearchTool,
   SHAPING_TOOL_NAMES,
 } from "./tool.ts";
 
@@ -186,18 +184,20 @@ const VccBrainPlugin = Plugin.define({
       },
     );
     const contextManagementEnabled = parsed.ok && effectiveContextManagement.enabled;
-    // One shaping/recall provider per session: an already-loaded external
-    // engine yields our checkpoint stack (no shaping, no snapshots, no
-    // recall tools). Trim, compaction requests, preamble, refresh, and
-    // brain updates stay on. Engines that load after us are caught by the
-    // deferred re-check on first session activity below. Detection alone
-    // governs ownership: there is no mode key, and a stale `mode` key in a
-    // config is an unknown key and is ignored.
+    // One compaction provider per session: an already-loaded external
+    // engine owns compaction and checkpoint recall. Brain yields its
+    // compaction hook prompt shaping and vcc-brain-anchor. Trim, omission
+    // recovery (read_omitted/prune), compactOnComplete requests, cross-session
+    // recall, preamble, refresh, and brain updates stay on. Engines that load
+    // after us are caught by the deferred re-check on first session activity
+    // below. Detection alone governs ownership: there is no mode key, and a
+    // stale `mode` key in a config is an unknown key and is ignored.
     // Deferred stand-down cell: flipped when a late-loading external
     // engine is found on first session activity, or at setup when one is
     // already listed. Enforcement hooks gate on isActive (generation
-    // staleness AND stand-down) only where shaping runs; trim, requests,
-    // and completion gate on generation-staleness only.
+    // staleness AND stand-down) for the compaction hook; context trim,
+    // compactOnComplete task-complete requests, and completion gating use
+    // generation staleness only.
     const standDown = { stoodDown: false };
     const isActive = () => isCurrent() && !standDown.stoodDown;
     const isShapingActive = () => !standDown.stoodDown;
@@ -208,8 +208,8 @@ const VccBrainPlugin = Plugin.define({
         await showToast({
           title: "VCC Brain",
           message:
-            `External compaction engine detected (${external.detail}); VCC Brain yields shaping to it — `
-            + "trim, compaction requests, preamble, refresh, and brain updates stay on.",
+            `External compaction engine detected (${external.detail}); VCC Brain yields compaction to it — `
+            + "trim, compactOnComplete requests, read_omitted/prune, cross-session recall, preamble, refresh, and brain updates stay on.",
           variant: "warning",
         }).catch(() => undefined);
       }
@@ -234,8 +234,8 @@ const VccBrainPlugin = Plugin.define({
       await showToast({
         title: "VCC Brain",
         message:
-          `External compaction engine detected (${hit.detail}); VCC Brain yields shaping to it — `
-          + "trim, compaction requests, preamble, refresh, and brain updates stay on.",
+          `External compaction engine detected (${hit.detail}); VCC Brain yields compaction to it — `
+          + "trim, compactOnComplete requests, read_omitted/prune, cross-session recall, preamble, refresh, and brain updates stay on.",
         variant: "warning",
       }).catch(() => undefined);
     };
@@ -378,10 +378,10 @@ const VccBrainPlugin = Plugin.define({
       const controller = new AbortController();
       if (contextManagementEnabled) {
         // No mode branch: foreign-engine detection alone governs seam
-        // ownership. Stand-down yields shaping and pressure scheduling
-        // (compaction hook, snapshots, recall tools, ratio/hard-cap
-        // requests); trim and task-complete requests keep running so a
-        // present-but-idle engine never leaves the session unbounded.
+        // ownership. Stand-down yields compaction prompt shaping and
+        // pressure scheduling (ratio/hard-cap requests and vcc-brain-anchor);
+        // TRIM and compactOnComplete (task-complete) requests keep running so
+        // a present-but-idle engine never leaves the session unbounded.
         const requestCompaction = (sessionID: string, cause: TriggerKind): boolean => {
           if (!isCurrent()) {
             return false;
@@ -398,7 +398,6 @@ const VccBrainPlugin = Plugin.define({
           isBrainAvailable,
           reportReceiptFailure,
           isCurrent,
-          isShapingActive,
         };
         registerContextHook(context, deps, runtime);
         registerCompactionHook(
@@ -429,14 +428,6 @@ const VccBrainPlugin = Plugin.define({
           retentionPolicy: toRetentionPolicy(config),
         });
         if (isShapingActive()) {
-          await registerRecallTool(context, {
-            stateDirectory,
-            redactPolicy: effectiveRedactPolicy,
-          });
-          await registerSearchTool(context, {
-            stateDirectory,
-            redactPolicy: effectiveRedactPolicy,
-          });
           await registerAnchorTool(context, {
             stateDirectory,
             runtime,

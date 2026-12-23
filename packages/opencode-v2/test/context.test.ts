@@ -9,7 +9,6 @@ import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { fs, vol } from "memfs";
 import { beforeEach, expect, test, vi } from "vitest";
 import { DEFAULT_BRAIN_PATHS, registerCompactionHook } from "../src/compaction.ts";
-import { readCompactionSnapshot } from "../src/compaction-snapshot.ts";
 import { registerContextHook } from "../src/context.ts";
 import type { ContextManagementConfig } from "../src/context-config.ts";
 import { dispatchEvent } from "../src/events.ts";
@@ -154,9 +153,8 @@ test("leaves small sessions untouched and writes no receipt", async () => {
   expect(requestCompaction).not.toHaveBeenCalled();
 });
 
-test("maintains the recall snapshot on every turn, even below threshold", async () => {
+test("context passes before, during, and after shrink never write snapshots and TRIM re-applies", async () => {
   const { context, sessionHook } = contextHookFake(100000);
-  const runtime = createContextRuntime();
   registerContextHook(
     context,
     {
@@ -166,42 +164,31 @@ test("maintains the recall snapshot on every turn, even below threshold", async 
       reportReceiptFailure: () => undefined,
       requestCompaction: () => false,
     },
-    runtime,
+    createContextRuntime(),
   );
-
   const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
-  const event = fakeEvent([[{ type: "text", text: "hello" }]], null);
 
-  await hook(event);
-
-  // No receipt for a small session, but the snapshot is maintained so
-  // post-compaction turns stay searchable.
+  await hook(fakeEvent([[{ type: "text", text: "hello" }]], null));
+  expect(fs.existsSync(`${STATE}/context-snapshot`)).toBe(false);
   expect(fs.existsSync(`${STATE}/context-log/${SESSION}.log`)).toBe(false);
-  const snap = await readCompactionSnapshot(`${STATE}/context-snapshot`, SESSION);
-  expect(snap.ok && snap.value?.count).toBe(1);
-  expect(JSON.stringify(snap.ok && snap.value !== null ? snap.value.messages : null)).toContain(
-    "hello",
-  );
-  const seenAfterFirst = sessionRuntime(runtime, SESSION).snapshotSeen;
-  expect(seenAfterFirst?.count).toBe(1);
 
-  // An unchanged conversation skips the rewrite (same seen reference).
-  await hook(event);
-  expect(sessionRuntime(runtime, SESSION).snapshotSeen).toBe(seenAfterFirst);
+  const bulky = fakeEvent(readCall(), CALL_ROLES);
+  await hook(bulky);
+  const trimmedPart = (bulky.messages[RESULT_INDEX]?.content[0] ?? {}) as {
+    result: { value: string };
+  };
+  expect(trimmedPart.result.value).toContain("<tool-output-omission-notice>");
+  expect(fs.existsSync(`${STATE}/context-snapshot`)).toBe(false);
 
-  // Growth refreshes the snapshot.
-  const grown = fakeEvent(
-    [[{ type: "text", text: "hello" }], [{ type: "text", text: "and more" }]],
-    null,
-  );
-  await hook(grown);
-  const refreshed = sessionRuntime(runtime, SESSION).snapshotSeen;
-  expect(refreshed).not.toBe(seenAfterFirst);
-  expect(refreshed?.count).toBe(2);
-  const reread = await readCompactionSnapshot(`${STATE}/context-snapshot`, SESSION);
-  expect(
-    JSON.stringify(reread.ok && reread.value !== null ? reread.value.messages : null),
-  ).toContain("and more");
+  // Simulated post-compaction shrink, then growth again on untrimmed host history.
+  await hook(fakeEvent([[{ type: "text", text: "summary after compaction" }]], null));
+  const again = fakeEvent(readCall(), CALL_ROLES);
+  await hook(again);
+  const againPart = (again.messages[RESULT_INDEX]?.content[0] ?? {}) as {
+    result: { value: string };
+  };
+  expect(againPart.result.value).toContain("<tool-output-omission-notice>");
+  expect(fs.existsSync(`${STATE}/context-snapshot`)).toBe(false);
 });
 
 test("trims past the ratio threshold and writes a trim receipt", async () => {
@@ -297,7 +284,7 @@ test("re-trimming after a restart reuses the same omission ID", async () => {
   expect(requestCompaction).toHaveBeenCalledTimes(1);
 });
 
-test("trims and requests compaction while shaping stands down", async () => {
+test("trims and calls requestCompaction dep without writing snapshots", async () => {
   const { context, sessionHook } = contextHookFake(100000);
   const requestCompaction = vi.fn(() => true);
   registerContextHook(
@@ -309,14 +296,13 @@ test("trims and requests compaction while shaping stands down", async () => {
       reportReceiptFailure: () => undefined,
       requestCompaction,
       isCurrent: () => true,
-      isShapingActive: () => false,
     },
     createContextRuntime(),
   );
   const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
 
-  // ~30k tokens of context; trimming removes almost nothing, so enforcement
-  // still requests a compaction even with an external shaping engine present.
+  // ~30k tokens of context; trimming removes almost nothing, so the hook
+  // delegates the still-over-threshold estimate to its requestCompaction dep.
   await hook(fakeEvent([[{ type: "text", text: "word ".repeat(40000) }]], null));
   expect(requestCompaction).toHaveBeenCalledTimes(1);
 
@@ -324,10 +310,8 @@ test("trims and requests compaction while shaping stands down", async () => {
   const receipts = await readReceipts(`${STATE}/context-log`, SESSION);
   expect(receipts.ok && receipts.value).toHaveLength(1);
 
-  // ...but no recall snapshot is maintained: nothing of ours reads it while
-  // the owning engine shapes compactions.
-  const snap = await readCompactionSnapshot(`${STATE}/context-snapshot`, SESSION);
-  expect(snap.ok && snap.value).toBeNull();
+  // ...and no recall snapshot is ever maintained on OpenCode.
+  expect(fs.existsSync(`${STATE}/context-snapshot`)).toBe(false);
 });
 
 test("skips the compaction request after a failed compaction without growth", async () => {
@@ -389,7 +373,7 @@ test("requests compaction when the estimate stays over threshold after trim", as
   expect(requestCompaction).toHaveBeenCalledWith(SESSION, "ratio");
 });
 
-test("a stale mode key is ignored: snapshots, trim, and compaction requests still run", async () => {
+test("a stale mode key is ignored: trim and compaction requests still run, no snapshots", async () => {
   const { context, sessionHook } = contextHookFake(100000);
   const requestCompaction = vi.fn(() => true);
   registerContextHook(
@@ -408,7 +392,7 @@ test("a stale mode key is ignored: snapshots, trim, and compaction requests stil
   // Untrimmable bulk text keeps the post-trim estimate over threshold, so
   // the hook requests a threshold compaction — alongside the trim of the
   // tool result below. The stale mode key is not part of the config type
-  // and changes nothing: snapshot maintenance runs as normal.
+  // and changes nothing (no snapshot maintenance exists).
   const event = fakeEvent(
     [[{ type: "text", text: "word ".repeat(40000) }], ...readCall()],
     ["user", ...CALL_ROLES],
@@ -420,7 +404,7 @@ test("a stale mode key is ignored: snapshots, trim, and compaction requests stil
   };
   expect(resultPart.result.value).toContain("<tool-output-omission-notice>");
   expect(requestCompaction).toHaveBeenCalledWith(SESSION, "ratio");
-  expect(fs.existsSync(`${STATE}/context-snapshot/${SESSION}.json`)).toBe(true);
+  expect(fs.existsSync(`${STATE}/context-snapshot`)).toBe(false);
   const receipts = await readReceipts(`${STATE}/context-log`, SESSION);
   expect(receipts.ok && receipts.value).toHaveLength(1);
   expect(receipts.ok ? receipts.value[0] : null).toMatchObject({ kind: "trim" });
@@ -839,7 +823,6 @@ test("generation superseded during storeOmissions never runs sweeps or touches s
       config: cfg,
       stateDirectory: STATE,
       isBrainAvailable: () => true,
-      isShapingActive: () => false,
       isCurrent: () => !hoistStoreSupersede.fired,
       reportReceiptFailure: () => undefined,
       requestCompaction: () => false,
@@ -928,7 +911,6 @@ test("coexistence trim is not suppressed by an undercounted post-trim provider a
     isBrainAvailable: () => true,
     reportReceiptFailure: () => undefined,
     requestCompaction,
-    isShapingActive: () => false,
   };
   registerContextHook(context, deps, runtime);
   const hook = sessionHook.mock.calls[0]?.[1] as (event: unknown) => Promise<void>;
@@ -1265,7 +1247,6 @@ test("superseded generation after resolveWindowTokens never overwrites live esti
       reportReceiptFailure: () => undefined,
       requestCompaction,
       isCurrent: () => current,
-      isShapingActive: () => false,
     },
     runtime,
   );

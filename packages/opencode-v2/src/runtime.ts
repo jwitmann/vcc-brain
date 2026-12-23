@@ -18,7 +18,6 @@ import {
   type TriggerState,
 } from "@jwitmann/vcc-brain-core/context/triggers";
 import type { Context } from "@opencode/plugin/promise/plugin";
-import type { SnapshotSeen } from "./compaction-snapshot.ts";
 import type { ContextManagementConfig } from "./context-config.ts";
 
 // Per-session runtime state for context management. Kept in memory: dedup and
@@ -67,13 +66,6 @@ export type SessionRuntime = {
   // move under cache gates, while the reminder consumes moves after a
   // completed-call threshold with no re-arm.
   brainUpdateActivity: BrainUpdateActivityState;
-  // Snapshot growth-guard state for per-turn recall/search maintenance.
-  // Advanced by the context hook on every request and refreshed by the
-  // compaction hook (growth-guarded, so an unchanged conversation is a
-  // no-op). Null until the first successful snapshot write in this
-  // process. In-memory like the rest: losing it only costs one redundant
-  // rewrite.
-  snapshotSeen: SnapshotSeen | null;
   // In-memory per-process full-sweep throttle stamp; backfilled to null on reload.
   lastOmissionFullSweepAt: number | null;
 };
@@ -138,11 +130,6 @@ export type ContextManagementDeps = {
   // setups (teardown/reload without disposal) no-op instead of enforcing
   // with empty dedup state and double-firing triggers.
   readonly isCurrent?: () => boolean;
-  // False while an external compaction engine owns shaping (stand-down):
-  // trim and compaction requests keep running, but our checkpoint stack
-  // (snapshots, shaping, recall tools) yields so only one engine shapes.
-  // Undefined means shaping is active (sole provider).
-  readonly isShapingActive?: () => boolean;
 };
 
 // How long a host-reported failed compaction suppresses new requests
@@ -235,15 +222,11 @@ export function sessionRuntime(runtime: ContextRuntime, sessionID: string): Sess
     // pinned globalThis runtime outlives a bundle upgrade.
     const legacy = existing as unknown as {
       lastCompactionFailure?: unknown;
-      snapshotSeen?: unknown;
       lastOmissionFullSweepAt?: unknown;
       lastOutboundLocalTokens?: unknown;
     };
     if (legacy.lastCompactionFailure === undefined) {
       existing.lastCompactionFailure = null;
-    }
-    if (legacy.snapshotSeen === undefined) {
-      existing.snapshotSeen = null;
     }
     if (legacy.lastOmissionFullSweepAt === undefined) {
       existing.lastOmissionFullSweepAt = null;
@@ -267,7 +250,6 @@ export function sessionRuntime(runtime: ContextRuntime, sessionID: string): Sess
     preambleFingerprint: null,
     preambleRefreshPending: false,
     brainUpdateActivity: EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
-    snapshotSeen: null,
     lastOmissionFullSweepAt: null,
   };
   runtime.sessions.set(sessionID, created);

@@ -36,11 +36,11 @@ Secondary signals: the home footer shows `VCC Brain Ready (vX.Y.Z)` and the sess
 
 Run each in a new conversation. See [Getting Started](../getting-started.md#appendix-commands) for what each command does.
 
-Once the basics are running, see [Context Management](#context-management): deterministic trim and compaction that reduce what a session resends to the model. Off by default — leave it off where a foreign compaction engine runs in the same sessions (see [One compaction provider per session](#one-compaction-provider-per-session)).
+Once the basics are running, see [Context Management](#context-management): deterministic trim and compaction that reduce what a session resends to the model. Off by default — when enabled alongside `opencode-vcc-compaction`, it stands compaction and anchor shaping down automatically while keeping TRIM on (see [One compaction provider per session](#one-compaction-provider-per-session)).
 
 ### Context Management
 
-When enabled, VCC Brain reduces what a session resends to the model. Three deterministic rules, evaluated with token arithmetic and host-reported run outcomes — never model judgment. Trim is ours; snapshot recall is also ours, and the compaction override runs through an in-tree port of the [VCC reference engine](https://github.com/jwitmann/opencode-vcc-compaction) — a fallback subset (no `vccRev`/`vccConfigHash` stamping, no tunables), not the full engine.
+When enabled, VCC Brain reduces what a session resends to the model. Three deterministic rules, evaluated with token arithmetic and host-reported run outcomes — never model judgment. TRIM and omission recovery are ours. Backstop compaction shaping is prompt-only (`buildCompactionPrompt` instructions on the compaction system prompt), and the host's summarizer writes the summary. Deterministic no-model-call compaction and per-session checkpoint recall (`vcc_recall` / `vcc_search`) belong to the external [VCC engine](https://github.com/jwitmann/opencode-vcc-compaction) (`opencode-vcc-compaction`) when installed; Brain has no in-tree checkpoint compiler or snapshot store on OpenCode.
 
 Why shaped compaction matters: a plain summarizer rewrites what it touches, including your rules — a restated rule is a different rule, and the next session treats the paraphrase as fact. VCC Brain's compaction instructions forbid restating Brain content: durable findings are written to the Brain before summarizing, the summary references Brain paths instead of inlining them, and trimmed tool output keeps verbatim omission handles recoverable through `vcc-brain-read_omitted`. Your rules survive long sessions as pointers to verbatim source. Shaping is prompt-only — the host still writes the summary.
 
@@ -48,9 +48,9 @@ Why shaped compaction matters: a plain summarizer rewrites what it touches, incl
 2. Estimated context passes `ratio` of the model window: trim bulky tool I/O, then call for a compaction if still over.
 3. Estimated context passes `hardCapTokens`: same as above, absolute.
 
-These rules issue compaction *calls* — requests to the host. Our deterministic override produces the summary. Triggers decide *when*; the override decides *how*.
+These rules issue compaction *calls* — requests to the host. Triggers decide *when*; in the OpenCode backstop the host's LLM summarizer decides *how*, shaped by our compaction instructions.
 
-Trimming replaces completed tool outputs with short notices and stores the originals on disk; tool-call inputs are never trimmed. compaction summarizes history through the host's normal compaction, shaped to reference your Brain instead of inlining it. The host's own native compaction keeps working unchanged — this feature acts earlier and audits everything it does.
+Trimming replaces completed tool outputs with short notices and stores the originals on disk; tool-call inputs are never trimmed. Compaction summarizes history through the host's normal compaction, shaped to reference your Brain instead of inlining it. In the backstop the compaction hook only shapes the summary instructions and records a receipt (`engine: "shaped"`); the host summarizer performs the compaction.
 
 #### Prerequisites
 
@@ -58,7 +58,15 @@ The Brain must exist: run `/vcc-brain:user-init` (cross-project memory) or `/vcc
 
 #### One compaction provider per session
 
-Do not enable VCC Brain context management in a session that already runs another compaction/recall engine (for example the standalone `opencode-vcc-port`). Two active stacks write two snapshot stores and register two recall tool pairs with incompatible checkpoint shapes, and the agent can call the wrong recall. When our plugin detects a foreign engine it stands its own context management down automatically (warning toast; preamble, refresh, and brain updates stay on). Disable ours where a foreign engine owns the seam: exactly one provider summarizes and recalls per session.
+When `opencode-vcc-compaction` (or another engine exposing its VCC recall tools) is installed, it owns compaction and per-session checkpoint recall (`vcc_recall` / `vcc_search`). The plugin detects it by declared plugin or package identity — `plugin.id` `opencode-vcc-compaction`, or package `source.target` `opencode-vcc-compaction` (optionally pinned `@version`) — or by the tool names `vcc-recall` / `vcc-search` / `vcc_recall` / `vcc_search`, never by directory paths or folder names. It checks at setup and once more on first session activity for engines that load after us.
+
+Plugin entries with `state.status === "failed"` are ignored. With `contextManagement` enabled, detection makes Brain automatically yield compaction: its compaction hook and prompt shaping stop, `vcc-brain-anchor` is not registered (or is removed on deferred detection), and pressure `ratio`/`hard-cap` compaction requests are not forwarded, with a warning toast explaining what happened. Everything else keeps working alongside the engine:
+
+- TRIM and omission recovery stay on: `vcc-brain-read_omitted` and `vcc-brain-prune` recover and prune Brain-trimmed tool payloads (`vcc-brain-read_omitted` is not a checkpoint recall tool).
+- `compactOnComplete` stays on: end-of-run compaction requests still call `session.compact`, which runs as a host `manual` compaction shaped by VCC when VCC owns compaction. VCC shapes without self-triggering pressure compaction, so the host's `compaction.auto` setting remains relevant for pressure relief between `compactOnComplete` cuts rather than needing `compactOnComplete` disabled.
+- Cross-session recall, preamble, refresh, and brain updates stay on (`vcc-brain-search-sessions` and `vcc-brain-recall-session` are unaffected).
+
+Brain never registers `vcc-brain-recall` or `vcc-brain-search` on OpenCode in any mode, and never writes `context-snapshot` files.
 
 #### Configuration
 
@@ -125,7 +133,7 @@ compact trigger=task-complete summarized=11951
 
 `trim` receipts record `tokens` as the pre-trim context estimate, and `removed` / `omissions` as the total tokens removed and replaced part count across all replacements applied on that request.
 
-Compact receipts name their cause: the firing trigger, or `manual` for compactions you (or the host) initiated. On non-manual causes `summarized` records the pre-trim trigger estimate (the same value trigger dedup and restart hydration use); `manual` receipts record the compaction-time calibrated estimate. Refusals look like `refusal reason=brain-unavailable`.
+Compact receipts name their cause: the firing trigger, or `manual` for compactions you (or the host) initiated. On non-manual causes `summarized` records the pre-trim trigger estimate (the same value trigger dedup and restart hydration use); `manual` receipts record the compaction-time calibrated estimate. Backstop compaction receipts carry `engine: "shaped"`; under stand-down Brain writes no compaction receipts. Refusals look like `refusal reason=brain-unavailable`.
 
 Trimmed payloads live as plain files under `~/.vcc-brain/state/omitted/<sessionID>/<contentID>`, with an append-only `index.jsonl` mapping `key` to `contentID` per session. Pruning deletes payload files only and never rewrites `index.jsonl`, so a key always keeps its `contentID` and re-trimming after pruning re-emits the byte-identical notice without rewriting files. Old `index.jsonl` rows stay as tiny tombstones so content IDs never recycle. Defaults are 30 days, 32 MiB, and 2,000 live payloads, plus cross-session cleanup of payloads in sessions inactive over `omissionRetentionDays` and a 512 MiB global payload byte ceiling. These are operational state, not Brain documents: never cataloged, safe to delete when the session is done with.
 
@@ -133,7 +141,7 @@ Trimmed payloads live as plain files under `~/.vcc-brain/state/omitted/<sessionI
 
 A notice in place of trimmed output names a content ID. In the same session, ask the agent to call `vcc-brain-read_omitted` with that ID — or call it yourself with the ID from the receipt log. IDs from other sessions do not resolve; re-trimming a session reuses the same IDs. When retention prunes a payload file, its notice keeps its ID and `vcc-brain-read_omitted` replies that the payload was pruned by retention limits and to re-read the file or re-run the command (distinct from the not-found reply for an ID never stored). `vcc-brain-prune` prunes on demand using your configured limits when called with no arguments; passing `maxAgeDays: 0` clears unprotected payloads immediately.
 
-Checkpoints are a separate mechanism with their own recovery tools (`vcc-brain-recall`, `vcc-brain-search`); see the implementation spec for the contract.
+Brain does not provide per-session checkpoint recall tools (`vcc-brain-recall` / `vcc-brain-search` do not exist on OpenCode). For deterministic checkpoints and exact `(seq)` or transcript recall of compacted checkpoints, install `opencode-vcc-compaction` (its `vcc_recall` and `vcc_search` tools own checkpoint recall). In the OpenCode backstop, `vcc-brain-anchor` provides deterministic task orientation across compactions (staged via `action: "stage"`, consumed into the compaction prompt, and surfaced in the preamble task-anchor section on later turns).
 
 #### Notes and limits
 
@@ -210,7 +218,7 @@ Entries match the OpenCode agent ID; `default` applies to every agent without it
 
 ### Cross-Session Recall
 
-Beyond the curated Brain, the agent can search the raw text of past sessions. `vcc-brain-search-sessions` takes keywords and returns matching turns with their stored session ids; `vcc-brain-recall-session` restores one indexed session's full turns by id, optionally a single turn by sequence number. Same-conversation lookup stays on the `vcc-brain-recall` / `vcc-brain-search` snapshot tools; the cross-session pair never reads the live session. A bare session id, with or without its harness prefix, resolves directly to that session.
+Beyond the curated Brain, the agent can search the raw text of past sessions. `vcc-brain-search-sessions` takes keywords and returns matching turns with their stored session ids; `vcc-brain-recall-session` restores one indexed session's full turns by id, optionally a single turn by sequence number. Same-session recovery of Brain-trimmed tool payloads uses `vcc-brain-read_omitted`, and checkpoint recall belongs to `opencode-vcc-compaction` when installed; the cross-session pair never reads the live session. A bare session id, with or without its harness prefix, resolves directly to that session.
 
 Search scope is the setup-time project directory plus mutual peers; out-of-scope sessions are excluded, not downranked. OpenCode results require one `vcc-brain-helper recall-cross index` run on the machine first — ask the agent to run it; a cold index reports that instead of guessing. The index lives local-only under `~/.vcc-brain/state/recall-index/` (directory `0700`, file `0600`) with 30-day retention, and the agent can explicitly forget a superseded session. Sessions carrying exactly the title `[no-recall]` are never indexed.
 
@@ -224,7 +232,7 @@ Sharing is mutual: the other project must list this one back. Without a mutual d
 
 ### Redaction
 
-Memory, recall, search, cross-session excerpts, and compaction checkpoint bodies mask secret-shaped values by default before they enter a turn; restores keep their structure with only values masked. Configure with `"vcc-brain": { "redact": {…} }` in `opencode.json`, merged over by the top-level `redact` block in `<project>/.vcc-brain/config.json`. `allows` takes exact values that must never mask, such as example keys or test fixtures.
+Memory and index renders, restored omission payloads, cross-session excerpts, and staged anchor text in compaction instructions mask secret-shaped values by default before they enter a turn; restores keep their structure with only values masked. Configure with `"vcc-brain": { "redact": {…} }` in `opencode.json`, merged over by the top-level `redact` block in `<project>/.vcc-brain/config.json`. `allows` takes exact values that must never mask, such as example keys or test fixtures.
 
 OpenCode's own file-reading tools are outside the contract: they only mask where VCC Brain renders.
 
