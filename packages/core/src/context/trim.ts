@@ -50,7 +50,7 @@ export type TrimPlan = {
 
 const DEFAULT_OUTPUT_DESCRIPTION = "Output omitted due to a compaction operation.";
 
-const DEFAULT_LIMIT = { words: 128, chars: 1024 } as const;
+export const DEFAULT_OUTPUT_TRIM_LIMIT = { words: 128, chars: 1024 } as const;
 const TASK_OUTPUT_LIMIT = { words: 512, chars: 4096 } as const;
 
 export function planTrim(
@@ -76,6 +76,14 @@ export function planTrim(
 export type TrimBatch = {
   readonly requests: readonly OmissionRequest[];
   readonly build: (ids: ReadonlyMap<string, string>) => TrimPlan;
+  // Total reduction and replaced-part count across all parts build(ids)
+  // actually replaces (fresh, previously stored, and direct alike), using
+  // the exact notice text each replacement emits. Parts with no resolved
+  // ID in ids are left intact and excluded.
+  readonly measure: (ids: ReadonlyMap<string, string>) => {
+    readonly removedTokens: number;
+    readonly omissionCount: number;
+  };
 };
 
 export function planTrimBatched(
@@ -125,7 +133,11 @@ export function planTrimBatched(
     }
   }
 
-  return { requests, build: ids => buildTrimPlan(messages, omissions, ids) };
+  return {
+    requests,
+    build: ids => buildTrimPlan(messages, omissions, ids),
+    measure: ids => measureTrimReduction(omissions, ids),
+  };
 }
 
 type CallOmissions = {
@@ -308,7 +320,7 @@ type PendingOutput =
       readonly tokens: number;
       readonly text: (contentID: string) => string;
     }
-  | { readonly kind: "direct"; readonly text: string };
+  | { readonly kind: "direct"; readonly text: string; readonly tokens: number };
 
 function planOutputOmission(call: CallIndex): PendingOutput | null {
   const output = stringifyToolContent(call.resultValue);
@@ -320,7 +332,11 @@ function planOutputOmission(call: CallIndex): PendingOutput | null {
 
   if (call.toolName === "todowrite") {
     // Redundant; discarded without caching.
-    return { kind: "direct", text: "Successfully updated todos." };
+    return {
+      kind: "direct",
+      text: "Successfully updated todos.",
+      tokens: countTextTokens(output),
+    };
   }
 
   if (call.toolName === "skill") {
@@ -328,6 +344,7 @@ function planOutputOmission(call: CallIndex): PendingOutput | null {
     return {
       kind: "direct",
       text: "Skill contents omitted due to compaction operation. If necessary, recall skill.",
+      tokens: countTextTokens(output),
     };
   }
 
@@ -348,7 +365,7 @@ function planOutputOmission(call: CallIndex): PendingOutput | null {
   }
 
   if (call.toolName === "task") {
-    if (exceeds(output, TASK_OUTPUT_LIMIT)) {
+    if (exceedsTrimLimit(output, TASK_OUTPUT_LIMIT)) {
       return {
         kind: "stored",
         key: `${call.callID}:output`,
@@ -365,7 +382,7 @@ function planOutputOmission(call: CallIndex): PendingOutput | null {
     return null;
   }
 
-  if (!exceeds(output, DEFAULT_LIMIT)) {
+  if (!exceedsTrimLimit(output, DEFAULT_OUTPUT_TRIM_LIMIT)) {
     return null;
   }
 
@@ -378,9 +395,37 @@ function planOutputOmission(call: CallIndex): PendingOutput | null {
   };
 }
 
+function measureTrimReduction(
+  omissions: readonly CallOmissions[],
+  ids: ReadonlyMap<string, string>,
+): { readonly removedTokens: number; readonly omissionCount: number } {
+  let removedTokens = 0;
+  let omissionCount = 0;
+  for (const { call, output } of omissions) {
+    if (call.resultMessageIndex === null || call.resultPartIndex === null) {
+      continue;
+    }
+    if (output.kind === "direct") {
+      omissionCount += 1;
+      removedTokens += Math.max(0, output.tokens - countTextTokens(output.text));
+      continue;
+    }
+    const contentID = ids.get(output.key) ?? null;
+    if (contentID === null) {
+      continue;
+    }
+    omissionCount += 1;
+    removedTokens += Math.max(0, output.tokens - countTextTokens(output.text(contentID)));
+  }
+  return { removedTokens, omissionCount };
+}
+
 // --- Helpers ---
 
-function exceeds(text: string, limit: { words: number; chars: number }): boolean {
+export function exceedsTrimLimit(
+  text: string,
+  limit: { readonly words: number; readonly chars: number },
+): boolean {
   if (text.length > limit.chars) {
     return true;
   }

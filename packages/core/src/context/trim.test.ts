@@ -1,7 +1,14 @@
 import { expect, test } from "vitest";
 
 import { countTextTokens, type RequestMessage } from "./tokens.ts";
-import { planTrim, planTrimBatched, type OmissionRequest, type ResolveContentID } from "./trim.ts";
+import {
+  DEFAULT_OUTPUT_TRIM_LIMIT,
+  exceedsTrimLimit,
+  planTrim,
+  planTrimBatched,
+  type OmissionRequest,
+  type ResolveContentID,
+} from "./trim.ts";
 
 // A resolver backed by a Map mimics the omission store: the first request for
 // a key allocates an ID; later requests reuse it, which is what makes
@@ -345,4 +352,70 @@ test("batched build omits the output without touching the input", () => {
   expect(resultPart.result.value).toContain("<tool-output-omission-notice>");
   expect(resultPart.result.value).toContain("omitted-001");
   expect(resultPart.result.value).not.toContain("<tool-input-omission-notice>");
+});
+
+test("measure reports total applied replacement reduction, not just fresh keys", () => {
+  const readOutput = bigOutput(2000);
+  const taskOutput = bigOutput(2000);
+  const messages: RequestMessage[] = [
+    textMessage("user", "go"),
+    ...callMessage("read", "toolu_1", { filePath: "/a" }, readOutput),
+    ...callMessage("bash", "toolu_2", { command: "ls -la" }, taskOutput),
+  ];
+
+  const batch = planTrimBatched(messages, { keepRecentTurns: 0 });
+  expect(batch.requests).toHaveLength(2);
+
+  // Pre-existing ID for toolu_1, missing ID for toolu_2 (simulating store failure on one key).
+  const ids = new Map([["toolu_1:output", "omitted-009"]]);
+  const partial = batch.measure(ids);
+  const partialPlan = batch.build(ids);
+  expect(partial.omissionCount).toBe(partialPlan.replacements.length);
+  expect(partial.omissionCount).toBe(1);
+  const partialFirst = partialPlan.replacements[0];
+  if (!partialFirst) throw new Error("expected one replacement");
+  const partialText = (partialFirst.part as { result: { value: string } }).result.value;
+  expect(partial.removedTokens).toBe(
+    Math.max(0, countTextTokens(readOutput) - countTextTokens(partialText)),
+  );
+
+  // Both resolved, including a pre-existing key: counts both replaced parts.
+  const allIds = new Map([
+    ["toolu_1:output", "omitted-009"],
+    ["toolu_2:output", "omitted-010"],
+  ]);
+  const full = batch.measure(allIds);
+  const fullPlan = batch.build(allIds);
+  expect(full.omissionCount).toBe(2);
+  expect(full.omissionCount).toBe(fullPlan.replacements.length);
+  const [firstReplacement, secondReplacement] = fullPlan.replacements;
+  if (!firstReplacement || !secondReplacement) throw new Error("expected two replacements");
+  const firstText = (firstReplacement.part as { result: { value: string } }).result.value;
+  const secondText = (secondReplacement.part as { result: { value: string } }).result.value;
+  const expectedRemoved =
+    Math.max(0, countTextTokens(readOutput) - countTextTokens(firstText))
+    + Math.max(0, countTextTokens(taskOutput) - countTextTokens(secondText));
+  expect(full.removedTokens).toBe(expectedRemoved);
+});
+
+test("measure counts direct todowrite replacements and matches build count", () => {
+  const messages: RequestMessage[] = [
+    textMessage("user", "todo"),
+    ...callMessage("todowrite", "toolu_todo", { todos: [] }, bigOutput(500)),
+  ];
+  const batch = planTrimBatched(messages, { keepRecentTurns: 0 });
+  const ids = new Map<string, string>();
+  const plan = batch.build(ids);
+  const measurement = batch.measure(ids);
+  expect(plan.replacements.length).toBeGreaterThan(0);
+  expect(measurement.omissionCount).toBe(plan.replacements.length);
+  expect(measurement.removedTokens).toBeGreaterThan(0);
+});
+
+test("exceedsTrimLimit and DEFAULT_OUTPUT_TRIM_LIMIT expose the default trim floor", () => {
+  expect(DEFAULT_OUTPUT_TRIM_LIMIT.words).toBe(128);
+  expect(DEFAULT_OUTPUT_TRIM_LIMIT.chars).toBe(1024);
+  expect(exceedsTrimLimit("word ".repeat(140), DEFAULT_OUTPUT_TRIM_LIMIT)).toBe(true);
+  expect(exceedsTrimLimit("x".repeat(1100), DEFAULT_OUTPUT_TRIM_LIMIT)).toBe(true);
+  expect(exceedsTrimLimit("short output", DEFAULT_OUTPUT_TRIM_LIMIT)).toBe(false);
 });

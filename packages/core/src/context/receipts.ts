@@ -19,8 +19,11 @@ export type TrimReceipt = {
   readonly kind: "trim";
   readonly trigger: "ratio" | "hard-cap";
   readonly at: string;
+  // Pre-trim context estimate (hydration seeds fired markers from this).
   readonly tokens: number;
+  // Total tokens removed across all replacements applied in this request.
   readonly removed: number;
+  // Count of replaced parts in this outbound request (fresh and re-trimmed).
   readonly omissions: number;
 };
 

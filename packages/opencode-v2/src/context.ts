@@ -192,6 +192,7 @@ async function trimRequest(
         maxBytes: null,
       },
       Date.now(),
+      null,
     );
   }
 

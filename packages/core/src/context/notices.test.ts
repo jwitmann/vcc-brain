@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { outputOmissionNotice } from "./notices.ts";
+import { missingOmissionMessage, outputOmissionNotice, prunedOmissionMessage } from "./notices.ts";
 
 // Expected strings replicate Magic Compact's templates verbatim
 // (magic-compact 679a2437, packages/opencode-plugin/src/compact/constants.ts).
@@ -20,4 +20,14 @@ test("renders identical bytes for the same arguments", () => {
   const first = outputOmissionNotice("description", 10, "omitted-001");
   const second = outputOmissionNotice("description", 10, "omitted-001");
   expect(first).toBe(second);
+});
+
+test("missing and pruned messages are distinct and name the content ID", () => {
+  expect(missingOmissionMessage("omitted-404")).toBe(
+    "No omitted content found for Content ID: omitted-404",
+  );
+  const pruned = prunedOmissionMessage("omitted-007");
+  expect(pruned).toContain("omitted-007");
+  expect(pruned).toContain("pruned by retention limits");
+  expect(pruned).not.toBe(missingOmissionMessage("omitted-007"));
 });

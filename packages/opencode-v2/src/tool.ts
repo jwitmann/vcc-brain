@@ -167,6 +167,7 @@ export async function registerPruneTool(context: Context, deps: ReadOmittedDeps)
             maxBytes: options.maxBytes,
           },
           Date.now(),
+          null,
         );
         if (!pruned.ok) {
           return { content: "Could not prune omitted content for this session." };

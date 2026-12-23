@@ -270,6 +270,7 @@ export async function planAndStorePiTrim(
       sessionID,
       { maxAgeMs: null, maxPayloads: DEFAULT_RETENTION.maxPayloads, maxBytes: null },
       Date.now(),
+      null,
     );
   }
   const { replacements } = buildPiTrimNotices(requests, ids);
