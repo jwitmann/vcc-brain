@@ -1,35 +1,48 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Type } from "typebox";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  missingOmissionMessage,
+  prunedOmissionMessage,
+} from "@jwitmann/vcc-brain-core/context/notices";
 
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
+import {
+  hasOmissionMapping,
+  OMISSION_FULL_SWEEP_INTERVAL_MS,
+  pruneOmissions,
+  type RetentionPolicy,
+  readOmission,
+  shouldRunOmissionSweep,
+  storeOmissions,
+} from "@jwitmann/vcc-brain-core/context/store";
+import { countTextTokens } from "@jwitmann/vcc-brain-core/context/tokens";
+import { exceedsThresholds } from "@jwitmann/vcc-brain-core/context/triggers";
+import { scrubToolContent } from "@jwitmann/vcc-brain-core/redact";
 import {
   DEFAULT_REDACT_POLICY,
   parseRedactBlock,
   type RedactPolicy,
 } from "@jwitmann/vcc-brain-core/redact/policy";
-import { scrubToolContent } from "@jwitmann/vcc-brain-core/redact";
-import {
-  DEFAULT_RETENTION,
-  pruneOmissions,
-  readOmission,
-  storeOmissions,
-} from "@jwitmann/vcc-brain-core/context/store";
-import { exceedsThresholds } from "@jwitmann/vcc-brain-core/context/triggers";
+import { Type } from "typebox";
 
 import {
   buildPiRecallSpace,
   hasUnmappedVccCheckpoint,
-  readPiCheckpointStore,
-  recallCheckpointText,
   type PiCheckpointStore,
   type PiPlacedMessage,
   type PiRecallSessionManager,
+  readPiCheckpointStore,
+  recallCheckpointText,
 } from "./checkpoint-map.ts";
-import { parsePiContextManagementBlock, type PiContextManagementConfig } from "./context-config.ts";
+import {
+  type PiContextManagementConfig,
+  parsePiContextManagementBlock,
+  toPiRetentionPolicy,
+} from "./context-config.ts";
+import { buildPiTrimNotices, type PiTrimMessage, planPiTrim } from "./context-trim.ts";
 import {
   formatPiRecallReply,
   formatPiSearchReply,
@@ -38,15 +51,14 @@ import {
   resolvePiPlacedSelections,
   searchPlacedPiSnapshot,
 } from "./recall-snapshot.ts";
-import { buildPiTrimNotices, planPiTrim, type PiTrimMessage } from "./context-trim.ts";
 import {
   ensurePiBrainRefusal,
   ensurePiSessionHydrated,
   isPiBrainAvailable,
+  type PiSessionRuntime,
   piSessionDir,
   piSessionID,
   runPiSessionSerialized,
-  type PiSessionRuntime,
 } from "./session-runtime.ts";
 
 // Pi context-management wiring: trim-on-context plus the read_omitted
@@ -242,47 +254,95 @@ async function recallSpaceForTool(ctx: {
   return { sessionID, sessionDir, branch, store, space };
 }
 
-// Plans and stores one trim pass WITHOUT mutating the messages: the
-// caller applies the returned replacements only after the audit receipt
-// lands, so a failed receipt write leaves the request untouched instead
-// of omitting payloads with no audit trail. Messages the store rejects
-// keep their original content.
+export type PiRetentionRunInput = {
+  readonly policy: RetentionPolicy;
+  readonly lastSweepAt: number | null;
+  readonly now: number;
+};
+
+// Plans and stores one trim pass WITHOUT mutating the messages: the caller
+// applies the returned replacements only after the audit receipt lands, so a
+// failed receipt write leaves the request untouched instead of omitting
+// payloads with no audit trail. Messages the store rejects keep their
+// original content. `omissionCount` and `removedTokens` are totals across
+// every replaced part on this pass (fresh and pre-existing); callers audit
+// passes with `freshOmissionCount > 0` plus any session with unreceipted debt.
 export async function planAndStorePiTrim(
   messages: readonly ToolResultMessage[],
   keepRecentTurns: number,
   omittedRoot: string,
   sessionID: string,
+  retention: PiRetentionRunInput,
 ): Promise<{
   readonly omissionCount: number;
   readonly removedTokens: number;
+  readonly freshOmissionCount: number;
   readonly replacements: readonly { readonly messageIndex: number; readonly notice: string }[];
+  readonly lastOmissionFullSweepAt: number | null;
 }> {
   const { requests } = planPiTrim(messages as readonly PiTrimMessage[], keepRecentTurns);
   if (requests.length === 0) {
-    return { omissionCount: 0, removedTokens: 0, replacements: [] };
+    return {
+      omissionCount: 0,
+      removedTokens: 0,
+      freshOmissionCount: 0,
+      replacements: [],
+      lastOmissionFullSweepAt: retention.lastSweepAt,
+    };
   }
   const stored = await storeOmissions(omittedRoot, sessionID, requests);
   const ids = stored.ok ? stored.value.ids : new Map<string, string>();
-  const fresh = stored.ok ? stored.value.stored : new Set<string>();
-  if (stored.ok && stored.value.ids.size > DEFAULT_RETENTION.maxPayloads) {
-    await pruneOmissions(
-      omittedRoot,
-      sessionID,
-      { maxAgeMs: null, maxPayloads: DEFAULT_RETENTION.maxPayloads, maxBytes: null },
-      Date.now(),
-      null,
+  const { replacements } = buildPiTrimNotices(requests, ids);
+  const tokensByIndex = new Map<number, number>();
+  for (const request of requests) {
+    tokensByIndex.set(request.messageIndex, request.tokens);
+  }
+  let removedTokens = 0;
+  for (const replacement of replacements) {
+    removedTokens += Math.max(
+      0,
+      (tokensByIndex.get(replacement.messageIndex) ?? 0) - countTextTokens(replacement.notice),
     );
   }
-  const { replacements } = buildPiTrimNotices(requests, ids);
-  let omissionCount = 0;
-  let removedTokens = 0;
-  for (const request of requests) {
-    if (fresh.has(request.key)) {
-      omissionCount += 1;
-      removedTokens += request.tokens;
+
+  // Index rows are append-only tombstones, so ids.size counts all-time keys
+  // and is never a retention trigger. Count-only sweeps run on stores adding
+  // files; full policy sweeps run at most every OMISSION_FULL_SWEEP_INTERVAL_MS.
+  // Pi's omission root is per-session (<sessionDir>/vcc-brain/omitted), so no
+  // cross-session sweep applies here (unlike OpenCode's shared global root).
+  const freshIds = new Set<string>();
+  let lastFullSweepAt = retention.lastSweepAt;
+  if (stored.ok) {
+    for (const key of stored.value.stored) {
+      const id = stored.value.ids.get(key);
+      if (id !== undefined) {
+        freshIds.add(id);
+      }
+    }
+    if (retention.policy.maxPayloads !== null && freshIds.size > 0) {
+      await pruneOmissions(
+        omittedRoot,
+        sessionID,
+        { maxAgeMs: null, maxPayloads: retention.policy.maxPayloads, maxBytes: null },
+        retention.now,
+        freshIds,
+      );
+    }
+    if (
+      shouldRunOmissionSweep(retention.lastSweepAt, retention.now, OMISSION_FULL_SWEEP_INTERVAL_MS)
+    ) {
+      lastFullSweepAt = retention.now;
+      await pruneOmissions(omittedRoot, sessionID, retention.policy, retention.now, freshIds);
     }
   }
-  return { omissionCount, removedTokens, replacements };
+
+  return {
+    omissionCount: replacements.length,
+    removedTokens,
+    freshOmissionCount: freshIds.size,
+    replacements,
+    lastOmissionFullSweepAt: lastFullSweepAt,
+  };
 }
 
 export function registerPiContextManagement(pi: ExtensionAPI): void {
@@ -318,12 +378,9 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
       }
       const { omittedRoot } = piStateRoots(sessionDir);
       const result = await readOmission(omittedRoot, sessionID, contentID);
-      if (!result.ok || result.value === null) {
-        const reason = !result.ok
-          ? result.error.cause instanceof Error
-            ? result.error.cause.message
-            : "unknown error"
-          : "payload is empty";
+      if (!result.ok) {
+        const reason =
+          result.error.cause instanceof Error ? result.error.cause.message : "unknown error";
         return {
           content: [
             {
@@ -339,6 +396,17 @@ export function registerPiContextManagement(pi: ExtensionAPI): void {
       // falls back to the default-on policy (over-scrub, never
       // under-scrub).
       const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+      if (result.value === null) {
+        const mapping = await hasOmissionMapping(omittedRoot, sessionID, contentID);
+        const text =
+          mapping.ok && mapping.value
+            ? prunedOmissionMessage(contentID)
+            : missingOmissionMessage(contentID);
+        return {
+          content: [{ type: "text", text: scrubToolContent(text, redactPolicy) }],
+          details: null,
+        };
+      }
       return {
         content: [{ type: "text", text: scrubToolContent(result.value, redactPolicy) }],
         details: null,
@@ -572,25 +640,39 @@ export async function maybeTrimPiContext(
   // same content ID twice. Recall needs no snapshot anymore: it resolves
   // through the session record plus persisted checkpoint mappings.
   await runPiSessionSerialized(runtime, sessionID, async () => {
-    const { omissionCount, removedTokens, replacements } = await planAndStorePiTrim(
+    const result = await planAndStorePiTrim(
       messages,
       config.keepRecentTurns,
       omittedRoot,
       sessionID,
+      {
+        policy: toPiRetentionPolicy(config),
+        lastSweepAt: runtime.lastOmissionFullSweepAt.get(sessionID) ?? null,
+        now: Date.now(),
+      },
     );
+    if (result.lastOmissionFullSweepAt !== null) {
+      runtime.lastOmissionFullSweepAt.set(sessionID, result.lastOmissionFullSweepAt);
+    }
+    const { removedTokens, omissionCount, freshOmissionCount, replacements } = result;
     if (replacements.length === 0) {
       return;
     }
-    if (omissionCount > 0) {
+    // Audit passes that persisted new omissions plus any pass still carrying
+    // unreceipted debt from an earlier failed receipt write: clean pure re-trim
+    // passes re-emit identical notices and their trigger was already recorded.
+    // Inside each receipt, `removed` and `omissions` still report total
+    // reduction and replaced parts on that pass (`tokens` is pre-trim estimate).
+    if (freshOmissionCount > 0 || runtime.unreceiptedTrim.has(sessionID)) {
       // The audit lands before any message is touched: a failed receipt
       // write leaves the request byte-intact instead of omitting payloads
-      // with no trail for hydration to replay.
+      // with no trail for hydration to replay. Debt persists across turns
+      // because re-trim of stored IDs reports freshOmissionCount === 0.
+      runtime.unreceiptedTrim.add(sessionID);
       const receipted = await appendReceipt(receiptRoot, sessionID, {
         kind: "trim",
         trigger: estimatedTokens > config.hardCapTokens ? "hard-cap" : "ratio",
         at: new Date().toISOString(),
-        // `tokens` is the pre-trim context estimate (hydration replays it
-        // as the fired marker); `removed` is what this pass omitted.
         tokens: estimatedTokens,
         removed: removedTokens,
         omissions: omissionCount,
@@ -598,6 +680,7 @@ export async function maybeTrimPiContext(
       if (!receipted.ok) {
         return;
       }
+      runtime.unreceiptedTrim.delete(sessionID);
     }
     // Replacements cover fresh and already-stored ids alike, so every
     // context event re-trims deterministically (Pi never persists the

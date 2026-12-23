@@ -38,6 +38,18 @@ VCC Brain on Pi ships deterministic verbatim compaction: when context pressure t
 
 Coexistence with the third-party [pi-tuck](https://github.com/galyavin/pi-tuck) extension (deterministic cuts plus `tuck_recall`) is automatic: when pi-tuck is installed, VCC Brain holsters its own override and defers to it, logging receipts only. Standalone, VCC Brain compacts on its own. Either way the per-session `vcc-brain-recall` / `vcc-brain-search` tools recover pre-cut content, and `vcc-brain-search-sessions` / `vcc-brain-recall-session` search across sessions. There is no mode key: pi-tuck detection above is the only ownership signal, and a stale `mode` key in a config is ignored.
 
+### Omission Trim Retention
+
+When context management is enabled on Pi, trim persists eligible non-error tool-result payloads outside the keep window as files under `<sessionDir>/vcc-brain/omitted/<sessionID>/` and replaces them in the outbound request with notices carrying `Content ID: omitted-NNN`. Keys are `pi:<toolCallId>:output` (independent of message position), and the mapping index is append-only: pruning deletes payload files only, never index rows, so re-trimming a key always emits the same notice and IDs never recycle.
+
+Per-session retention defaults to 30 days, 32 MiB, and 2,000 live payload files. Configure optional overrides inside `vcc-brain.contextManagement` in `~/.pi/agent/settings.json` (flat keys alongside `enabled`, `ratio`, etc.):
+
+- `omissionRetentionDays`: positive number of days for maximum payload age (default `30`); set `null` to disable age-based eviction; `0` is invalid.
+- `omissionMaxBytes`: positive integer maximum total live omitted payload bytes (default `33554432`, 32 MiB); set `null` to disable; `0` is invalid.
+- `omissionMaxPayloads`: positive integer maximum live omitted payload count (default `2000`) as an inode guard; set `null` to disable; `0` is invalid.
+
+Count sweeps run on stores that add payloads and full policy sweeps run at most once per session per 5 minutes on trim, with the current batch's fresh payloads protected from that run's sweeps. No cross-session sweep is needed on Pi because each session has its own store directory. Trim receipts record each pass that stores new payloads, and a pass whose receipt write fails leaves messages untouched and retries the receipt on a later pass before applying notices. Pruned payload handles stay valid as identifiers but report on `vcc-brain-read_omitted` that they were pruned by retention limits and tell you to re-read the source file or re-run the command; IDs never stored return a separate not-found message.
+
 ### Preamble Refresh
 
 Opt-in mid-session preamble re-render when the Brain changes on disk — independent from context management, disabled by default, with its own switch. Configure in the `vcc-brain` object in `~/.pi/agent/settings.json`:

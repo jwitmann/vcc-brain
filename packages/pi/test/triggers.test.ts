@@ -1,17 +1,18 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { piStateRoots } from "../src/context-handler.ts";
 import {
   clearPiCompactionFailure,
   createPiSessionRuntime,
+  ensurePiSessionHydrated,
+  type PiSessionRuntime,
   recordPiCompactionFailure,
   setPiBrainAvailable,
-  type PiSessionRuntime,
 } from "../src/session-runtime.ts";
 import {
   buildPiTriggerInstructions,
@@ -221,27 +222,40 @@ describe("trigger hydration and failure backoff", () => {
     expect(context.compact).not.toHaveBeenCalled();
   });
 
-  test("pre-remediation trim receipts do not seed suppression", async () => {
+  test("unconditional trim pre-trim estimates seed fired markers across restart", async () => {
     await enable();
-    withHydratedBrain();
-    const { appendReceipt } = await import("@jwitmann/vcc-brain-core/context/receipts");
-    const { piStateRoots } = await import("../src/context-handler.ts");
-    // Old shape stored the reduction in both fields; the new code replays
-    // only estimates, so this line must not suppress the next fire.
-    await appendReceipt(piStateRoots(dir).receiptRoot, "hydrated-session", {
+    const { receiptRoot, base } = piStateRoots(dir);
+    const at = new Date().toISOString();
+    await appendReceipt(receiptRoot, "hydrated-session", {
       kind: "trim",
       trigger: "ratio",
-      at: new Date().toISOString(),
-      tokens: 300,
-      removed: 300,
+      at,
+      tokens: 700,
+      removed: 700,
+      omissions: 2,
+    });
+    await appendReceipt(receiptRoot, "hydrated-session", {
+      kind: "trim",
+      trigger: "hard-cap",
+      at,
+      tokens: 900,
+      removed: 900,
       omissions: 1,
     });
-    runtime = createPiSessionRuntime();
-    withHydratedBrain();
-    const context = sessionContext(95000);
-    expect(await maybeRequestCompaction("request", context as never, runtime)).toEqual({
-      requested: true,
+    await appendReceipt(receiptRoot, "hydrated-session", {
+      kind: "trim",
+      trigger: "ratio",
+      at,
+      tokens: 950,
+      removed: 950,
+      omissions: 1,
     });
+
+    const freshRuntime = createPiSessionRuntime();
+    await ensurePiSessionHydrated(freshRuntime, receiptRoot, base, "hydrated-session");
+    const fired = freshRuntime.triggerState.get("hydrated-session")?.fired;
+    expect(fired?.ratio).toBe(950);
+    expect(fired?.["hard-cap"]).toBe(900);
   });
 
   test("suppression installs no marker, so expiry re-evaluates the old baseline", async () => {

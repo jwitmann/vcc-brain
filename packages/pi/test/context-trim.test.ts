@@ -1,10 +1,9 @@
 import { describe, expect, test } from "vitest";
-
-import { buildPiTrimNotices, planPiTrim } from "../src/context-trim.ts";
 import {
   DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG,
   parsePiContextManagementBlock,
 } from "../src/context-config.ts";
+import { buildPiTrimNotices, planPiTrim } from "../src/context-trim.ts";
 
 function toolResult(toolCallId: string, text: string, extra?: Record<string, unknown>) {
   return {
@@ -26,7 +25,7 @@ describe("planPiTrim", () => {
       toolResult("c", "recent output"),
     ];
     const { requests } = planPiTrim(messages, 1);
-    expect(requests.map(request => request.key)).toEqual(["pi:a:0", "pi:b:1"]);
+    expect(requests.map(request => request.key)).toEqual(["pi:a:output", "pi:b:output"]);
     expect(requests[0]?.tokens).toBeGreaterThan(0);
   });
 
@@ -109,4 +108,22 @@ describe("parsePiContextManagementBlock", () => {
       value: { ...DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG, ratio: 0.5, hardCapTokens: 1000 },
     });
   });
+});
+
+test("store keys are position-independent when message indices shift", () => {
+  const first = planPiTrim([toolResult("a", "old-a"), toolResult("b", "old-b")], 0);
+  const shifted = planPiTrim(
+    [toolResult("c", "new-c"), toolResult("a", "old-a"), toolResult("b", "old-b")],
+    0,
+  );
+  expect(first.requests.map(request => request.key)).toEqual(["pi:a:output", "pi:b:output"]);
+  expect(shifted.requests.map(request => request.key)).toEqual([
+    "pi:c:output",
+    "pi:a:output",
+    "pi:b:output",
+  ]);
+  const aFirst = first.requests.find(request => request.key === "pi:a:output");
+  const aShifted = shifted.requests.find(request => request.key === "pi:a:output");
+  expect(aFirst?.messageIndex).toBe(0);
+  expect(aShifted?.messageIndex).toBe(1);
 });

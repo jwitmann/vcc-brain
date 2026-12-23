@@ -162,3 +162,29 @@ describe("runPiSessionSerialized", () => {
     expect(runtime.writeQueue.size).toBe(0);
   });
 });
+
+test("lastOmissionFullSweepAt map initializes empty and clears/deletes on reset", () => {
+  const runtime = createPiSessionRuntime();
+  expect(runtime.lastOmissionFullSweepAt.size).toBe(0);
+
+  runtime.lastOmissionFullSweepAt.set("s1", 100);
+  runtime.lastOmissionFullSweepAt.set("s2", 200);
+  resetPiSessionRuntime(runtime, "s1");
+  expect(runtime.lastOmissionFullSweepAt.has("s1")).toBe(false);
+  expect(runtime.lastOmissionFullSweepAt.get("s2")).toBe(200);
+
+  resetPiSessionRuntime(runtime, null);
+  expect(runtime.lastOmissionFullSweepAt.size).toBe(0);
+});
+
+test("unreceiptedTrim set initializes empty and clears/deletes on reset", () => {
+  const runtime = createPiSessionRuntime();
+  expect(runtime.unreceiptedTrim.size).toBe(0);
+  runtime.unreceiptedTrim.add("s1");
+  runtime.unreceiptedTrim.add("s2");
+  resetPiSessionRuntime(runtime, "s1");
+  expect(runtime.unreceiptedTrim.has("s1")).toBe(false);
+  expect(runtime.unreceiptedTrim.has("s2")).toBe(true);
+  resetPiSessionRuntime(runtime, null);
+  expect(runtime.unreceiptedTrim.size).toBe(0);
+});

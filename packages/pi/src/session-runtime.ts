@@ -1,21 +1,21 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
   type BrainUpdateActivityState,
+  EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
 } from "@jwitmann/vcc-brain-core/brain-updates";
-import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
+  FAILURE_BACKOFF_VERSION,
   failureBackoffClear,
   failureBackoffGet,
   failureBackoffSet,
-  FAILURE_BACKOFF_VERSION,
 } from "@jwitmann/vcc-brain-core/context/failure-backoff";
+import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
   dedupDeltaTokens,
   EMPTY_TRIGGER_STATE,
   type TriggerKind,
   type TriggerState,
 } from "@jwitmann/vcc-brain-core/context/triggers";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 // Single generation-aware owner for all per-session Pi adapter state.
 // Every feature handler (trim, triggers, compaction shaping, refresh, and
@@ -57,6 +57,11 @@ export type PiSessionRuntime = {
   readonly writeQueue: Map<string, Promise<void>>;
   readonly hydrated: Set<string>;
   readonly lastCompactionFailure: Map<string, { readonly at: number; readonly estimate: number }>;
+  // Per-session full retention sweep stamps; factory-owned, cleared on shutdown.
+  readonly lastOmissionFullSweepAt: Map<string, number>;
+  // Sessions whose stored omissions still lack a landed trim receipt; a later
+  // pass must land the receipt before applying notices again.
+  readonly unreceiptedTrim: Set<string>;
 };
 
 export const PI_FAILED_COMPACTION_COOLDOWN_MS = 10 * 60 * 1000;
@@ -79,6 +84,8 @@ export function createPiSessionRuntime(): PiSessionRuntime {
     writeQueue: new Map<string, Promise<void>>(),
     hydrated: new Set<string>(),
     lastCompactionFailure: new Map<string, { readonly at: number; readonly estimate: number }>(),
+    lastOmissionFullSweepAt: new Map<string, number>(),
+    unreceiptedTrim: new Set<string>(),
   };
 }
 
@@ -102,6 +109,8 @@ export function resetPiSessionRuntime(
     runtime.writeQueue.clear();
     runtime.hydrated.clear();
     runtime.lastCompactionFailure.clear();
+    runtime.lastOmissionFullSweepAt.clear();
+    runtime.unreceiptedTrim.clear();
     return;
   }
   runtime.brainAvailable.delete(sessionID);
@@ -112,6 +121,8 @@ export function resetPiSessionRuntime(
   runtime.writeQueue.delete(sessionID);
   runtime.hydrated.delete(sessionID);
   runtime.lastCompactionFailure.delete(sessionID);
+  runtime.lastOmissionFullSweepAt.delete(sessionID);
+  runtime.unreceiptedTrim.delete(sessionID);
   if (runtime.preambleSessionID === sessionID) {
     runtime.preambleSessionID = null;
   }
@@ -214,14 +225,10 @@ export async function ensurePiSessionHydrated(
     if (receipt.kind === "refusal") {
       runtime.refusals.add(sessionID);
     } else if (receipt.kind === "trim") {
-      // Pre-remediation trim receipts stored the reduction in `tokens`;
-      // only the post-change estimate replays as a fired marker (the two
-      // were byte-identical before, so equality reliably detects the old
-      // shape). An old-shape line seeds nothing: worst case one extra
-      // fire, and never a suppressed legitimate request.
-      if (receipt.tokens !== receipt.removed) {
-        fired[receipt.trigger] = receipt.tokens;
-      }
+      // `tokens` is always the pre-trim estimate, so trim receipts replay
+      // unconditionally as fired markers (supersedes the tokens !== removed
+      // heuristic; rationale in docs/dev/decisions.md 2026-12-23 entry).
+      fired[receipt.trigger] = receipt.tokens;
     } else if (receipt.kind === "compact" && receipt.trigger !== "manual") {
       fired[receipt.trigger] = receipt.summarized;
     }

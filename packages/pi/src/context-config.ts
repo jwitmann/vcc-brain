@@ -1,3 +1,5 @@
+import { DEFAULT_RETENTION, type RetentionPolicy } from "@jwitmann/vcc-brain-core/context/store";
+
 // No mode key: pi-tuck detection alone governs override ownership
 // (contract: reference/coexistence.md), so there is nothing to declare.
 // A stale `mode` key in an existing config is simply an unknown key and
@@ -10,7 +12,12 @@ export type PiContextManagementConfig = {
   readonly hardCapTokens: number;
   readonly compactOnComplete: boolean;
   readonly compactFloorTokens: number;
+  readonly omissionRetentionDays: number | null;
+  readonly omissionMaxBytes: number | null;
+  readonly omissionMaxPayloads: number | null;
 };
+
+const DAY_MS = 86_400_000;
 
 export const DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG: PiContextManagementConfig = {
   enabled: false,
@@ -19,6 +26,9 @@ export const DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG: PiContextManagementConfig = {
   hardCapTokens: 250000,
   compactOnComplete: true,
   compactFloorTokens: 32000,
+  omissionRetentionDays: DEFAULT_RETENTION.maxAgeMs / DAY_MS,
+  omissionMaxBytes: DEFAULT_RETENTION.maxBytes,
+  omissionMaxPayloads: DEFAULT_RETENTION.maxPayloads,
 };
 
 export type PiConfigError = {
@@ -35,7 +45,7 @@ export type PiConfigResult<T = PiContextManagementConfig> =
 export function parsePiContextManagementBlock(
   block: unknown,
   base: PiContextManagementConfig = DEFAULT_PI_CONTEXT_MANAGEMENT_CONFIG,
-): PiConfigResult {
+): PiConfigResult<PiContextManagementConfig> {
   if (block === null || block === undefined) return { ok: true, value: base };
   if (typeof block !== "object" || Array.isArray(block)) {
     return {
@@ -120,6 +130,27 @@ export function parsePiContextManagementBlock(
       },
     };
   }
+  const omissionRetentionDays = readNullablePositiveNumber(
+    "omissionRetentionDays",
+    record,
+    base.omissionRetentionDays,
+    false,
+  );
+  if (!omissionRetentionDays.ok) return omissionRetentionDays;
+  const omissionMaxBytes = readNullablePositiveNumber(
+    "omissionMaxBytes",
+    record,
+    base.omissionMaxBytes,
+    true,
+  );
+  if (!omissionMaxBytes.ok) return omissionMaxBytes;
+  const omissionMaxPayloads = readNullablePositiveNumber(
+    "omissionMaxPayloads",
+    record,
+    base.omissionMaxPayloads,
+    true,
+  );
+  if (!omissionMaxPayloads.ok) return omissionMaxPayloads;
   return {
     ok: true,
     value: {
@@ -139,6 +170,52 @@ export function parsePiContextManagementBlock(
         typeof record.compactFloorTokens === "number"
           ? Math.floor(record.compactFloorTokens)
           : base.compactFloorTokens,
+      omissionRetentionDays: omissionRetentionDays.value,
+      omissionMaxBytes: omissionMaxBytes.value,
+      omissionMaxPayloads: omissionMaxPayloads.value,
     },
+  };
+}
+
+function readNullablePositiveNumber(
+  key: string,
+  record: Record<string, unknown>,
+  base: number | null,
+  integer: boolean,
+): PiConfigResult<number | null> {
+  const raw = record[key];
+  if (raw === undefined) {
+    return { ok: true, value: base };
+  }
+  if (raw === null) {
+    return { ok: true, value: null };
+  }
+  if (
+    typeof raw !== "number"
+    || !Number.isFinite(raw)
+    || raw <= 0
+    || (integer && !Number.isInteger(raw))
+  ) {
+    const kind = integer ? "integer" : "number";
+    return {
+      ok: false,
+      error: {
+        message: `The "vcc-brain.contextManagement.${key}" option must be a positive ${kind} or null.`,
+      },
+    };
+  }
+  return { ok: true, value: raw };
+}
+
+export function toPiRetentionPolicy(
+  config: Pick<
+    PiContextManagementConfig,
+    "omissionRetentionDays" | "omissionMaxBytes" | "omissionMaxPayloads"
+  >,
+): RetentionPolicy {
+  return {
+    maxAgeMs: config.omissionRetentionDays === null ? null : config.omissionRetentionDays * DAY_MS,
+    maxBytes: config.omissionMaxBytes,
+    maxPayloads: config.omissionMaxPayloads,
   };
 }

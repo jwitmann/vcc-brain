@@ -80,7 +80,9 @@ export function planPiTrim(
     const text = extractText(message.content);
     if (text === null) continue;
     requests.push({
-      key: `pi:${String(message.toolCallId)}:${messageIndex}`,
+      // Position-independent key: message indices shift on host cuts or
+      // prepends, toolCallId does not, so re-trim never re-mints IDs.
+      key: `pi:${String(message.toolCallId)}:output`,
       content: text,
       tokens: countTextTokens(text),
       messageIndex,
