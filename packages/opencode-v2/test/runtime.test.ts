@@ -1,4 +1,4 @@
-import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
+import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import { vol } from "memfs";
 import { beforeEach, expect, test, vi } from "vitest";
 
@@ -65,6 +65,47 @@ test("seeds trigger state from trim and compact receipts, skipping manual", asyn
   expect(sessionRuntime(runtime, SESSION).triggerState).toEqual({
     fired: { "hard-cap": 260000, "task-complete": 100000 },
   });
+});
+
+test("ignores cache-step receipts during hydration while reading them from disk", async () => {
+  await appendReceipt(`${STATE}/context-log`, SESSION, {
+    kind: "cache-step",
+    harness: "opencode",
+    source: "live",
+    sessionId: SESSION,
+    seq: null,
+    at: "2026-12-23T15:00:00.000Z",
+    endedAtMs: 1_796_000_000_000,
+    modelKey: "p/m",
+    input: 100,
+    cacheRead: 500,
+    cacheWrite: 0,
+    costUsd: 0,
+    sameModel: true,
+    systemChanged: false,
+    toolsChanged: false,
+    prefixCommonTokensEst: 500,
+    prefixTotalTokensEst: 600,
+    msSincePrevStep: 2000,
+    cacheTtlMs: 300_000,
+  });
+  await appendReceipt(`${STATE}/context-log`, SESSION, {
+    kind: "trim",
+    trigger: "ratio",
+    at: "2026-12-23T15:01:00.000Z",
+    tokens: 120_000,
+    removed: 40_000,
+    omissions: 3,
+  });
+
+  const read = await readReceipts(`${STATE}/context-log`, SESSION);
+  expect(read.ok && read.value.filter(receipt => receipt.kind === "cache-step")).toHaveLength(1);
+
+  const runtime = createContextRuntime();
+  await ensureSessionHydrated(STATE, runtime, SESSION);
+  expect(sessionRuntime(runtime, SESSION).triggerState).toEqual({ fired: { ratio: 120_000 } });
+  expect(sessionRuntime(runtime, SESSION).lastCompactionFailure).toBeNull();
+  expect(runtime.refusals.has(SESSION)).toBe(false);
 });
 
 test("records prior refusals so they are not logged twice", async () => {

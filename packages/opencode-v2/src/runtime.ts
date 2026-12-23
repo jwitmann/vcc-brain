@@ -326,7 +326,8 @@ export async function ensureSessionHydrated(
     } else if (receipt.kind === "compact" && receipt.trigger !== "manual") {
       fired[receipt.trigger] = receipt.summarized;
     }
-    // Refresh receipts carry no trigger state and need no seeding.
+    // Refresh, brain-reminder, and cache-step receipts carry no trigger
+    // state and need no seeding.
   }
   session.triggerState = { fired: { ...fired, ...session.triggerState.fired } };
   // A restart mid-cooldown must not re-request: hydrate a persisted failure

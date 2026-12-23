@@ -37,6 +37,9 @@ Repository-wide VCC Brain product knowledge published with the project.
 - `compaction-anchor.md`
   - Description: Deterministic task-orientation preservation across compaction — session-namespaced file-backed anchor KV, lifecycle, staleness-as-id-check, shaping view, and resume rule.
   - Read If: Changing compaction shaping, session resume, or anchor lifecycle.
+- `cache-step-telemetry.md`
+  - Description: Cross-harness `cache-step` receipt schema, canonical baseline/prefix semantics, hydration isolation, and offline `telemetry harvest` contract and DSH surface rules.
+  - Read If: Implementing or changing `cache-step` telemetry, `CacheStepReceipt` validation, or `telemetry harvest` session harvesters.
 - `index-staleness.md`
   - Description: Structural-drift detection for the Project Index — stamp fields, structural hash definition, Helper stamp/lint behavior, preamble warning limits, and non-goals.
   - Read If: Implementing or changing index stamping, staleness warnings, or the stamp/lint workflow.

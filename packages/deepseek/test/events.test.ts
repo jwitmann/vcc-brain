@@ -303,6 +303,55 @@ describe("session-event tool counter", () => {
     }
   });
 
+  test("ignores cache-step receipts during hydration while reading them from disk", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-events-cache-step-"));
+    try {
+      const logRoot = join(stateDirectory, "context-log");
+      await appendReceipt(logRoot, session.id, {
+        kind: "cache-step",
+        harness: "dsh",
+        source: "live",
+        sessionId: session.id,
+        seq: 12,
+        at: "2026-12-23T15:00:00.000Z",
+        endedAtMs: 1_796_000_000_000,
+        modelKey: "p/m",
+        input: 100,
+        cacheRead: 500,
+        cacheWrite: null,
+        costUsd: null,
+        sameModel: true,
+        systemChanged: false,
+        toolsChanged: false,
+        prefixCommonTokensEst: 500,
+        prefixTotalTokensEst: 600,
+        msSincePrevStep: 2000,
+        cacheTtlMs: null,
+      });
+      await appendReceipt(logRoot, session.id, {
+        kind: "trim",
+        trigger: "ratio",
+        at: "2026-12-23T15:01:00.000Z",
+        tokens: 50_000,
+        removed: 10_000,
+        omissions: 1,
+      });
+
+      const read = await readReceipts(logRoot, session.id);
+      expect(read.ok && read.value.filter(receipt => receipt.kind === "cache-step")).toHaveLength(
+        1,
+      );
+
+      const after = createDshRuntime();
+      await ensureSessionHydrated(stateDirectory, after, session.id);
+      expect(sessionRuntime(after, session.id).triggerState.fired).toEqual({ ratio: 50_000 });
+      expect(sessionRuntime(after, session.id).lastCompactionFailure).toBeNull();
+      expect(after.refusals.has(session.id)).toBe(false);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
   test("failure backoff hydrates from disk on first touch", async () => {
     const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-events-"));
     try {

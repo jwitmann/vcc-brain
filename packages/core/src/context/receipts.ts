@@ -1,14 +1,16 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { failure, hasNodeErrorCode, type Result, success } from "../utils.ts";
+import { failure, hasNodeErrorCode, isRecord, type Result, success } from "../utils.ts";
 import type { CompactionCause } from "./compaction.ts";
 import { isSafePathSegment } from "./store.ts";
 
-// Receipt log: one JSON line per trim, prune, or compaction under
+// Receipt log: one JSON line per recorded event under
 // <root>/<sessionID>.log, append-only, plain text. The caller supplies the
 // root (the adapter passes `~/.vcc-brain/state/context-log` (legacy `~/.operator/state/` also checked)) and the timestamp;
 // failures and refusals are recorded in the same file, never silent.
+// Only `refusal`, `trim`, and non-manual `compact` seed hydration state;
+// `prune`, `refresh`, `brain-reminder`, and `cache-step` never seed it.
 
 export type ReceiptLogError = {
   readonly path: string;
@@ -91,13 +93,47 @@ export type BrainReminderReceipt = {
   readonly completedSinceBaseline: number;
 };
 
+// Log-only per-step cache/cost observation (`source: "live"` from adapter hooks
+// or `"history"` from offline session harvesters). Never influences trim,
+// refresh, pruning, compaction, or hydration. Explicit nulls, no optional fields:
+// `cacheRead`/`cacheWrite` null means provider/host did not report them (0 is a
+// reported miss); `costUsd` null means host reported no USD cost (for example
+// DSH); `modelKey` is `provider/model` or null; `seq` is host log sequence or
+// null; `toolsChanged` is null when tools are unknown on either side; on the
+// first recorded step of a session `msSincePrevStep` is null and
+// `sameModel`/`systemChanged`/`toolsChanged` are false with
+// `prefixCommonTokensEst` 0. `msSincePrevStep` compares against the previous
+// recorded step and is clamped at 0.
+export type CacheStepReceipt = {
+  readonly kind: "cache-step";
+  readonly harness: "opencode" | "dsh" | "pi";
+  readonly source: "live" | "history";
+  readonly sessionId: string;
+  readonly seq: number | null;
+  readonly at: string;
+  readonly endedAtMs: number;
+  readonly modelKey: string | null;
+  readonly input: number;
+  readonly cacheRead: number | null;
+  readonly cacheWrite: number | null;
+  readonly costUsd: number | null;
+  readonly sameModel: boolean;
+  readonly systemChanged: boolean;
+  readonly toolsChanged: boolean | null;
+  readonly prefixCommonTokensEst: number;
+  readonly prefixTotalTokensEst: number;
+  readonly msSincePrevStep: number | null;
+  readonly cacheTtlMs: number | null;
+};
+
 export type ContextReceipt =
   | TrimReceipt
   | PruneReceipt
   | CompactReceipt
   | RefreshReceipt
   | RefusalReceipt
-  | BrainReminderReceipt;
+  | BrainReminderReceipt
+  | CacheStepReceipt;
 
 export async function appendReceipt(
   root: string,
@@ -154,12 +190,51 @@ export async function readReceipts(
   return success(receipts);
 }
 
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isNullableNonNegative(value: unknown): value is number | null {
+  return value === null || isNonNegativeFinite(value);
+}
+
+export function isCacheStepReceipt(value: unknown): value is CacheStepReceipt {
+  if (!isRecord(value) || value.kind !== "cache-step") return false;
+  return (
+    (value.harness === "opencode" || value.harness === "dsh" || value.harness === "pi")
+    && (value.source === "live" || value.source === "history")
+    && typeof value.sessionId === "string"
+    && value.sessionId.length > 0
+    && (value.seq === null
+      || (typeof value.seq === "number" && Number.isSafeInteger(value.seq) && value.seq >= 0))
+    && typeof value.at === "string"
+    && value.at.length > 0
+    && typeof value.endedAtMs === "number"
+    && Number.isFinite(value.endedAtMs)
+    && (value.modelKey === null || typeof value.modelKey === "string")
+    && isNonNegativeFinite(value.input)
+    && isNullableNonNegative(value.cacheRead)
+    && isNullableNonNegative(value.cacheWrite)
+    && isNullableNonNegative(value.costUsd)
+    && typeof value.sameModel === "boolean"
+    && typeof value.systemChanged === "boolean"
+    && (value.toolsChanged === null || typeof value.toolsChanged === "boolean")
+    && isNonNegativeFinite(value.prefixCommonTokensEst)
+    && isNonNegativeFinite(value.prefixTotalTokensEst)
+    && isNullableNonNegative(value.msSincePrevStep)
+    && isNullableNonNegative(value.cacheTtlMs)
+  );
+}
+
 function isContextReceipt(value: unknown): value is ContextReceipt {
   if (typeof value !== "object" || value === null || !("kind" in value)) {
     return false;
   }
 
   const kind = value.kind;
+  if (kind === "cache-step") {
+    return isCacheStepReceipt(value);
+  }
   if (kind === "trim") {
     return "trigger" in value && "at" in value && "tokens" in value && "removed" in value;
   }

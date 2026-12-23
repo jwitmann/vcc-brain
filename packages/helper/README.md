@@ -103,6 +103,19 @@ vcc-brain-helper install claude-code
 
 VCC Brain Helper automatically checks for and installs updates when commands run. If it cannot determine whether Bun or npm owns the global installation, it asks for a manual update using the original installation method.
 
+### Offline cache telemetry harvest
+
+`telemetry harvest` reconstructs read-only per-step `cache-step` records from session logs already on disk (for offline cache and cost analysis) and writes them to a JSONL file you choose:
+
+```sh
+vcc-brain-helper telemetry harvest --harness dsh --out /tmp/dsh-cache-steps.jsonl
+vcc-brain-helper telemetry harvest --harness dsh --root /path/to/dsh/sessions --out /tmp/dsh-cache-steps.jsonl
+```
+
+- `--harness dsh` is the supported harness at this release (`opencode` and `pi` harvesters are planned separately); default `--root` is `~/.dsh/sessions`. `--out` is required and is overwritten on rerun (parent directories are created).
+- Session files and adapter state are never modified. Output lines contain token counts, model `provider/model`, timestamps, and one-way SHA-256 hashes — no conversation text and no filesystem paths. `null` cache counts mean the provider did not report them, distinct from a reported `0`.
+- Exit code is `0` on completion with a count summary (`Files read`, `Files skipped`, `Steps harvested`, `Steps skipped`, `Corrupt lines`, plus per-file skip reasons for up to 20 skipped files); `2` for invalid flags or unsupported `--harness`; `1` for root I/O errors.
+
 ### Privacy
 
 Private by default: machine-shaped secrets (API keys, tokens, private keys, connection URIs) are masked before anything reaches the model — preamble, recall and search results, cross-session excerpts, compaction checkpoints — while restores keep their structure with only values masked. Raw content stays on your disk; the agent never returns secret values. Redaction is on by default and configurable per project (`redact: {enabled, preset, allows[]}`); per-harness surfaces are documented in each adapter README. See [Architecture](https://github.com/jwitmann/vcc-brain/blob/main/docs/architecture.md#secrets-never-leave-the-machine).

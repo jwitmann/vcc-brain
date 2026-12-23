@@ -256,7 +256,8 @@ export async function ensurePiSessionHydrated(
     } else if (receipt.kind === "compact" && receipt.trigger !== "manual") {
       fired[receipt.trigger] = receipt.summarized;
     }
-    // Refresh receipts carry no trigger state and need no seeding.
+    // Refresh, brain-reminder, and cache-step receipts carry no trigger
+    // state and need no seeding.
   }
   const previous = runtime.triggerState.get(sessionID) ?? EMPTY_TRIGGER_STATE;
   runtime.triggerState.set(sessionID, { fired: { ...fired, ...previous.fired } });

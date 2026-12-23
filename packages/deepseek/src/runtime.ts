@@ -252,8 +252,9 @@ export async function ensureSessionHydrated(
   if (!receipts.ok) return;
   const session = sessionRuntime(runtime, sessionId);
   const fired: Partial<Record<TriggerKind, number>> = {};
-  // "prune" receipts record tool-result pruning only; they never seed
-  // compaction trigger `fired` markers.
+  // "prune" receipts record tool-result pruning only; they and "refresh",
+  // "brain-reminder", and "cache-step" never seed compaction trigger `fired`
+  // markers.
   for (const receipt of receipts.value) {
     if (receipt.kind === "refusal") {
       runtime.refusals.add(sessionId);

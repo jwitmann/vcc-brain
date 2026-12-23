@@ -9,6 +9,7 @@
     "./brain-updates": "./src/brain-updates.ts",
     "./helper-binary": "./src/helper-binary.ts",
     "./context/notices": "./src/context/notices.ts",
+    "./context/cache-step": "./src/context/cache-step.ts",
     "./context/tokens": "./src/context/tokens.ts",
     "./context/trim": "./src/context/trim.ts",
     "./context/store": "./src/context/store.ts",

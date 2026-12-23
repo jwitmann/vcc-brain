@@ -21,6 +21,7 @@ import {
   recallCrossRecall,
   type RecallSelection,
 } from "./commands/recall-cross/query.ts";
+import { telemetryHarvest } from "./commands/telemetry/harvest.ts";
 import { upgrade } from "./commands/upgrade.ts";
 import { userInit } from "./commands/user/init.ts";
 import { userStatus } from "./commands/user/status.ts";
@@ -72,8 +73,11 @@ ${renderTable([
   ["recall-cross forget", "Forget a session from the recall index"],
   ["recall-cross query", "Search past sessions for keywords"],
   ["recall-cross recall", "Restore a past session's turns"],
+  ["telemetry harvest", "Harvest per-step cache telemetry from existing harness session logs"],
   ["preamble", "Render the VCC Brain preamble"],
 ])}`;
+
+const TELEMETRY_USAGE = "Usage: telemetry harvest --harness dsh [--root <path>] --out <path>";
 
 export function runCli(
   arguments_: ReadonlyArray<string>,
@@ -400,6 +404,39 @@ export function runCli(
       }
       return yield* installPi(context, withVcc);
     }
+    if (arguments_[0] === "telemetry") {
+      if (arguments_[1] !== "harvest") {
+        return { exitCode: 2, output: TELEMETRY_USAGE };
+      }
+      let harness: string | null = null;
+      let root: string | null = null;
+      let out: string | null = null;
+      let invalid = false;
+      const rest = arguments_.slice(2);
+      for (let index = 0; index < rest.length; index += 2) {
+        const flag = rest[index];
+        const value = rest[index + 1];
+        if (value === undefined || value === "" || value.startsWith("--")) {
+          invalid = true;
+          break;
+        }
+        if (flag === "--harness" && harness === null) {
+          harness = value;
+        } else if (flag === "--root" && root === null) {
+          root = value;
+        } else if (flag === "--out" && out === null) {
+          out = value;
+        } else {
+          invalid = true;
+          break;
+        }
+      }
+      if (invalid || harness !== "dsh" || out === null) {
+        return { exitCode: 2, output: TELEMETRY_USAGE };
+      }
+      return yield* telemetryHarvest(context, harness, root, out);
+    }
+
     if (arguments_.length !== 2) {
       return { exitCode: 2, output: HELP };
     }

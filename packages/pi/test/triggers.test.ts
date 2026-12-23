@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
+import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { piStateRoots } from "../src/context-handler.ts";
@@ -448,6 +448,50 @@ describe("trigger hydration and failure backoff", () => {
     setPiBrainAvailable(fresh, SESSION, true);
     await ensurePiSessionHydrated(fresh, receiptRoot, base, SESSION);
     expect(fresh.triggerState.get(SESSION)?.fired.ratio).toBe(95_000);
+  });
+
+  test("ignores cache-step receipts during hydration while reading them from disk", async () => {
+    await enable({ compactOnComplete: false });
+    const { receiptRoot, base } = piStateRoots(dir);
+    await appendReceipt(receiptRoot, SESSION, {
+      kind: "cache-step",
+      harness: "pi",
+      source: "live",
+      sessionId: SESSION,
+      seq: null,
+      at: "2026-12-23T15:00:00.000Z",
+      endedAtMs: 1_796_000_000_000,
+      modelKey: "p/m",
+      input: 100,
+      cacheRead: 500,
+      cacheWrite: null,
+      costUsd: 0.01,
+      sameModel: true,
+      systemChanged: false,
+      toolsChanged: false,
+      prefixCommonTokensEst: 500,
+      prefixTotalTokensEst: 600,
+      msSincePrevStep: 2000,
+      cacheTtlMs: null,
+    });
+    await appendReceipt(receiptRoot, SESSION, {
+      kind: "trim",
+      trigger: "ratio",
+      at: new Date().toISOString(),
+      tokens: 95_000,
+      removed: 1_000,
+      omissions: 1,
+    });
+
+    const read = await readReceipts(receiptRoot, SESSION);
+    expect(read.ok && read.value.filter(receipt => receipt.kind === "cache-step")).toHaveLength(1);
+
+    const fresh = createPiSessionRuntime();
+    setPiBrainAvailable(fresh, SESSION, true);
+    await ensurePiSessionHydrated(fresh, receiptRoot, base, SESSION);
+    expect(fresh.triggerState.get(SESSION)?.fired).toEqual({ ratio: 95_000 });
+    expect(fresh.refusals.has(SESSION)).toBe(false);
+    expect(fresh.lastCompactionFailure.get(SESSION)).toBeUndefined();
   });
 
   test("suppression and failure backoff do not stamp fired markers via agent_settled", async () => {

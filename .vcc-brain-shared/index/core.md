@@ -52,8 +52,9 @@ Runtime context-management and recall modules (Brain never compiles local compac
 - `store.ts`, `store.test.ts` — Append-only omission payload/index store, tombstone-aware per-session pruning, and cross-session sweeps with safety path checks
 - `trim.ts`, `trim.test.ts` — Tool-output-only trim planning (`planTrim`, `planTrimBatched`), batched omission storage, and size-floor `exceedsTrimLimit` / `DEFAULT_OUTPUT_TRIM_LIMIT`
 - `tokens.ts`, `tokens.test.ts` — `gpt-tokenizer` request token counting and provider-anchored ratio estimator plus shared fixed-density `estimateEntryTokens`, `sanitize`, and `truncateTokens`
+- `cache-step.ts`, `cache-step.test.ts` — Canonical JSON SHA-256 hashing, per-message token/signature baselines, and common-prefix comparison shared by live and harvested `cache-step` telemetry
 - `triggers.ts`, `triggers.test.ts` — Deterministic trigger evaluation (`ratio`, `hard-cap`, `task-complete`), `exceedsThresholds`, and dedup delta arithmetic
-- `receipts.ts`, `receipts.test.ts` — Append-only per-session context receipt log writers and readers
+- `receipts.ts`, `receipts.test.ts` — Append-only per-session context receipt log writers and readers, `ContextReceipt` union, and validators including log-only `CacheStepReceipt` / `isCacheStepReceipt`
 - `compaction.ts`, `compaction.test.ts` — `buildCompactionPrompt` `<compaction-instructions>` text for host summarizers with default omission-recovery rule
 - `notices.ts`, `notices.test.ts` — Model-facing omission notice and missing/pruned payload reply strings
 - `anchor.ts`, `anchor.test.ts` — Session task-anchor KV persistence, text views, and preamble resume section rendering
