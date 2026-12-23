@@ -1,9 +1,7 @@
-import { homedir } from "node:os";
-
 import {
-  parseAgentPolicyMap,
   type AgentPolicy,
   type AgentPolicyMap,
+  parseAgentPolicyMap,
 } from "@jwitmann/vcc-brain-core/agent-policy";
 import {
   DEFAULT_REDACT_POLICY,
@@ -11,14 +9,15 @@ import {
   type RedactPolicy,
 } from "@jwitmann/vcc-brain-core/redact/policy";
 import type { PiConfigResult } from "./context-config.ts";
-import { readPiVccBrainBlock } from "./context-handler.ts";
+import { readPiProjectConfigBlock } from "./context-handler.ts";
 
-// Pi brain-update, preamble-refresh, and redaction config: the
-// `brainUpdates`, `preambleRefresh`, and `redact` blocks of the `vcc-brain`
-// object in the Pi settings file (`~/.pi/agent/settings.json`). Mirrors the
-// opencode-v2 `operator.*` contract: absent block means the defaults (all
-// disabled except redaction, which defaults on); a present block with a
-// wrong-typed value is a parse failure, never a silent fallback.
+// Pi brain-update, preamble-refresh, agent-policy, and redaction config:
+// flat top-level `brainUpdates`, `preambleRefresh`, `agents`, and `redact`
+// blocks in `<project>/.vcc-brain/config.json` (legacy `.operator/config.json`
+// fallback, no `vcc-brain` wrapper, no settings.json layer). Absent file or
+// absent block means the defaults (all disabled except redaction, which
+// defaults on); a present block with a wrong-typed value is a parse failure,
+// never a silent fallback.
 
 export type PiBrainUpdatesConfig = {
   readonly enabled: boolean;
@@ -46,7 +45,7 @@ export function parsePiBrainUpdatesBlock(
   if (typeof block !== "object" || Array.isArray(block)) {
     return {
       ok: false,
-      error: { message: 'The "vcc-brain.brainUpdates" block must be an object.' },
+      error: { message: 'The "brainUpdates" block must be an object.' },
     };
   }
   const record = block as {
@@ -56,7 +55,7 @@ export function parsePiBrainUpdatesBlock(
   if (record.enabled !== undefined && typeof record.enabled !== "boolean") {
     return {
       ok: false,
-      error: { message: 'The "vcc-brain.brainUpdates.enabled" option must be a boolean.' },
+      error: { message: 'The "brainUpdates.enabled" option must be a boolean.' },
     };
   }
   if (
@@ -68,8 +67,7 @@ export function parsePiBrainUpdatesBlock(
     return {
       ok: false,
       error: {
-        message:
-          'The "vcc-brain.brainUpdates.toolCallThreshold" option must be a positive integer.',
+        message: 'The "brainUpdates.toolCallThreshold" option must be a positive integer.',
       },
     };
   }
@@ -93,14 +91,14 @@ export function parsePiPreambleRefreshBlock(
   if (typeof block !== "object" || Array.isArray(block)) {
     return {
       ok: false,
-      error: { message: 'The "vcc-brain.preambleRefresh" block must be an object.' },
+      error: { message: 'The "preambleRefresh" block must be an object.' },
     };
   }
   const record = block as { readonly enabled?: unknown };
   if (record.enabled !== undefined && typeof record.enabled !== "boolean") {
     return {
       ok: false,
-      error: { message: 'The "vcc-brain.preambleRefresh.enabled" option must be a boolean.' },
+      error: { message: 'The "preambleRefresh.enabled" option must be a boolean.' },
     };
   }
   return {
@@ -119,11 +117,12 @@ export function parsePiAgentsBlock(block: unknown): PiConfigResult<AgentPolicyMa
   return { ok: true, value: parsed.value };
 }
 
-// Reads all blocks via the shared settings-file reader. Absent file or
-// absent `vcc-brain` object means the defaults; a present block with
-// wrong-typed values throws fail-loud, matching loadPiContextConfig.
+// Reads all four flat blocks from `<project>/.vcc-brain/config.json` via
+// the shared project-config reader. Absent file or absent block means the
+// defaults; a present block with wrong-typed values throws fail-loud,
+// matching loadPiContextConfig.
 export async function loadPiBrainConfigs(
-  home: string = homedir(),
+  projectDirectory: string,
   loadBlock: (() => Promise<unknown>) | undefined,
 ): Promise<{
   readonly brainUpdates: PiBrainUpdatesConfig;
@@ -131,7 +130,7 @@ export async function loadPiBrainConfigs(
   readonly redact: RedactPolicy;
   readonly agents: AgentPolicyMap;
 }> {
-  const brain = await (loadBlock ?? (() => readPiVccBrainBlock(home)))();
+  const brain = await (loadBlock ?? (() => readPiProjectConfigBlock(projectDirectory)))();
   if (brain === undefined) {
     return {
       brainUpdates: DEFAULT_PI_BRAIN_UPDATES_CONFIG,
@@ -157,7 +156,7 @@ export async function loadPiBrainConfigs(
   if (!refresh.ok) {
     throw new Error(`VCC Brain: ${refresh.error.message}`);
   }
-  const redact = parseRedactBlock(record.redact, undefined, "vcc-brain.redact");
+  const redact = parseRedactBlock(record.redact, undefined, "redact");
   if (!redact.ok) {
     throw new Error(`VCC Brain: ${redact.error.message}`);
   }

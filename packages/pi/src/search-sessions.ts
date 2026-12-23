@@ -1,8 +1,8 @@
-import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { helperReply, runHelperBinary } from "@jwitmann/vcc-brain-core/helper-binary";
-import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
 import { scrubToolContent } from "@jwitmann/vcc-brain-core/redact";
+import { DEFAULT_REDACT_POLICY } from "@jwitmann/vcc-brain-core/redact/policy";
+import { Type } from "typebox";
 
 import { loadPiRedactPolicy } from "./context-handler.ts";
 
@@ -74,7 +74,9 @@ export function registerPiSearchSession(pi: ExtensionAPI): void {
         // Cross-session excerpts are other sessions' data surfacing here as
         // new exposure: scrubbed at the helper and again here so the
         // model-bound reply never depends on one layer holding.
-        const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+        const redactPolicy = await loadPiRedactPolicy(ctx.cwd, undefined).catch(
+          () => DEFAULT_REDACT_POLICY,
+        );
         return {
           content: [{ type: "text", text: scrubToolContent(helperReply(result), redactPolicy) }],
           details: null,
@@ -204,7 +206,9 @@ export function registerPiRecallSession(pi: ExtensionAPI): void {
         const result = await runHelperBinary(invocation, { signal });
         // Scrubbed like every other tool output: full-session pulls
         // enter turns, and turns leave the machine.
-        const redactPolicy = await loadPiRedactPolicy().catch(() => DEFAULT_REDACT_POLICY);
+        const redactPolicy = await loadPiRedactPolicy(ctx.cwd, undefined).catch(
+          () => DEFAULT_REDACT_POLICY,
+        );
         return {
           content: [{ type: "text", text: scrubToolContent(helperReply(result), redactPolicy) }],
           details: null,

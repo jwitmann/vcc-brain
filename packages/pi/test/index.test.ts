@@ -79,16 +79,17 @@ test("re-renders the cached preamble when the redact policy flips", async () => 
   const home = await agentTestHome({});
   try {
     const extension = await createExtension();
-    const context = createContext();
+    const context = { ...createContext(), cwd: home };
     await extension.context({ messages: [] }, context);
     await extension.context({ messages: [] }, context);
     expect(core.loadMemorySnapshot).toHaveBeenCalledOnce();
 
     // A mid-session policy flip (preset change) must not keep serving the
     // render scrubbed under the old policy.
+    await mkdir(join(home, ".vcc-brain"), { recursive: true });
     await writeFile(
-      join(home, ".pi", "agent", "settings.json"),
-      JSON.stringify({ "vcc-brain": { agents: {}, redact: { preset: "strict" } } }),
+      join(home, ".vcc-brain", "config.json"),
+      JSON.stringify({ agents: {}, redact: { preset: "strict" } }),
     );
     await extension.context({ messages: [] }, context);
     expect(core.loadMemorySnapshot).toHaveBeenCalledTimes(2);
@@ -170,11 +171,17 @@ test("a new session never inherits the previous session's preamble", async () =>
   const extension = await createExtension();
   const firstContext = {
     ...createContext(),
-    sessionManager: { getSessionId: () => "session-a", getSessionDir: () => "/tmp/a" },
+    sessionManager: {
+      getSessionId: vi.fn(() => "session-a"),
+      getSessionDir: vi.fn(() => "/tmp/a"),
+    },
   };
   const secondContext = {
     ...createContext(),
-    sessionManager: { getSessionId: () => "session-b", getSessionDir: () => "/tmp/b" },
+    sessionManager: {
+      getSessionId: vi.fn(() => "session-b"),
+      getSessionDir: vi.fn(() => "/tmp/b"),
+    },
   };
 
   const first = await extension.context({ messages: [] }, firstContext);
@@ -246,10 +253,10 @@ test("an uninitialized Brain disables trim and records one refusal", async () =>
   const home = await mkdtemp(join(tmpdir(), "pi-brain-home-"));
   const sessionDir = await mkdtemp(join(tmpdir(), "pi-brain-session-"));
   try {
-    await mkdir(join(home, ".pi", "agent"), { recursive: true });
+    await mkdir(join(home, ".vcc-brain"), { recursive: true });
     await writeFile(
-      join(home, ".pi", "agent", "settings.json"),
-      JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
+      join(home, ".vcc-brain", "config.json"),
+      JSON.stringify({ contextManagement: { enabled: true } }),
     );
     vi.stubEnv("HOME", home);
     core.loadMemorySnapshot.mockResolvedValue({});
@@ -261,9 +268,10 @@ test("an uninitialized Brain disables trim and records one refusal", async () =>
     const extension = await createExtension();
     const context = {
       ...createContext(),
+      cwd: home,
       sessionManager: {
-        getSessionId: () => "brainless-session",
-        getSessionDir: () => sessionDir,
+        getSessionId: vi.fn(() => "brainless-session"),
+        getSessionDir: vi.fn(() => sessionDir),
       },
     };
     const toolOutput = `output ${"x".repeat(5000)}`;
@@ -329,12 +337,13 @@ test("a Brain deleted mid-session fails closed on the next cache-served event", 
   const { piCachedRootsMissing } = await import("../src/index.ts");
   expect(await piCachedRootsMissing([])).toBe(false);
   const home = await mkdtemp(join(tmpdir(), "pi-reval-home-"));
+  const project = await mkdtemp(join(tmpdir(), "pi-reval-project-"));
   const sessionDir = await mkdtemp(join(tmpdir(), "pi-reval-session-"));
   try {
-    await mkdir(join(home, ".pi", "agent"), { recursive: true });
+    await mkdir(join(project, ".vcc-brain"), { recursive: true });
     await writeFile(
-      join(home, ".pi", "agent", "settings.json"),
-      JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
+      join(project, ".vcc-brain", "config.json"),
+      JSON.stringify({ contextManagement: { enabled: true } }),
     );
     // A brain root that exists at render time: the user partition dir.
     await mkdir(join(home, ".vcc-brain", "user"), { recursive: true });
@@ -348,9 +357,10 @@ test("a Brain deleted mid-session fails closed on the next cache-served event", 
     const extension = await createExtension();
     const context = {
       ...createContext(),
+      cwd: project,
       sessionManager: {
-        getSessionId: () => "reval-session",
-        getSessionDir: () => sessionDir,
+        getSessionId: vi.fn(() => "reval-session"),
+        getSessionDir: vi.fn(() => sessionDir),
       },
     };
     const first = await extension.context({ messages: [] }, context);
@@ -377,6 +387,82 @@ test("a Brain deleted mid-session fails closed on the next cache-served event", 
     expect(refused).toContain('"reason":"brain-unavailable"');
   } finally {
     await rm(home, { recursive: true, force: true });
+    await rm(project, { recursive: true, force: true });
+    await rm(sessionDir, { recursive: true, force: true });
+  }
+});
+
+test("reads contextManagement from <project>/.vcc-brain/config.json live per event and never from settings.json", async () => {
+  const home = await mkdtemp(join(tmpdir(), "pi-live-home-"));
+  const project = await mkdtemp(join(tmpdir(), "pi-live-project-"));
+  const sessionDir = await mkdtemp(join(tmpdir(), "pi-live-session-"));
+  try {
+    await mkdir(join(home, ".pi", "agent"), { recursive: true });
+    await writeFile(
+      join(home, ".pi", "agent", "settings.json"),
+      JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true, ratio: 0.1 } } }),
+    );
+    vi.stubEnv("HOME", home);
+    core.loadMemorySnapshot.mockResolvedValue({});
+    core.renderPreamble.mockReturnValue({
+      loaded: true,
+      initialized: true,
+      content: "preamble",
+    });
+    const extension = await createExtension();
+    const context = {
+      ...createContext(),
+      cwd: project,
+      hasUI: false,
+      getContextUsage: () => ({ tokens: 60000, contextWindow: 100000, percent: 60 }),
+      sessionManager: {
+        getSessionId: vi.fn(() => "live-config-session"),
+        getSessionDir: vi.fn(() => sessionDir),
+      },
+    };
+    const makeMessages = () => [
+      {
+        role: "toolResult",
+        toolCallId: "c1",
+        content: [{ type: "text", text: `out ${"x".repeat(5000)}` }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "c2",
+        content: [{ type: "text", text: `out ${"y".repeat(5000)}` }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "c3",
+        content: [{ type: "text", text: `out ${"z".repeat(5000)}` }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "c4",
+        content: [{ type: "text", text: `out ${"w".repeat(5000)}` }],
+      },
+    ];
+
+    // settings.json vcc-brain block alone must NOT enable trim on the next event.
+    const before = await extension.context({ messages: makeMessages() }, context);
+    expect(JSON.stringify(before.messages)).not.toContain("omitted-");
+    const receiptFile = join(sessionDir, "vcc-brain", "receipts", "live-config-session.log");
+    expect(await readFile(receiptFile, "utf8").catch(() => null)).toBeNull();
+
+    // Writing project .vcc-brain/config.json takes effect on the very next
+    // context event without restarting or re-registering the extension.
+    await mkdir(join(project, ".vcc-brain"), { recursive: true });
+    await writeFile(
+      join(project, ".vcc-brain", "config.json"),
+      JSON.stringify({
+        contextManagement: { enabled: true, ratio: 0.5, hardCapTokens: 500000, keepRecentTurns: 1 },
+      }),
+    );
+    const after = await extension.context({ messages: makeMessages() }, context);
+    expect(JSON.stringify(after.messages)).toContain("omitted-");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+    await rm(project, { recursive: true, force: true });
     await rm(sessionDir, { recursive: true, force: true });
   }
 });
@@ -386,14 +472,12 @@ test("a reminder rides one request only; the refreshed cache stays clean (H7 nex
   const project = await mkdtemp(join(tmpdir(), "pi-h7-proj-"));
   const sessionDir = await mkdtemp(join(tmpdir(), "pi-h7-session-"));
   try {
-    await mkdir(join(home, ".pi", "agent"), { recursive: true });
+    await mkdir(join(project, ".vcc-brain"), { recursive: true });
     await writeFile(
-      join(home, ".pi", "agent", "settings.json"),
+      join(project, ".vcc-brain", "config.json"),
       JSON.stringify({
-        "vcc-brain": {
-          preambleRefresh: { enabled: true },
-          brainUpdates: { enabled: true, toolCallThreshold: 1 },
-        },
+        preambleRefresh: { enabled: true },
+        brainUpdates: { enabled: true, toolCallThreshold: 1 },
       }),
     );
     await mkdir(join(project, ".vcc-brain-shared"), { recursive: true });
@@ -419,8 +503,8 @@ test("a reminder rides one request only; the refreshed cache stays clean (H7 nex
       cwd: project,
       getContextUsage: () => ({ tokens: 50000, contextWindow: 100000 }),
       sessionManager: {
-        getSessionId: () => "h7-session",
-        getSessionDir: () => sessionDir,
+        getSessionId: vi.fn(() => "h7-session"),
+        getSessionDir: vi.fn(() => sessionDir),
       },
     } as unknown as TestContext;
     // Seed: baseline preamble, no reminder.
@@ -449,10 +533,14 @@ test("a reminder rides one request only; the refreshed cache stays clean (H7 nex
   }
 });
 
-function agentTestContext(header: { parentSession?: string } | null): TestContext {
+function agentTestContext(
+  header: { parentSession?: string } | null,
+  projectDirectory: string,
+): TestContext {
   const base = createContext();
   return {
     ...base,
+    cwd: projectDirectory,
     sessionManager: {
       getSessionId: base.sessionManager.getSessionId,
       getSessionDir: base.sessionManager.getSessionDir,
@@ -463,11 +551,8 @@ function agentTestContext(header: { parentSession?: string } | null): TestContex
 
 async function agentTestHome(agents: unknown): Promise<string> {
   const home = await mkdtemp(join(tmpdir(), "pi-agents-home-"));
-  await mkdir(join(home, ".pi", "agent"), { recursive: true });
-  await writeFile(
-    join(home, ".pi", "agent", "settings.json"),
-    JSON.stringify({ "vcc-brain": { agents } }),
-  );
+  await mkdir(join(home, ".vcc-brain"), { recursive: true });
+  await writeFile(join(home, ".vcc-brain", "config.json"), JSON.stringify({ agents }));
   vi.stubEnv("HOME", home);
   return home;
 }
@@ -480,11 +565,11 @@ test("skips the preamble for a subagent that opts out of memory context", async 
     const extension = await createExtension();
     const event = await extension.context(
       { messages: [] },
-      agentTestContext({ parentSession: "/p.jsonl" }),
+      agentTestContext({ parentSession: "/p.jsonl" }, home),
     );
     expect(event.messages).toEqual([]);
 
-    const main = await extension.context({ messages: [] }, agentTestContext(null));
+    const main = await extension.context({ messages: [] }, agentTestContext(null, home));
     expect(main.messages[0]).toMatchObject({ content: [{ text: "preamble" }] });
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -501,7 +586,7 @@ test("injects only guidance for an opted-out subagent with its own brief", async
     const extension = await createExtension();
     const event = await extension.context(
       { messages: [] },
-      agentTestContext({ parentSession: "/p.jsonl" }),
+      agentTestContext({ parentSession: "/p.jsonl" }, home),
     );
     expect(event.messages).toEqual([
       {
@@ -530,7 +615,7 @@ test("scrubs secrets in agent guidance before injection", async () => {
     const extension = await createExtension();
     const event = await extension.context(
       { messages: [] },
-      agentTestContext({ parentSession: "/p.jsonl" }),
+      agentTestContext({ parentSession: "/p.jsonl" }, home),
     );
     const text = (event.messages[0] as { content: [{ text: string }] }).content[0]?.text as string;
     expect(text).not.toContain("AKIAIOSFODNN7EXAMPLE");
@@ -546,7 +631,7 @@ test("applies the default entry to agents without one", async () => {
   const home = await agentTestHome({ default: { guidance: "Shared note." } });
   try {
     const extension = await createExtension();
-    const event = await extension.context({ messages: [] }, agentTestContext(null));
+    const event = await extension.context({ messages: [] }, agentTestContext(null, home));
     expect(event.messages[0]).toMatchObject({
       content: [
         {

@@ -116,7 +116,7 @@ export async function resolveBrainRoots(
 }
 
 // Candidate project-config files in precedence order: primary first, legacy
-// fallback. Shared by the opencode-v2 and deepseek adapters so both resolve
+// fallback. Shared by the opencode-v2, deepseek, and pi adapters so they resolve
 // the same files in the same order.
 export function projectConfigPaths(projectDirectory: string): readonly string[] {
   return [

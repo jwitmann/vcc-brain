@@ -16,10 +16,10 @@ import { loadPiBrainConfigs } from "./brain-config.ts";
 import {
   ensurePiBrainRefusal,
   isPiBrainAvailable,
-  piSessionRefreshState,
-  setPiBrainAvailable,
   type PiRefreshSessionState,
   type PiSessionRuntime,
+  piSessionRefreshState,
+  setPiBrainAvailable,
 } from "./session-runtime.ts";
 
 export type { PiRefreshSessionState };
@@ -31,7 +31,7 @@ export type { PiRefreshSessionState };
 // Pi deviations (documented, not drift):
 // - No generation counter exists on this host, so the opencode
 //   isCurrent/isBrainAvailable guards have no counterpart: config gates
-//   are the only staleness protection. A settings-file reload landing
+//   are the only staleness protection. A project-config reload landing
 //   mid-evaluation cannot corrupt state because each evaluation is local.
 // - The host exposes no prompt-cache report to extensions, so the
 //   cold-cache gate is always passed (core `isCacheCold(null)` is true by
@@ -137,7 +137,7 @@ export async function maybeRefreshPiPreambleAndRemind(
   const base = { content: baseContent, refreshed: false, cacheable: baseContent };
   let configs: Awaited<ReturnType<typeof loadPiBrainConfigs>>;
   try {
-    configs = await loadPiBrainConfigs(options.homeDirectory, loadBlock);
+    configs = await loadPiBrainConfigs(options.projectDirectory, loadBlock);
   } catch {
     return base;
   }

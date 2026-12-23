@@ -1,4 +1,3 @@
-import { homedir } from "node:os";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import { estimateEntryTokens } from "@jwitmann/vcc-brain-core/context/tokens";
@@ -72,7 +71,7 @@ export function registerPiCompactionLifecycle(pi: ExtensionAPI, runtime: PiSessi
 
     let config: PiContextManagementConfig;
     try {
-      config = await loadPiContextConfig(homedir(), undefined);
+      config = await loadPiContextConfig(context.cwd, undefined);
     } catch {
       return;
     }

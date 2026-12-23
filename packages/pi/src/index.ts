@@ -22,7 +22,7 @@ import { registerPiCompactionLifecycle } from "./compaction-shaping.ts";
 import {
   loadPiRedactPolicy,
   maybeTrimPiContext,
-  memoPiSettingsBlock,
+  memoPiProjectConfigBlock,
   piStateRoots,
   registerPiContextManagement,
   resolvePiTuckPresent,
@@ -95,26 +95,26 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
         }
       }
       pending ??= renderMessage(context.cwd);
-      // The settings read below delays this event's own await past the
+      // The project-config read below delays this event's own await past the
       // rejection window, so mark handling up front: rejections still
       // surface to whoever awaits the shared promise below.
       pending.catch(() => undefined);
       // Per-agent override, resolved per event against the memoized
-      // settings block that trim and refresh share below (one settings
-      // read per event). Invalid settings degrade to the default policy;
-      // refresh below stays idle on the same failure as before.
-      const loadSettingsBlock = memoPiSettingsBlock(homedir(), undefined);
+      // project config block that trim and refresh share below (one
+      // `.vcc-brain/config.json` read per event). Invalid config degrades
+      // to the default policy; refresh below stays idle on the same failure.
+      const loadConfigBlock = memoPiProjectConfigBlock(context.cwd, undefined);
       let policy: AgentPolicy = DEFAULT_AGENT_POLICY;
       try {
-        const configs = await loadPiBrainConfigs(homedir(), loadSettingsBlock);
+        const configs = await loadPiBrainConfigs(context.cwd, loadConfigBlock);
         policy = resolvePiAgentPolicy(configs.agents, context);
       } catch {
         // Keep the default policy: current behavior.
       }
       // Render-time policy, shared with the cache check below: the memoized
-      // settings block serves both with one settings read per event. A
+      // project config block serves both with one file read per event. A
       // broken block falls back to default-on (safe direction).
-      const redactPolicy = await loadPiRedactPolicy(homedir(), loadSettingsBlock).catch(
+      const redactPolicy = await loadPiRedactPolicy(context.cwd, loadConfigBlock).catch(
         () => DEFAULT_REDACT_POLICY,
       );
       // Policy-flip eviction: the single-slot cache carries the hash it was
@@ -129,7 +129,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
       // the second call returns the same in-flight promise (coalesced), and
       // keeping the sync kickoff before the awaits below is what prevents a
       // duplicate render. On a policy flip the first render is awaited past
-      // the settings read and then discarded; that wasted render is the
+      // the project-config read and then discarded; that wasted render is the
       // price of never letting an event observe a half-resolved cache.
       pending ??= renderMessage(context.cwd);
       pending.catch(() => undefined);
@@ -160,7 +160,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
             event.messages as Parameters<typeof maybeTrimPiContext>[0],
             context,
             runtime,
-            loadSettingsBlock,
+            loadConfigBlock,
           );
         } catch {
           // Trim is best-effort: a failed pass leaves the messages intact.
@@ -226,7 +226,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
         );
       }
       // Trim and refresh/reminders share the memoized block above:
-      // one settings read per event.
+      // one `.vcc-brain/config.json` read per event.
       await runTrim();
       // Refresh-then-remind runs best-effort after trim. Only a
       // successful fresh render replaces the cached preamble (and flips a
@@ -266,7 +266,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
               },
             },
             runtime,
-            loadSettingsBlock,
+            loadConfigBlock,
           );
           if (!isCurrent()) {
             return { messages: event.messages };
@@ -379,7 +379,9 @@ async function renderMessage(projectDirectory: string) {
   // (over-scrub, never under-scrub); a mid-session flip takes effect on
   // the next render, and the refresh fingerprint carries the resolved
   // policy so an enabled refresh re-renders on change.
-  const redactPolicy = await loadPiRedactPolicy(home, undefined).catch(() => DEFAULT_REDACT_POLICY);
+  const redactPolicy = await loadPiRedactPolicy(projectDirectory, undefined).catch(
+    () => DEFAULT_REDACT_POLICY,
+  );
   const preamble = renderPreamble(
     await snapshotPromise,
     {

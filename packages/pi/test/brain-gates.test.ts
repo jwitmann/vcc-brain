@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { maybeTrimPiContext } from "../src/context-handler.ts";
 import {
   createPiSessionRuntime,
-  setPiBrainAvailable,
   type PiSessionRuntime,
+  setPiBrainAvailable,
 } from "../src/session-runtime.ts";
 
 let home = "";
@@ -28,16 +28,16 @@ afterEach(async () => {
 
 async function enable() {
   const { writeFile, mkdir } = await import("node:fs/promises");
-  await mkdir(join(home, ".pi", "agent"), { recursive: true });
+  await mkdir(join(home, ".vcc-brain"), { recursive: true });
   await writeFile(
-    join(home, ".pi", "agent", "settings.json"),
-    JSON.stringify({ "vcc-brain": { contextManagement: { enabled: true } } }),
+    join(home, ".vcc-brain", "config.json"),
+    JSON.stringify({ contextManagement: { enabled: true } }),
   );
-  vi.stubEnv("HOME", home);
 }
 
 function gateContext(tokens: number | null) {
   return {
+    cwd: home,
     hasUI: false,
     getContextUsage: () => ({ tokens, contextWindow: 100000, percent: 95 }),
     sessionManager: {

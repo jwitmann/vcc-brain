@@ -1,4 +1,3 @@
-import { homedir } from "node:os";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildCompactionPrompt } from "@jwitmann/vcc-brain-core/context/compaction";
 import {
@@ -148,7 +147,7 @@ export async function evaluatePiIdleCompaction(
 
   let config: PiContextManagementConfig;
   try {
-    config = await loadPiContextConfig(homedir(), undefined);
+    config = await loadPiContextConfig(context.cwd, undefined);
   } catch {
     return;
   }

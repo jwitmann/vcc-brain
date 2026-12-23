@@ -12,8 +12,8 @@ import {
 import {
   createPiSessionRuntime,
   isPiBrainAvailable,
-  setPiBrainAvailable,
   type PiSessionRuntime,
+  setPiBrainAvailable,
 } from "../src/session-runtime.ts";
 
 let home = "";
@@ -50,10 +50,10 @@ function toolResult(toolCallId: string, isError = false) {
   };
 }
 
-async function enableSettings(value: unknown) {
+async function writeProjectConfig(value: unknown) {
   const { writeFile, mkdir } = await import("node:fs/promises");
-  await mkdir(join(home, ".pi", "agent"), { recursive: true });
-  await writeFile(join(home, ".pi", "agent", "settings.json"), JSON.stringify(value));
+  await mkdir(join(project, ".vcc-brain"), { recursive: true });
+  await writeFile(join(project, ".vcc-brain", "config.json"), JSON.stringify(value));
 }
 
 function options(overrides: Partial<PiRefreshOptions> = {}): PiRefreshOptions {
@@ -129,7 +129,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("stays silent without an initialized Brain, even when enabled", async () => {
-    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await writeProjectConfig({ preambleRefresh: { enabled: true } });
     const renderFresh = vi.fn(async () => ({ loaded: true, initialized: true, text: "fresh" }));
     const result = await maybeRefreshPiPreambleAndRemind(
       options({ renderFresh }),
@@ -145,7 +145,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("first evaluation seeds the baseline without refreshing", async () => {
-    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await writeProjectConfig({ preambleRefresh: { enabled: true } });
     setPiBrainAvailable(runtime, "refresh-session", true);
     const renderFresh = vi.fn(async () => ({
       loaded: true,
@@ -166,7 +166,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("a Brain move above the floor re-renders", async () => {
-    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await writeProjectConfig({ preambleRefresh: { enabled: true } });
     setPiBrainAvailable(runtime, "refresh-session", true);
     await maybeRefreshPiPreambleAndRemind(options(), runtime, undefined);
     await moveBrain();
@@ -179,7 +179,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("a Brain move below the floor stays cached", async () => {
-    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await writeProjectConfig({ preambleRefresh: { enabled: true } });
     setPiBrainAvailable(runtime, "refresh-session", true);
     await maybeRefreshPiPreambleAndRemind(options(), runtime, undefined);
     await moveBrain();
@@ -196,7 +196,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("post-compaction bypasses the floor exactly once", async () => {
-    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await writeProjectConfig({ preambleRefresh: { enabled: true } });
     setPiBrainAvailable(runtime, "refresh-session", true);
     await maybeRefreshPiPreambleAndRemind(options(), runtime, undefined);
     await moveBrain();
@@ -225,11 +225,11 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("a stale pending flag never grants a later opt-in a bypass", async () => {
-    await enableSettings({ "vcc-brain": {} });
+    await writeProjectConfig({});
     setPiBrainAvailable(runtime, "refresh-session", true);
     markPiRefreshPending(runtime, "refresh-session");
     await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }), runtime, undefined);
-    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await writeProjectConfig({ preambleRefresh: { enabled: true } });
     // Baseline seeds on this first enabled evaluation.
     await maybeRefreshPiPreambleAndRemind(options({ usageTokens: 100 }), runtime, undefined);
     await moveBrain();
@@ -247,9 +247,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("crossing the tool-call threshold appends the reminder once per era", async () => {
-    await enableSettings({
-      "vcc-brain": { brainUpdates: { enabled: true, toolCallThreshold: 2 } },
-    });
+    await writeProjectConfig({ brainUpdates: { enabled: true, toolCallThreshold: 2 } });
     setPiBrainAvailable(runtime, "refresh-session", true);
     const pair = (id: string) => [toolCall(id), toolResult(id)];
     const two = [...pair("a"), ...pair("b")];
@@ -283,9 +281,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("maintenance false suppresses the reminder for the agent", async () => {
-    await enableSettings({
-      "vcc-brain": { brainUpdates: { enabled: true, toolCallThreshold: 1 } },
-    });
+    await writeProjectConfig({ brainUpdates: { enabled: true, toolCallThreshold: 1 } });
     setPiBrainAvailable(runtime, "refresh-session", true);
     const pair = (id: string) => [toolCall(id), toolResult(id)];
     const two = [...pair("a"), ...pair("b")];
@@ -299,9 +295,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("a sub-floor Brain change does not reset the reminder baseline", async () => {
-    await enableSettings({
-      "vcc-brain": { brainUpdates: { enabled: true, toolCallThreshold: 1 } },
-    });
+    await writeProjectConfig({ brainUpdates: { enabled: true, toolCallThreshold: 1 } });
     setPiBrainAvailable(runtime, "refresh-session", true);
     const pair = (id: string) => [toolCall(id), toolResult(id)];
     // First observation seeds the baseline with one completed call.
@@ -327,7 +321,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("a failed fresh render keeps the base content", async () => {
-    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await writeProjectConfig({ preambleRefresh: { enabled: true } });
     setPiBrainAvailable(runtime, "refresh-session", true);
     await maybeRefreshPiPreambleAndRemind(options(), runtime, undefined);
     await moveBrain();
@@ -344,7 +338,7 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
   });
 
   test("a failed fresh render clears Brain availability", async () => {
-    await enableSettings({ "vcc-brain": { preambleRefresh: { enabled: true } } });
+    await writeProjectConfig({ preambleRefresh: { enabled: true } });
     setPiBrainAvailable(runtime, "refresh-session", true);
     await maybeRefreshPiPreambleAndRemind(options(), runtime, undefined);
     await moveBrain();
@@ -360,11 +354,9 @@ describe("maybeRefreshPiPreambleAndRemind", () => {
 });
 
 test("the cacheable base never carries the reminder, even across a refresh (H7)", async () => {
-  await enableSettings({
-    "vcc-brain": {
-      preambleRefresh: { enabled: true },
-      brainUpdates: { enabled: true, toolCallThreshold: 1 },
-    },
+  await writeProjectConfig({
+    preambleRefresh: { enabled: true },
+    brainUpdates: { enabled: true, toolCallThreshold: 1 },
   });
   setPiBrainAvailable(runtime, "refresh-session", true);
   const pair = (id: string) => [toolCall(id), toolResult(id)];

@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { appendReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { piAgentDir, piSettingsFile, piStateRoots } from "../src/context-handler.ts";
+import { piStateRoots } from "../src/context-handler.ts";
 import {
   clearPiCompactionFailure,
   createPiSessionRuntime,
@@ -46,19 +46,17 @@ afterEach(async () => {
 });
 
 async function enable(overrides: Record<string, unknown> = {}): Promise<void> {
-  await mkdir(piAgentDir(home), { recursive: true });
+  await mkdir(join(home, ".vcc-brain"), { recursive: true });
   await writeFile(
-    piSettingsFile(home),
+    join(home, ".vcc-brain", "config.json"),
     JSON.stringify({
-      "vcc-brain": {
-        contextManagement: {
-          enabled: true,
-          ratio: 0.5,
-          hardCapTokens: 500_000,
-          compactOnComplete: true,
-          compactFloorTokens: 32_000,
-          ...overrides,
-        },
+      contextManagement: {
+        enabled: true,
+        ratio: 0.5,
+        hardCapTokens: 500_000,
+        compactOnComplete: true,
+        compactFloorTokens: 32_000,
+        ...overrides,
       },
     }),
     "utf8",
@@ -68,6 +66,7 @@ async function enable(overrides: Record<string, unknown> = {}): Promise<void> {
 function triggerContext(tokens: number | null, idleState = true, window = 100_000) {
   let idle = idleState;
   return {
+    cwd: home,
     getContextUsage: () => ({ tokens, contextWindow: window, percent: 50 }),
     compact: vi.fn(),
     isIdle: () => idle,

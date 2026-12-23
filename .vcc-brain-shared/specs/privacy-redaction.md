@@ -35,7 +35,7 @@ Tool descriptions disclose masking (`secret values are masked`) so the model doe
 Surfaces, in merge order:
 
 - OpenCode: `vcc-brain.redact` in `opencode.json` (legacy `operator.redact` accepted), merged over by top-level `redact` in `<project>/.vcc-brain/config.json`.
-- Pi: `vcc-brain.redact` in the Pi settings file; no project file.
+- Pi: top-level `redact` in `<project>/.vcc-brain/config.json` (legacy `.operator/config.json` fallback, no `vcc-brain` wrapper, no settings-file or global layer).
 - DeepSeek main bundle: profile `redact` merged over by the project file. The standalone recall bundle (`vcc-brain-tool-recall` loader row) resolves the project file over the defaults per call: profile-level `redact` does not reach it.
 - Codex and Claude Code: no harness-side setting. The whole surface is the top-level `redact` in `<project>/.vcc-brain/config.json`, read by the `preamble` command that renders the text they inject. A Tier-2 operator allowlisting a fixture key or diagnosing over-masking edits that file.
 - Helper excerpts resolve the project file per query over the defaults. `recall-cross query` and `recall-cross recall` scope it the same way: `--project-dir` when stated (the adapters pass it on both), else the helper's working directory.

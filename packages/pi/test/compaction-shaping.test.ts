@@ -13,7 +13,6 @@ import {
 import {
   isPiTuckPresent,
   piAgentDir,
-  piSettingsFile,
   piStateRoots,
   registerPiContextManagement,
   resolvePiTuckPresent,
@@ -31,6 +30,7 @@ type Handler = (event: never, context: never) => Promise<unknown> | unknown;
 
 function makeContext(sessionID: string, sessionDir: string) {
   return {
+    cwd: process.env.HOME ?? "",
     hasUI: false,
     getContextUsage: () => ({ tokens: 95_000, contextWindow: 100_000, percent: 95 }),
     sessionManager: {
@@ -64,11 +64,11 @@ describe("registerPiCompactionLifecycle", () => {
     vi.unstubAllEnvs();
   });
 
-  async function writeSettings(block: Record<string, unknown>): Promise<void> {
-    await mkdir(piAgentDir(home), { recursive: true });
+  async function writeProjectConfig(block: Record<string, unknown>): Promise<void> {
+    await mkdir(join(home, ".vcc-brain"), { recursive: true });
     await writeFile(
-      piSettingsFile(home),
-      JSON.stringify({ "vcc-brain": { contextManagement: block } }),
+      join(home, ".vcc-brain", "config.json"),
+      JSON.stringify({ contextManagement: block }),
       "utf8",
     );
   }
@@ -100,7 +100,7 @@ describe("registerPiCompactionLifecycle", () => {
   }
 
   test("registers no session_before_compact override handler", async () => {
-    await writeSettings({ enabled: true });
+    await writeProjectConfig({ enabled: true });
     const handlers = extension(runtime);
     expect(handlers.has("session_before_compact")).toBe(false);
     expect(handlers.has("session_compact")).toBe(true);
@@ -108,7 +108,7 @@ describe("registerPiCompactionLifecycle", () => {
   });
 
   test("matched backstop self-request records shaped engine and trigger/summarized parity", async () => {
-    await writeSettings({ enabled: true });
+    await writeProjectConfig({ enabled: true });
     const sessionID = "s-shaped";
     setPiBrainAvailable(runtime, sessionID, true);
     runtime.pendingCompactionRequests.set(sessionID, {
@@ -148,7 +148,7 @@ describe("registerPiCompactionLifecycle", () => {
   });
 
   test("pi-tuck executed cut for a Brain request records unknown engine and keeps parity", async () => {
-    await writeSettings({ enabled: true });
+    await writeProjectConfig({ enabled: true });
     const sessionID = "s-coexist-cut";
     setPiBrainAvailable(runtime, sessionID, true);
     runtime.pendingCompactionRequests.set(sessionID, {
@@ -187,7 +187,7 @@ describe("registerPiCompactionLifecycle", () => {
   });
 
   test("host-initiated threshold cut records manual so restart hydration does not stamp fired", async () => {
-    await writeSettings({ enabled: true });
+    await writeProjectConfig({ enabled: true });
     const sessionID = "s-host-cut";
     setPiBrainAvailable(runtime, sessionID, true);
     const handlers = extension(runtime);
@@ -215,7 +215,7 @@ describe("registerPiCompactionLifecycle", () => {
   });
 
   test("expired pending request is ignored and deleted", async () => {
-    await writeSettings({ enabled: true });
+    await writeProjectConfig({ enabled: true });
     const sessionID = "s-expired";
     setPiBrainAvailable(runtime, sessionID, true);
     runtime.pendingCompactionRequests.set(sessionID, {
@@ -238,7 +238,7 @@ describe("registerPiCompactionLifecycle", () => {
   });
 
   test("completion timestamp and pending cleanup run when context management is disabled", async () => {
-    await writeSettings({ enabled: false });
+    await writeProjectConfig({ enabled: false });
     const sessionID = "s-disabled";
     runtime.pendingCompactionRequests.set(sessionID, {
       cause: "ratio",
@@ -260,7 +260,7 @@ describe("registerPiCompactionLifecycle", () => {
   });
 
   test("session_compact_failed on non-abort failure deletes pending and records failure backoff", async () => {
-    await writeSettings({ enabled: true });
+    await writeProjectConfig({ enabled: true });
     const sessionID = "s-failed";
     runtime.pendingCompactionRequests.set(sessionID, {
       cause: "ratio",
@@ -289,7 +289,7 @@ describe("registerPiCompactionLifecycle", () => {
   });
 
   test("session_compact_failed with aborted true (pi-tuck refusal or user abort) deletes pending without backoff", async () => {
-    await writeSettings({ enabled: true });
+    await writeProjectConfig({ enabled: true });
     const handlers = extension(runtime);
     const handler = handlers.get("session_compact_failed");
     if (!handler) throw new Error("session_compact_failed not registered");

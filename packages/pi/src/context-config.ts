@@ -50,7 +50,7 @@ export function parsePiContextManagementBlock(
   if (typeof block !== "object" || Array.isArray(block)) {
     return {
       ok: false,
-      error: { message: 'The "vcc-brain.contextManagement" block must be an object.' },
+      error: { message: 'The "contextManagement" block must be an object.' },
     };
   }
   const record = block as {
@@ -64,7 +64,7 @@ export function parsePiContextManagementBlock(
   if (record.enabled !== undefined && typeof record.enabled !== "boolean") {
     return {
       ok: false,
-      error: { message: 'The "vcc-brain.contextManagement.enabled" option must be a boolean.' },
+      error: { message: 'The "contextManagement.enabled" option must be a boolean.' },
     };
   }
   if (
@@ -76,8 +76,7 @@ export function parsePiContextManagementBlock(
     return {
       ok: false,
       error: {
-        message:
-          'The "vcc-brain.contextManagement.keepRecentTurns" option must be a non-negative number.',
+        message: 'The "contextManagement.keepRecentTurns" option must be a non-negative number.',
       },
     };
   }
@@ -90,7 +89,7 @@ export function parsePiContextManagementBlock(
     return {
       ok: false,
       error: {
-        message: 'The "vcc-brain.contextManagement.ratio" option must be a positive number.',
+        message: 'The "contextManagement.ratio" option must be a positive number.',
       },
     };
   }
@@ -103,8 +102,7 @@ export function parsePiContextManagementBlock(
     return {
       ok: false,
       error: {
-        message:
-          'The "vcc-brain.contextManagement.hardCapTokens" option must be a positive number.',
+        message: 'The "contextManagement.hardCapTokens" option must be a positive number.',
       },
     };
   }
@@ -112,7 +110,7 @@ export function parsePiContextManagementBlock(
     return {
       ok: false,
       error: {
-        message: 'The "vcc-brain.contextManagement.compactOnComplete" option must be a boolean.',
+        message: 'The "contextManagement.compactOnComplete" option must be a boolean.',
       },
     };
   }
@@ -125,8 +123,7 @@ export function parsePiContextManagementBlock(
     return {
       ok: false,
       error: {
-        message:
-          'The "vcc-brain.contextManagement.compactFloorTokens" option must be a non-negative number.',
+        message: 'The "contextManagement.compactFloorTokens" option must be a non-negative number.',
       },
     };
   }
@@ -200,7 +197,7 @@ function readNullablePositiveNumber(
     return {
       ok: false,
       error: {
-        message: `The "vcc-brain.contextManagement.${key}" option must be a positive ${kind} or null.`,
+        message: `The "contextManagement.${key}" option must be a positive ${kind} or null.`,
       },
     };
   }

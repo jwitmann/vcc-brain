@@ -32,9 +32,23 @@ Secondary signal: the footer shows `· VCC Brain Active (vX.Y.Z)`; local builds 
 
 Run each in a new conversation. See [Getting Started](../getting-started.md#appendix-commands) for what each command does.
 
+### Configuration
+
+All configurable VCC Brain features on Pi read one per-project file: `<project>/.vcc-brain/config.json` in the session's project directory (`context.cwd`), with legacy `<project>/.operator/config.json` used only when the primary file is absent. Feature blocks are flat top-level keys with no `vcc-brain` wrapper: `contextManagement`, `preambleRefresh`, `brainUpdates`, `redact`, and `agents` (`peers` for cross-session recall shares the same file). Pi never reads VCC Brain config from `~/.pi/agent/settings.json`, `PI_CODING_AGENT_DIR`, or project `.pi/settings.json`, and ignores a `"vcc-brain"` key if present.
+
+The file is scaffolded by `/vcc-brain:project-init` with context management, preamble refresh, and brain-update nudges disabled (identical to no file). Edits are picked up on the next event or tool call — no Pi restart is required.
+
+An absent file or absent block uses defaults (all features off except `redact`, which defaults on). Unreadable files (other than absence), invalid JSON, a non-object JSON root, or wrong-typed values fail loud rather than running with half-parsed config:
+
+- Context-management trim skips that pass and shows a `· VCC Brain Config Error` status plus an error notification when UI exists; idle compaction triggers and compaction receipts stand down for that event.
+- Preamble refresh, brain-update reminders, and per-agent policy fall back to off/default policy for that event.
+- Redaction falls back to the default-on masking policy (over-scrubs, never under-scrubs).
+
+Fix `.vcc-brain/config.json` and the next event uses it immediately.
+
 ### Compaction
 
-VCC Brain's Pi context management is opt-in via `"vcc-brain": { "contextManagement": { "enabled": true } }` in `~/.pi/agent/settings.json` (off by default). Brain never compiles a local `vcc` checkpoint on Pi and never registers a `session_before_compact` override or cancellation handler: summaries are produced by Pi's native summarizer, or by `pi-tuck` when you pair it. There is no mode key — ownership follows automatic detection of `pi-tuck` and a stale `mode` key in config is ignored.
+VCC Brain's Pi context management is opt-in via `contextManagement.enabled: true` in `<project>/.vcc-brain/config.json` (off by default; see [Configuration](#configuration)). Brain never compiles a local `vcc` checkpoint on Pi and never registers a `session_before_compact` override or cancellation handler: summaries are produced by Pi's native summarizer, or by `pi-tuck` when you pair it. There is no mode key — ownership follows automatic detection of `pi-tuck` and a stale `mode` key in config is ignored.
 
 Without `pi-tuck` (standalone backstop), `contextManagement.enabled: true` provides:
 
@@ -55,7 +69,7 @@ With [pi-tuck](https://github.com/galyavin/pi-tuck) paired (installed via `pi in
 
 When context management is enabled on Pi, trim persists size-eligible non-error tool-result payloads (above 128 words or 1024 characters, and carrying no `pi-tuck` clip marker) outside the trailing keep window as files under `<sessionDir>/vcc-brain/omitted/<sessionID>/` and replaces them in the outbound request with notices carrying `Content ID: omitted-NNN`. Keys are `pi:<toolCallId>:output` (independent of message position), and the mapping index is append-only: pruning deletes payload files only, never index rows, so re-trimming a key always emits the same notice and IDs never recycle.
 
-Per-session retention defaults to 30 days, 32 MiB, and 2,000 live payload files. Configure optional overrides inside `vcc-brain.contextManagement` in `~/.pi/agent/settings.json` (flat keys alongside `enabled`, `ratio`, etc.):
+Per-session retention defaults to 30 days, 32 MiB, and 2,000 live payload files. Configure optional overrides inside `contextManagement` in `<project>/.vcc-brain/config.json` (flat keys alongside `enabled`, `ratio`, etc.):
 
 - `omissionRetentionDays`: positive number of days for maximum payload age (default `30`); set `null` to disable age-based eviction; `0` is invalid.
 - `omissionMaxBytes`: positive integer maximum total live omitted payload bytes (default `33554432`, 32 MiB); set `null` to disable; `0` is invalid.
@@ -65,23 +79,23 @@ Count sweeps run on stores that add payloads and full policy sweeps run at most 
 
 ### Preamble Refresh
 
-Opt-in mid-session preamble re-render when the Brain changes on disk — independent from context management, disabled by default, with its own switch. Configure in the `vcc-brain` object in `~/.pi/agent/settings.json`:
+Opt-in mid-session preamble re-render when the Brain changes on disk — independent from context management, disabled by default, with its own switch. Configure in the top-level `preambleRefresh` block in `<project>/.vcc-brain/config.json`:
 
 ```jsonc
-{ "vcc-brain": { "preambleRefresh": { "enabled": true } } }
+{ "preambleRefresh": { "enabled": true } }
 ```
 
-Evaluation runs per context event after trim and re-renders only when the Brain fingerprint changed. This host exposes no generation counter and no prompt-cache report, so the cold-cache gate always passes; the size floor still applies: no refresh below the floor unless a compaction just ran (a compaction arms a one-shot bypass when `contextManagement` and Brain are enabled). A refresh never triggers trim or compaction evaluation by itself. Every refresh appends one JSON line to the session context log; re-render failures keep the old preamble. A wrong-typed block throws at startup instead of falling back.
+Evaluation runs per context event after trim and re-renders only when the Brain fingerprint changed. This host exposes no generation counter and no prompt-cache report, so the cold-cache gate always passes; the size floor still applies: no refresh below the floor unless a compaction just ran (a compaction arms a one-shot bypass when `contextManagement` and Brain are enabled). A refresh never triggers trim or compaction evaluation by itself. Every refresh appends one JSON line to the session context log; re-render failures keep the old preamble. Wrong-typed blocks fail loud per [Configuration](#configuration) and leave refresh off until fixed.
 
 ### Brain Updates
 
-Opt-in nudge to record durable knowledge — never an automatic Brain writer. Disabled by default, with its own switch. Configure in the `vcc-brain` object in `~/.pi/agent/settings.json`:
+Opt-in nudge to record durable knowledge — never an automatic Brain writer. Disabled by default, with its own switch. Configure in the top-level `brainUpdates` block in `<project>/.vcc-brain/config.json`:
 
 ```jsonc
-{ "vcc-brain": { "brainUpdates": { "enabled": true, "toolCallThreshold": 25 } } }
+{ "brainUpdates": { "enabled": true, "toolCallThreshold": 25 } }
 ```
 
-The adapter counts completed tool calls since the last Brain change — assistant tool calls paired with results by ID (errors count); the adapter's own `vcc-brain-*` tool calls are excluded — and appends one static reminder on the first request crossing the threshold. The reminder is one-shot and is never baked into the cached preamble. A Brain change resets the baseline, and the per-agent `maintenance` switch gates the reminder per agent (see [Per-Agent Preamble Policy](#per-agent-preamble-policy)). Every reminder appends one JSON line to the session context log. A wrong-typed block throws at startup instead of falling back.
+The adapter counts completed tool calls since the last Brain change — assistant tool calls paired with results by ID (errors count); the adapter's own `vcc-brain-*` tool calls are excluded — and appends one static reminder on the first request crossing the threshold. The reminder is one-shot and is never baked into the cached preamble. A Brain change resets the baseline, and the per-agent `maintenance` switch gates the reminder per agent (see [Per-Agent Preamble Policy](#per-agent-preamble-policy)). Every reminder appends one JSON line to the session context log. Wrong-typed blocks fail loud per [Configuration](#configuration) and leave reminders off until fixed.
 
 ### Per-Agent Preamble Policy
 
@@ -89,19 +103,17 @@ Optional overrides controlling which agents receive the memory context and the b
 
 ```jsonc
 {
-  "vcc-brain": {
-    "agents": {
-      "subagent": { "maintenance": false },
-      "default": {
-        "guidance": ["Follow the project's error-handling conventions."],
-        "guidanceFiles": ["docs/team-notes.md"]
-      }
+  "agents": {
+    "subagent": { "maintenance": false },
+    "default": {
+      "guidance": ["Follow the project's error-handling conventions."],
+      "guidanceFiles": ["docs/team-notes.md"]
     }
   }
 }
 ```
 
-Entries match the session class: `main` for interactive sessions, `subagent` for headless (`--no-session`) processes and forks or clones carrying a parent session; `default` applies to every agent without its own entry, and is itself optional. `memoryContext: false` withholds the memory content — and its load-failure diagnostic too, since the agent had nothing to use. `maintenance: false` withholds the brain-update reminder. `guidance` is inline text (a string or array of strings); `guidanceFiles` are project-relative paths read at injection time. Combined guidance is capped at 8000 characters. Configure in the `vcc-brain` object in `~/.pi/agent/settings.json`. An invalid block throws at startup, so fix the reported key rather than working around it.
+Entries match the session class: `main` for interactive sessions, `subagent` for headless (`--no-session`) processes and forks or clones carrying a parent session; `default` applies to every agent without its own entry, and is itself optional. `memoryContext: false` withholds the memory content — and its load-failure diagnostic too, since the agent had nothing to use. `maintenance: false` withholds the brain-update reminder. `guidance` is inline text (a string or array of strings); `guidanceFiles` are project-relative paths read at injection time. Combined guidance is capped at 8000 characters. Configure in the top-level `agents` block in `<project>/.vcc-brain/config.json`. An invalid block fails loud per [Configuration](#configuration) and uses the default policy for that event until fixed.
 
 ### Cross-Session Recall
 
@@ -119,7 +131,7 @@ Sharing is mutual: the other project must list this one back. Without a mutual d
 
 ### Redaction
 
-Preamble and guidance, restored omission payloads, same-session recall and search results, and cross-session excerpts mask secret-shaped values by default before they enter a turn; restores keep their structure with only values masked. Brain never compiles local checkpoint bodies on Pi: compaction summaries come from Pi's native summarizer or from `pi-tuck`, which handle their own summary text. Configure with `"vcc-brain": { "redact": {…} }` in Pi's settings file; Pi has no project-level redaction surface. `allows` takes exact values that must never mask, such as example keys or test fixtures.
+Preamble and guidance, restored omission payloads, same-session recall and search results, and cross-session excerpts mask secret-shaped values by default before they enter a turn; restores keep their structure with only values masked. Brain never compiles local checkpoint bodies on Pi: compaction summaries come from Pi's native summarizer or from `pi-tuck`, which handle their own summary text. Configure with top-level `"redact": {…}` in `<project>/.vcc-brain/config.json` (per project; a broken block falls back to default-on masking). `allows` takes exact values that must never mask, such as example keys or test fixtures.
 
 Pi's own file-reading tools are outside the contract: they only mask where VCC Brain renders.
 
@@ -137,3 +149,4 @@ pi update --extensions
 - VCC Brain commands appear with a numeric suffix such as `:1`: another extension registered the same name. Use the suffixed name or rename the conflicting extension.
 - Subagents do not receive VCC Brain: only persistent package registrations are inherited by child processes. Install via the command above rather than a temporary `-e` registration.
 - Footer `Unavailable` or missing memory: see [Troubleshooting](../troubleshooting.md).
+- `· VCC Brain Config Error` or features not turning on: check `<project>/.vcc-brain/config.json` in the session's project directory — valid JSON, flat blocks (`contextManagement`, `preambleRefresh`, `brainUpdates`) with no `"vcc-brain"` wrapper, and correct value types. Settings in `~/.pi/agent/settings.json` are never read. Save the fixed file and send the next message; no restart needed.
