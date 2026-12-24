@@ -32,6 +32,28 @@ test("counts tokens for plain text", () => {
   expect(countTextTokens("hello world")).toBeGreaterThan(0);
 });
 
+test("counts special-token literals as text without throwing", () => {
+  expect(countTextTokens("<|endoftext|>")).toBeGreaterThan(1);
+  expect(countTextTokens("<|im_start|>")).toBeGreaterThan(1);
+  expect(countTextTokens("<|im_end|>")).toBeGreaterThan(1);
+  expect(countTextTokens("before <|im_start|>middle<|im_end|> after")).toBeGreaterThan(0);
+
+  const messages: RequestMessage[] = [
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          id: "tool_1",
+          name: "shell",
+          result: { type: "text", value: "Disallowed special token found: <|endoftext|>" },
+        },
+      ],
+    },
+  ];
+  expect(countRequestMessagesTokens(messages)).toBeGreaterThan(0);
+});
+
 test("counts tokens across request-view part kinds", () => {
   const messages: RequestMessage[] = [
     { role: "user", content: [{ type: "text", text: "Summarize the report" }] },

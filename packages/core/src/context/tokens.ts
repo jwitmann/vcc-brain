@@ -84,8 +84,14 @@ export const EMPTY_ESTIMATOR: ContextEstimator = {
   outboundLocalTokens: null,
 };
 
+// An empty disallowed set stops `gpt-tokenizer`'s strict default from throwing
+// on literal special-token strings such as `<|endoftext|>`, which appear in
+// tool output and transcripts. Omitting `allowedSpecial` keeps those literals
+// tokenized as ordinary text rather than as control tokens.
+const NO_DISALLOWED_SPECIAL_TOKENS = new Set<string>();
+
 export function countTextTokens(text: string): number {
-  return encode(text).length;
+  return encode(text, { disallowedSpecial: NO_DISALLOWED_SPECIAL_TOKENS }).length;
 }
 
 // Pair a finished step's provider total with that request's outbound local
