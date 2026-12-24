@@ -5,6 +5,12 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v0.6.0] - 2026-12-24
+
+### Documentation
+
+- promote privacy redaction to feature ([`e4bc6f7`](https://github.com/jwitmann/vcc-brain/commit/e4bc6f7d0108db8910f134a29d6c8d42715ab576))
+
 ## [v0.5.0] - 2026-11-22
 
 ### Features

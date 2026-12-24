@@ -5,6 +5,27 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v2.13.0] - 2026-12-24
+
+### Features
+
+- add configurable omission retention and total trim accounting ([`ea9ebcc`](https://github.com/jwitmann/vcc-brain/commit/ea9ebccc65dc332385b58c75dca7ac72bfdf1c91))
+- calibrate context estimator and gate trim commit audit ([`2c51058`](https://github.com/jwitmann/vcc-brain/commit/2c510584d4385ba85b56dda49e8a1b21bd72ef24))
+- harvest DSH cache-step telemetry from existing sessions ([`b4ea87d`](https://github.com/jwitmann/vcc-brain/commit/b4ea87da557f0146dd5281f4ea849eb711825b61))
+- log live cache-step telemetry on finished steps ([`4cbfdbf`](https://github.com/jwitmann/vcc-brain/commit/4cbfdbfd897c4f1488533378457f685a4bad73bb))
+
+### Fixes
+
+- make omission mappings append-only with bounded retention ([`f21e7a0`](https://github.com/jwitmann/vcc-brain/commit/f21e7a08b26ce81ba4fa58019565f366937a87c7))
+
+### Documentation
+
+- promote privacy redaction to feature ([`e4bc6f7`](https://github.com/jwitmann/vcc-brain/commit/e4bc6f7d0108db8910f134a29d6c8d42715ab576))
+
+### Other
+
+- retire local VCC override and snapshot recall ([`81c6986`](https://github.com/jwitmann/vcc-brain/commit/81c698640dc7d4cf7ebfc0f4afbec3d0b4c38fb2))
+
 ## [v2.12.0] - 2026-12-15
 
 ### Features

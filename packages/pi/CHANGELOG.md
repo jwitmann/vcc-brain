@@ -5,6 +5,29 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.10.0] - 2026-12-24
+
+### Features
+
+- harden omission retention, audit gating, and trim hydration ([`4e970da`](https://github.com/jwitmann/vcc-brain/commit/4e970da144d653eada6feddf95b3e84aff4acad9))
+- harvest DSH cache-step telemetry from existing sessions ([`b4ea87d`](https://github.com/jwitmann/vcc-brain/commit/b4ea87da557f0146dd5281f4ea849eb711825b61))
+- log live cache-step telemetry on finished steps ([`911c363`](https://github.com/jwitmann/vcc-brain/commit/911c363711044172e6cc5a03867f6803ac600fd4))
+
+### Fixes
+
+- make omission mappings append-only with bounded retention ([`f21e7a0`](https://github.com/jwitmann/vcc-brain/commit/f21e7a08b26ce81ba4fa58019565f366937a87c7))
+- read feature config from project config.json ([`b1eeed8`](https://github.com/jwitmann/vcc-brain/commit/b1eeed82706767a0b79468e36484daff6036d4da))
+
+### Documentation
+
+- re-verify pi-tuck coexistence at 1.19.9, fix context-handler record ([`ea10ec4`](https://github.com/jwitmann/vcc-brain/commit/ea10ec424fd8fb9710fb3bb86ce50d1207d6acdc))
+- promote privacy redaction to feature ([`e4bc6f7`](https://github.com/jwitmann/vcc-brain/commit/e4bc6f7d0108db8910f134a29d6c8d42715ab576))
+
+### Other
+
+- retire local VCC compaction override and holster under pi-tuck ([`3181491`](https://github.com/jwitmann/vcc-brain/commit/3181491123a3bb86105811b81c7bf5ffb3302694))
+- remove dead compaction compiler and projection wrappers ([`bf6b360`](https://github.com/jwitmann/vcc-brain/commit/bf6b3604ee02adf990702e523bca36b53bfa807c))
+
 ## [v1.9.0] - 2026-12-15
 
 ### Features

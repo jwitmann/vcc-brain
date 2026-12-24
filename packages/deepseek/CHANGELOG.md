@@ -5,6 +5,27 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v0.12.0] - 2026-12-24
+
+### Features
+
+- add opt-in active tool-result pruning ([`cbb0567`](https://github.com/jwitmann/vcc-brain/commit/cbb0567b7bdb6b7c71bb4f0df0e007eb1befb2b1))
+- harvest DSH cache-step telemetry from existing sessions ([`b4ea87d`](https://github.com/jwitmann/vcc-brain/commit/b4ea87da557f0146dd5281f4ea849eb711825b61))
+- log live cache-step telemetry on finished steps ([`5655e5e`](https://github.com/jwitmann/vcc-brain/commit/5655e5e2fc6f2c1a1a6221a7d73fb108868affaf))
+
+### Fixes
+
+- namespace recall bundle row id to avoid collision ([`af093b8`](https://github.com/jwitmann/vcc-brain/commit/af093b8f0e915224d9d6a00274f12847173b6bf9))
+
+### Documentation
+
+- promote privacy redaction to feature ([`e4bc6f7`](https://github.com/jwitmann/vcc-brain/commit/e4bc6f7d0108db8910f134a29d6c8d42715ab576))
+- clarify context management configuration and troubleshooting ([`ded5f6a`](https://github.com/jwitmann/vcc-brain/commit/ded5f6a0054494eb05af3fd699c5082c07dfa803))
+
+### Other
+
+- compact on task complete at idle and stand down VCC pressure ([`12e1cab`](https://github.com/jwitmann/vcc-brain/commit/12e1cab08b25a18f5a873deeffa2c7c4da9bddaa))
+
 ## [v0.11.0] - 2026-12-15
 
 ### Fixes

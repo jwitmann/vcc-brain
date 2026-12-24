@@ -1,7 +1,7 @@
 {
   "name": "vcc-brain",
   "displayName": "VCC Brain",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Durable project and user memory for agent-driven development in Claude Code.",
   "author": {
     "name": "jwitmann"

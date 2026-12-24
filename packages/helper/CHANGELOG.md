@@ -5,6 +5,26 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.18.0] - 2026-12-24
+
+### Features
+
+- add opt-in active tool-result pruning ([`cbb0567`](https://github.com/jwitmann/vcc-brain/commit/cbb0567b7bdb6b7c71bb4f0df0e007eb1befb2b1))
+- harvest DSH cache-step telemetry from existing sessions ([`b4ea87d`](https://github.com/jwitmann/vcc-brain/commit/b4ea87da557f0146dd5281f4ea849eb711825b61))
+- harvest OpenCode cache-step telemetry from session database ([`a5fa1cd`](https://github.com/jwitmann/vcc-brain/commit/a5fa1cd15aa9e5e90dc822b6cf026d1d85b918f7))
+- harvest Pi cache-step telemetry from session files ([`e9c3840`](https://github.com/jwitmann/vcc-brain/commit/e9c3840fdab03c2dfe3e3fd267e44e060ab28ccd))
+- log live cache-step telemetry on finished steps ([`5655e5e`](https://github.com/jwitmann/vcc-brain/commit/5655e5e2fc6f2c1a1a6221a7d73fb108868affaf))
+- log live cache-step telemetry on finished steps ([`911c363`](https://github.com/jwitmann/vcc-brain/commit/911c363711044172e6cc5a03867f6803ac600fd4))
+
+### Fixes
+
+- namespace recall bundle row id to avoid collision ([`af093b8`](https://github.com/jwitmann/vcc-brain/commit/af093b8f0e915224d9d6a00274f12847173b6bf9))
+- read feature config from project config.json ([`b1eeed8`](https://github.com/jwitmann/vcc-brain/commit/b1eeed82706767a0b79468e36484daff6036d4da))
+
+### Documentation
+
+- promote privacy redaction to feature ([`e4bc6f7`](https://github.com/jwitmann/vcc-brain/commit/e4bc6f7d0108db8910f134a29d6c8d42715ab576))
+
 ## [v1.17.0] - 2026-12-15
 
 ### Features

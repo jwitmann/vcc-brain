@@ -1,6 +1,6 @@
 {
   "name": "@jwitmann/vcc-brain-codex",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "VCC Brain adapter for Codex.",
   "license": "BSD-3-Clause",
   "author": "jwitmann",
