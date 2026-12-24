@@ -2,10 +2,10 @@ import {
   type CacheBaseline,
   type CacheBaselineMessage,
   cacheMessageFromParts,
-  canonicalJson,
   compareCacheBaselines,
   createCacheBaseline,
   hashCanonical,
+  normalizeDshParts,
 } from "@jwitmann/vcc-brain-core/context/cache-step";
 import type { CacheStepReceipt } from "@jwitmann/vcc-brain-core/context/receipts";
 import { Data, Effect, FileSystem } from "effect";
@@ -111,43 +111,6 @@ export function pairModelKey(provider: unknown, model: unknown): string | null {
     && model !== ""
     ? `${provider}/${model}`
     : null;
-}
-
-// Normalize DSH content blocks to Core token-counter parts (Core counts
-// `text`/`reasoning` `.text` and `tool-call` `.input`). Images, files,
-// tool-change blocks, and unknown blocks become deterministic local text
-// placeholders for local `Est` counting and canonical signatures.
-function normalizeDshParts(content: readonly unknown[]): readonly unknown[] {
-  return content.map(block => {
-    if (!isRecord(block)) return { type: "text", text: canonicalJson(block) };
-    if ((block.type === "text" || block.type === "reasoning") && typeof block.text === "string") {
-      return { type: block.type, text: block.text };
-    }
-    if (block.type === "tool-call") {
-      return {
-        type: "tool-call",
-        id: typeof block.id === "string" ? block.id : "",
-        name: typeof block.name === "string" ? block.name : "",
-        input:
-          typeof block.arguments === "string" ? block.arguments : canonicalJson(block.arguments),
-      };
-    }
-    if (block.type === "image" && isRecord(block.attachment)) {
-      const id =
-        typeof block.attachment.attachmentId === "string" ? block.attachment.attachmentId : "";
-      const bytes = nonNegativeFiniteOrNull(block.attachment.bytes) ?? 0;
-      const offloaded = block.offloaded === true ? " offloaded" : "";
-      return { type: "text", text: `[image id=${id} bytes=${bytes}${offloaded}]` };
-    }
-    if (block.type === "file" && isRecord(block.attachment)) {
-      const name = typeof block.attachment.name === "string" ? block.attachment.name : "";
-      const id =
-        typeof block.attachment.attachmentId === "string" ? block.attachment.attachmentId : "";
-      const bytes = nonNegativeFiniteOrNull(block.attachment.bytes) ?? 0;
-      return { type: "text", text: `[file name=${canonicalJson(name)} bytes=${bytes} id=${id}]` };
-    }
-    return { type: "text", text: canonicalJson(block) };
-  });
 }
 
 function baselineMessageFor(message: Record<string, unknown>): CacheBaselineMessage {

@@ -62,9 +62,18 @@ export function registerSessionObservers(
   context: Context,
   deps: EventsDeps,
   runtime: DshRuntime,
+  cacheStep: ((rawSession: unknown, rawEvent: unknown) => Promise<void>) | null,
 ): void {
   context.on("session/event", (rawSession: unknown, rawEvent: unknown) => {
     const session = asSession(rawSession);
+    // Log-only live `cache-step` handling consumes or clears its pending
+    // baseline synchronously inside the call before its first `await`, so
+    // running it first covers `turn/end` cleanup without changing turn/end
+    // stash tracking or letting `dispatchSessionEvent` depend on it. Only
+    // `assistant/message` emits; `turn/end` and refresh-only flows never emit.
+    if (cacheStep !== null) {
+      void cacheStep(rawSession, rawEvent).catch(() => undefined);
+    }
     if (session !== null && asEvent(rawEvent)?.type === "turn/end") {
       // Track turn/end dispatch so an immediately following agent/status
       // idle listener can await the stash instead of racing it. The tracked

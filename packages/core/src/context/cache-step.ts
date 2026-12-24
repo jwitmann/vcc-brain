@@ -68,6 +68,50 @@ export function hashCanonical(value: unknown): string {
   return createHash("sha256").update(canonicalJson(value), "utf8").digest("hex");
 }
 
+function nonNegativeFiniteOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+// Normalize DSH content blocks to Core token-counter parts (Core counts
+// `text`/`reasoning` `.text` and `tool-call` `.input`). Images, files,
+// tool-change blocks, and unknown blocks become deterministic local text
+// placeholders for local `Est` counting and canonical signatures. Shared by
+// Helper's offline DSH harvester and DSH's live `cache-step` emitter so history
+// and live baselines hash identically; raw media bytes never enter the
+// tokenizer or receipts.
+export function normalizeDshParts(content: readonly unknown[]): readonly unknown[] {
+  return content.map(block => {
+    if (!isRecord(block)) return { type: "text", text: canonicalJson(block) };
+    if ((block.type === "text" || block.type === "reasoning") && typeof block.text === "string") {
+      return { type: block.type, text: block.text };
+    }
+    if (block.type === "tool-call") {
+      return {
+        type: "tool-call",
+        id: typeof block.id === "string" ? block.id : "",
+        name: typeof block.name === "string" ? block.name : "",
+        input:
+          typeof block.arguments === "string" ? block.arguments : canonicalJson(block.arguments),
+      };
+    }
+    if (block.type === "image" && isRecord(block.attachment)) {
+      const id =
+        typeof block.attachment.attachmentId === "string" ? block.attachment.attachmentId : "";
+      const bytes = nonNegativeFiniteOrNull(block.attachment.bytes) ?? 0;
+      const offloaded = block.offloaded === true ? " offloaded" : "";
+      return { type: "text", text: `[image id=${id} bytes=${bytes}${offloaded}]` };
+    }
+    if (block.type === "file" && isRecord(block.attachment)) {
+      const name = typeof block.attachment.name === "string" ? block.attachment.name : "";
+      const id =
+        typeof block.attachment.attachmentId === "string" ? block.attachment.attachmentId : "";
+      const bytes = nonNegativeFiniteOrNull(block.attachment.bytes) ?? 0;
+      return { type: "text", text: `[file name=${canonicalJson(name)} bytes=${bytes} id=${id}]` };
+    }
+    return { type: "text", text: canonicalJson(block) };
+  });
+}
+
 function countRole(role: string): RequestMessage["role"] {
   if (role === "user" || role === "assistant" || role === "tool") return role;
   return "system";

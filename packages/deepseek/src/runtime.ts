@@ -8,6 +8,10 @@ import {
   failureBackoffGet,
   failureBackoffSet,
 } from "@jwitmann/vcc-brain-core/context/failure-backoff";
+import type {
+  CacheBaseline,
+  CacheBaselineMessage,
+} from "@jwitmann/vcc-brain-core/context/cache-step";
 import { appendReceipt, readReceipts } from "@jwitmann/vcc-brain-core/context/receipts";
 import {
   dedupDeltaTokens,
@@ -80,6 +84,19 @@ export type SessionRuntime = {
   // the compaction-end receipt to attribute the engine. Null when no
   // summary has been observed yet this process.
   lastCompactionSource: { readonly provider: string; readonly model: string } | null;
+  // Log-only live `cache-step` observation state: latest agent-loop outbound
+  // baseline awaiting its `assistant/message`, last recorded step baseline,
+  // and last recorded durable `seq` watermark. Never seeds decision state.
+  cacheStepContext: PendingCacheStepContext | null;
+  lastCacheStepBaseline: CacheBaseline | null;
+  lastCacheStepSeq: number | null;
+  cacheStepFailureReported: boolean;
+};
+
+export type PendingCacheStepContext = {
+  readonly modelKey: string | null;
+  readonly toolsSignature: string | null;
+  readonly messages: readonly CacheBaselineMessage[];
 };
 
 export type DshRuntime = {
@@ -105,7 +122,8 @@ export type ReceiptFailureKind =
   | "refusal"
   | "refresh"
   | "brain-reminder"
-  | "event-stream";
+  | "event-stream"
+  | "cache-step";
 
 export const PENDING_CAUSE_TTL_MS = 10 * 60 * 1000;
 export const FAILED_COMPACTION_COOLDOWN_MS = 10 * 60 * 1000;
@@ -171,6 +189,10 @@ export function sessionRuntime(runtime: DshRuntime, sessionId: string): SessionR
       pruneInFlight?: unknown;
       lastPruneTokens?: unknown;
       lastPruneFailure?: unknown;
+      cacheStepContext?: unknown;
+      lastCacheStepBaseline?: unknown;
+      lastCacheStepSeq?: unknown;
+      cacheStepFailureReported?: unknown;
     };
     if (legacy.pruneInFlight === undefined) existing.pruneInFlight = false;
     if (legacy.lastPruneTokens === undefined) existing.lastPruneTokens = null;
@@ -180,6 +202,10 @@ export function sessionRuntime(runtime: DshRuntime, sessionId: string): SessionR
     if (legacy.triggerStashInFlight === undefined) existing.triggerStashInFlight = null;
     if (legacy.compactNowAttempt === undefined) existing.compactNowAttempt = null;
     if (legacy.vccBackendSeen === undefined) existing.vccBackendSeen = false;
+    if (legacy.cacheStepContext === undefined) existing.cacheStepContext = null;
+    if (legacy.lastCacheStepBaseline === undefined) existing.lastCacheStepBaseline = null;
+    if (legacy.lastCacheStepSeq === undefined) existing.lastCacheStepSeq = null;
+    if (legacy.cacheStepFailureReported === undefined) existing.cacheStepFailureReported = false;
     return existing;
   }
   const created: SessionRuntime = {
@@ -202,6 +228,10 @@ export function sessionRuntime(runtime: DshRuntime, sessionId: string): SessionR
     preambleRefreshPending: false,
     brainUpdateActivity: EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
     lastCompactionSource: null,
+    cacheStepContext: null,
+    lastCacheStepBaseline: null,
+    lastCacheStepSeq: null,
+    cacheStepFailureReported: false,
   };
   runtime.sessions.set(sessionId, created);
   return created;

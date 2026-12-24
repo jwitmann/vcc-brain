@@ -1263,6 +1263,7 @@ describe("turn/end active tool-result pruning", () => {
           toolResultPruner: pruner,
         }),
         runtime,
+        null,
       );
 
       // Mirror host session.append: publish synchronously inside an open publication boundary.

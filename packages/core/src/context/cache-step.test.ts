@@ -6,6 +6,7 @@ import {
   compareCacheBaselines,
   createCacheBaseline,
   hashCanonical,
+  normalizeDshParts,
 } from "./cache-step.ts";
 import { countRequestMessagesTokens, type RequestMessage } from "./tokens.ts";
 
@@ -218,4 +219,67 @@ test("compareCacheBaselines handles system, model, tools, and clock-skew changes
       ]),
     ).msSincePrevStep,
   ).toBe(0);
+});
+
+test("normalizeDshParts maps text, reasoning, and tool-call blocks for Core token counting", () => {
+  expect(
+    normalizeDshParts([
+      { type: "text", text: "hello" },
+      { type: "reasoning", text: "thinking" },
+      { type: "tool-call", id: "call-1", name: "bash", arguments: '{"cmd":"ls"}' },
+      { type: "tool-call", arguments: { b: 2, a: 1 } },
+    ]),
+  ).toEqual([
+    { type: "text", text: "hello" },
+    { type: "reasoning", text: "thinking" },
+    { type: "tool-call", id: "call-1", name: "bash", input: '{"cmd":"ls"}' },
+    { type: "tool-call", id: "", name: "", input: '{"a":1,"b":2}' },
+  ]);
+});
+
+test("normalizeDshParts replaces image and file attachments with metadata-only placeholders", () => {
+  expect(
+    normalizeDshParts([
+      {
+        type: "image",
+        attachment: { attachmentId: "att-1", bytes: 2048 },
+      },
+      {
+        type: "image",
+        attachment: { attachmentId: "att-off", bytes: -5 },
+        offloaded: true,
+      },
+      {
+        type: "file",
+        attachment: { name: "notes.md", attachmentId: "att-2", bytes: 512 },
+      },
+      {
+        type: "file",
+        attachment: { bytes: Number.NaN },
+      },
+    ]),
+  ).toEqual([
+    { type: "text", text: "[image id=att-1 bytes=2048]" },
+    { type: "text", text: "[image id=att-off bytes=0 offloaded]" },
+    { type: "text", text: '[file name="notes.md" bytes=512 id=att-2]' },
+    { type: "text", text: '[file name="" bytes=0 id=]' },
+  ]);
+});
+
+test("normalizeDshParts canonicalizes malformed text, unknown, missing-attachment, and non-record blocks", () => {
+  expect(
+    normalizeDshParts([
+      { type: "text", text: 123 },
+      { type: "image", attachment: "not-a-record" },
+      { type: "tool-result", result: "raw" },
+      null,
+      "plain",
+    ]),
+  ).toEqual([
+    { type: "text", text: '{"text":123,"type":"text"}' },
+    { type: "text", text: '{"attachment":"not-a-record","type":"image"}' },
+    { type: "text", text: '{"result":"raw","type":"tool-result"}' },
+    { type: "text", text: "null" },
+    { type: "text", text: '"plain"' },
+  ]);
 });

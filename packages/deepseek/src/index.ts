@@ -14,6 +14,11 @@ import type { RedactPolicy } from "@jwitmann/vcc-brain-core/redact/policy";
 import { DEFAULT_REDACT_POLICY, redactConfigHash } from "@jwitmann/vcc-brain-core/redact/policy";
 import { resolveDshAgentKeys } from "./agents.ts";
 import { maybeAppendBrainUpdateReminder } from "./brain-updates.ts";
+import {
+  createDshCacheStepEmitter,
+  type DshCacheStepDeps,
+  registerDshCacheStepStream,
+} from "./cache-step.ts";
 import { registerCommands } from "./commands.ts";
 import { DEFAULT_VCC_BRAIN_DEEPSEEK_CONFIG, parseVccBrainConfig } from "./config.ts";
 import { registerSessionObservers, type TokenMeterLike } from "./events.ts";
@@ -536,6 +541,20 @@ export function apply(context: Context, rawConfig?: unknown): void {
     }
     return rootServices.meter;
   };
+  // Synchronous per-project enablement read from the mtime cache warmed by the
+  // async hooks, shared by live `cache-step` observation and compaction shaping.
+  const configForSession = (sessionId: string) => {
+    const cwd = sessionCwds.get(sessionId);
+    if (cwd === undefined) return undefined;
+    return cachedProjectConfig(cwd, config).contextManagement;
+  };
+  const cacheStepDeps: DshCacheStepDeps = {
+    ...baseDeps,
+    enabled: config.contextManagement.enabled,
+    configForSession,
+  };
+  registerDshCacheStepStream(context, cacheStepDeps, runtime);
+
   // Session observers (tool counter, usage, trigger evaluation, compaction
   // receipts). Pure observer: never calls next(), never throws into host.
   // The context-management block resolves per session project; the profile
@@ -551,6 +570,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
         resolveEffectiveConfig(projectDirectory).then(c => c.contextManagement),
     },
     runtime,
+    createDshCacheStepEmitter(cacheStepDeps, runtime),
   );
   // Loop-timed enforcement of stashed compaction intent: pre-step for
   // pressure, agent-idle for task-complete compactNow (with idle-only
@@ -577,11 +597,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
     enabled: config.contextManagement.enabled,
     brainPaths: [...DEFAULT_BRAIN_PATHS],
     isBrainAvailable,
-    configForSession: sessionId => {
-      const cwd = sessionCwds.get(sessionId);
-      if (cwd === undefined) return undefined;
-      return cachedProjectConfig(cwd, config).contextManagement;
-    },
+    configForSession,
   });
 }
 

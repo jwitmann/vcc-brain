@@ -871,6 +871,7 @@ describe("Phase 3C task-complete compactNow and VCC backend detection", () => {
         },
       },
       runtime,
+      null,
     );
     registerLoopEnforcement(
       context as unknown as Context,
