@@ -3,6 +3,10 @@ import {
   type BrainUpdateActivityState,
   EMPTY_BRAIN_UPDATE_ACTIVITY_STATE,
 } from "@jwitmann/vcc-brain-core/brain-updates";
+import type {
+  CacheBaseline,
+  CacheBaselineMessage,
+} from "@jwitmann/vcc-brain-core/context/cache-step";
 import {
   FAILURE_BACKOFF_VERSION,
   failureBackoffClear,
@@ -53,6 +57,16 @@ export type PiSessionRuntime = {
   readonly refusals: Set<string>;
   readonly triggerState: Map<string, TriggerState>;
   readonly refreshState: Map<string, PiRefreshSessionState>;
+  // Log-only live `cache-step` observation state per session. Never seeds
+  // decision state and is released on session shutdown.
+  readonly cacheStepState: Map<string, PiCacheStepSessionState>;
+  // Host-runner capability latch: set true once `context_with_system` fires.
+  // Two-phase `emitContext` hosts (Pi 1.10+) strip `role: "system"` from `context`
+  // and dispatch `context_with_system` right after; once observed, `context`-exit
+  // capture defers to `context_with_system` so baselines include system/tool
+  // state and never tokenize twice per step. Kept across per-session and full
+  // resets because the extension runner is unchanged within one extension instance.
+  contextWithSystemSeen: boolean;
   // Memoized pi-tuck presence from runtime artifacts (null until resolved).
   // Process-level: kept on per-session reset, reset to null on full reset.
   piTuckPresent: boolean | null;
@@ -88,6 +102,17 @@ export type PiRefreshSessionState = {
   refreshPending: boolean;
 };
 
+export type PiCacheStepPendingContext = {
+  readonly modelKey: string | null;
+  readonly toolsSignature: string | null;
+  readonly messages: readonly CacheBaselineMessage[];
+};
+
+export type PiCacheStepSessionState = {
+  pending: PiCacheStepPendingContext | null;
+  lastBaseline: CacheBaseline | null;
+};
+
 export function createPiSessionRuntime(): PiSessionRuntime {
   return {
     epoch: 0,
@@ -96,6 +121,8 @@ export function createPiSessionRuntime(): PiSessionRuntime {
     refusals: new Set<string>(),
     triggerState: new Map<string, TriggerState>(),
     refreshState: new Map<string, PiRefreshSessionState>(),
+    cacheStepState: new Map<string, PiCacheStepSessionState>(),
+    contextWithSystemSeen: false,
     piTuckPresent: null,
     pendingCompactionRequests: new Map(),
     lastCompactionAtBySession: new Map<string, number>(),
@@ -124,6 +151,7 @@ export function resetPiSessionRuntime(
     runtime.refusals.clear();
     runtime.triggerState.clear();
     runtime.refreshState.clear();
+    runtime.cacheStepState.clear();
     runtime.piTuckPresent = null;
     runtime.pendingCompactionRequests.clear();
     runtime.lastCompactionAtBySession.clear();
@@ -139,6 +167,7 @@ export function resetPiSessionRuntime(
   runtime.refusals.delete(sessionID);
   runtime.triggerState.delete(sessionID);
   runtime.refreshState.delete(sessionID);
+  runtime.cacheStepState.delete(sessionID);
   runtime.pendingCompactionRequests.delete(sessionID);
   runtime.lastCompactionAtBySession.delete(sessionID);
   runtime.runEndedAtBySession.delete(sessionID);
@@ -164,6 +193,17 @@ export function piSessionRefreshState(
     refreshPending: false,
   };
   runtime.refreshState.set(sessionID, fresh);
+  return fresh;
+}
+
+export function piSessionCacheStepState(
+  runtime: PiSessionRuntime,
+  sessionID: string,
+): PiCacheStepSessionState {
+  const existing = runtime.cacheStepState.get(sessionID);
+  if (existing !== undefined) return existing;
+  const fresh: PiCacheStepSessionState = { pending: null, lastBaseline: null };
+  runtime.cacheStepState.set(sessionID, fresh);
   return fresh;
 }
 

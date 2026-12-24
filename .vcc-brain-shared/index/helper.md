@@ -111,7 +111,7 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 
 - `dsh.ts` — Read-only DSH `session.v4.jsonl.zstd` surface fold and per-step `cache-step` harvester with per-node memoization, `image/offload` projection, Core `normalizeDshParts` block normalization, and shared numeric/epoch/model-key helpers
 - `opencode.ts` — Read-only OpenCode `session_message`/`session_part` SQLite `cache-step` harvester with index-only queries, per-DB atomic typed skips, cross-DB session deduplication, and pure part grouping/normalization helpers
-- `pi.ts` — Read-only Pi v3 JSONL `cache-step` harvester replaying active `parentId` branch, compaction/`firstKeptEntryId` context, `context_edit`, `convertToLlm`/`bashExecution` mapping, sectioned system prompt text/state hashing, and `getCurrentTools` tool-signature replay with per-entry memoization
+- `pi.ts` — Read-only Pi v3 JSONL `cache-step` harvester replaying active `parentId` branch, compaction/`firstKeptEntryId` context, `context_edit`, Core `normalizePiBaselines` (`convertToLlm`/`bashExecution`/sectioned system mapping) and Core `piCurrentToolsSignature` (`getCurrentTools` replay) shared with Pi live emitter, with per-entry memoization
 - `harvest.ts` — `telemetry harvest` command dispatching `--harness dsh|opencode|pi` with per-harness default roots, writing `cache-step` JSONL to `--out`, and rendering count/skip summaries
 
 ##### `commands/recall-cross/`

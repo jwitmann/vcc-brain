@@ -19,13 +19,20 @@ import operatorPi from "../src/index.ts";
 // (never `tuck`/`tuck-incident`/`tuck_recall`).
 //
 // Remaining shared events are multi-subscriber seams whose return values are
-// ignored by the host: `context` (Pi chains `messages` arrays — trim replaces
-// only eligible tool-result content and never prepends/clobbers pi-tuck cut
-// projections), `session_compact`/`session_compact_failed` (observation only
-// for receipts/backoff, both void), `agent_end` (void timestamp record), and
-// `agent_settled` (`AgentSettledEvent` has no result field — Brain only
-// evaluates triggers and schedules a `setTimeout` idle compaction after the
-// host settles, never competing in the event). Under `pi-tuck` Brain also
+// ignored by the host or not produced by Brain: `context` (Pi chains `messages`
+// arrays — trim replaces only eligible tool-result content and never prepends/
+// clobbers pi-tuck cut projections), `context_with_system` (Brain's two-phase-host
+// baseline observer on Pi 1.10+ returns `undefined` — `currentMessages` kept —
+// and Pi 0.85.x never dispatches it; host `loader.js` `on` stores any event-name
+// string so registration is inert on 0.85.x), `message_end` (Brain's live `cache-step`
+// observer returns `undefined` — never `{ message }` — so `emitMessageEnd`
+// leaves `currentMessage` and persistence untouched even beside pi-tuck's own
+// `message_end` handler), `session_compact`/`session_compact_failed`
+// (observation only for receipts/backoff, both void), `agent_end` (void
+// timestamp record), and `agent_settled` (`AgentSettledEvent` has no result
+// field — Brain only evaluates triggers and schedules a `setTimeout` idle
+// compaction after the host settles, never competing in the event). `turn_end`
+// stays forbidden (Pi's boundary decision seam). Under `pi-tuck` Brain also
 // filters only its own `vcc-brain-recall`/`vcc-brain-search` names out of
 // `getActiveTools()`, which commutes with pi-tuck's `tuck_recall` filter.
 //
@@ -78,12 +85,14 @@ async function captureRegistrations(): Promise<{
   };
 }
 
-test("registers only preamble, lifecycle, and setup surfaces", async () => {
+test("registers only preamble, observation, lifecycle, and setup surfaces", async () => {
   const { events, commands, tools } = await captureRegistrations();
   expect(events.sort()).toEqual([
     "agent_end",
     "agent_settled",
     "context",
+    "context_with_system",
+    "message_end",
     "session_compact",
     "session_compact_failed",
     "session_shutdown",
@@ -110,7 +119,7 @@ test("claims no pi-tuck command or compaction-decision namespace", async () => {
   for (const name of FORBIDDEN_DECISION_EVENTS) {
     expect(events).not.toContain(name);
   }
-  // Shared hooks Brain does register (context, session_compact,
+  // Shared hooks Brain does register (context, context_with_system, message_end, session_compact,
   // session_compact_failed, agent_end, agent_settled, session_start,
   // session_shutdown) are all non-last-wins multi-subscriber events and are
   // pinned exhaustively by the exact list assertion above.

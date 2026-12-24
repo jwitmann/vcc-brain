@@ -7,6 +7,8 @@ import {
   createCacheBaseline,
   hashCanonical,
   normalizeDshParts,
+  normalizePiBaselines,
+  piCurrentToolsSignature,
 } from "./cache-step.ts";
 import { countRequestMessagesTokens, type RequestMessage } from "./tokens.ts";
 
@@ -282,4 +284,200 @@ test("normalizeDshParts canonicalizes malformed text, unknown, missing-attachmen
     { type: "text", text: "null" },
     { type: "text", text: '"plain"' },
   ]);
+});
+
+test("normalizePiBaselines maps convertToLlm roles with system-state zero-token signature parts", () => {
+  const tool = { name: "bash", description: "Run shell", inputSchema: { type: "object" } };
+  const baselines = normalizePiBaselines([
+    {
+      role: "system",
+      content: "prompt",
+      sections: { tools: "tool section" },
+      toolsAdded: [tool],
+    },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "hello", textSignature: "volatile" },
+        { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+      ],
+    },
+    {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "hmm", thinkingSignature: "sig" },
+        { type: "toolCall", id: "c1", name: "bash", arguments: { cmd: "ls" } },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: "bash",
+      content: [
+        { type: "text", text: "out1" },
+        { type: "text", text: "out2" },
+      ],
+    },
+    { role: "bashExecution", command: "pwd", output: "/tmp", exitCode: 0 },
+    { role: "bashExecution", command: "secret", output: "hidden", excludeFromContext: true },
+    { role: "custom", content: "note" },
+    { role: "branchSummary", summary: "branch sum" },
+    { role: "compactionSummary", summary: "compact sum" },
+    { role: "unknownCustomRole", content: "ignored" },
+  ]);
+
+  expect(baselines.map(entry => entry.role)).toEqual([
+    "system",
+    "user",
+    "assistant",
+    "toolResult",
+    "user",
+    "user",
+    "user",
+    "user",
+  ]);
+  expect(baselines[0]).toEqual(
+    cacheMessageFromParts("system", [
+      { type: "text", text: "prompt\n\ntool section" },
+      {
+        type: "system-state",
+        sections: { tools: "tool section" },
+        toolsAdded: [tool],
+        toolsRemoved: null,
+      },
+    ]),
+  );
+  // Changing only `toolsAdded` changes the signature, never counted tokens.
+  const changedToolsOnly = normalizePiBaselines([
+    { role: "system", content: "prompt", toolsAdded: [tool] },
+  ]);
+  const withoutTools = normalizePiBaselines([{ role: "system", content: "prompt" }]);
+  expect(changedToolsOnly[0]?.tokens).toBe(withoutTools[0]?.tokens);
+  expect(changedToolsOnly[0]?.signature).not.toBe(withoutTools[0]?.signature);
+
+  // Image blocks become short hash placeholders, never base64 tokens.
+  const imageParts = normalizePiBaselines([
+    {
+      role: "user",
+      content: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+    },
+  ]);
+  expect(baselines[1]).toEqual(
+    cacheMessageFromParts("user", [
+      { type: "text", text: "hello" },
+      {
+        type: "text",
+        text: `[image ${hashCanonical({ data: "aGVsbG8=", mimeType: "image/png" }).slice(0, 16)}]`,
+      },
+    ]),
+  );
+  expect(imageParts).toEqual([
+    cacheMessageFromParts("user", [
+      {
+        type: "text",
+        text: `[image ${hashCanonical({ data: "aGVsbG8=", mimeType: "image/png" }).slice(0, 16)}]`,
+      },
+    ]),
+  ]);
+  expect(baselines[2]).toEqual(
+    cacheMessageFromParts("assistant", [
+      { type: "reasoning", text: "hmm" },
+      { type: "tool-call", id: "c1", name: "bash", input: { cmd: "ls" } },
+    ]),
+  );
+  expect(baselines[3]).toEqual(
+    cacheMessageFromParts("toolResult", [
+      {
+        type: "tool-result",
+        id: "c1",
+        name: "bash",
+        result: { type: "text", value: "out1\n\nout2" },
+      },
+    ]),
+  );
+  expect(baselines[4]).toEqual(
+    cacheMessageFromParts("user", [{ type: "text", text: "Ran `pwd`\n```\n/tmp\n```" }]),
+  );
+  // Excluded `bashExecution` at input index 5 produced no baseline, so `custom` lands at 5.
+  expect(baselines[5]).toEqual(cacheMessageFromParts("user", [{ type: "text", text: "note" }]));
+  expect(baselines[6]).toEqual(
+    cacheMessageFromParts("user", [
+      {
+        type: "text",
+        text: "The following is a summary of a branch that this conversation came back from:\n\n<summary>\nbranch sum</summary>",
+      },
+    ]),
+  );
+  expect(baselines[7]).toEqual(
+    cacheMessageFromParts("user", [
+      {
+        type: "text",
+        text: "The conversation history before this point was compacted into the following summary:\n\n<summary>\ncompact sum\n</summary>",
+      },
+    ]),
+  );
+});
+
+test("normalizePiBaselines renders bashExecution cancelled, exit-code, and truncation variants", () => {
+  const rows = normalizePiBaselines([
+    { role: "bashExecution", command: "ls", output: "", cancelled: true, exitCode: 1 },
+    {
+      role: "bashExecution",
+      command: "ls",
+      output: "x",
+      exitCode: 2,
+      truncated: true,
+      fullOutputPath: "/tmp/full.log",
+    },
+    {
+      role: "bashExecution",
+      command: "ls",
+      output: "x",
+      exitCode: 0,
+      truncated: true,
+      fullOutputError: "disk full",
+    },
+    { role: "bashExecution", command: "ls", output: "x", exitCode: 0, truncated: true },
+  ]);
+  expect(rows.map(row => row.signature)).toEqual([
+    cacheMessageFromParts("user", [
+      { type: "text", text: "Ran `ls`\n(no output)\n\n(command cancelled)" },
+    ]).signature,
+    cacheMessageFromParts("user", [
+      {
+        type: "text",
+        text: "Ran `ls`\n```\nx\n```\n\nCommand exited with code 2\n\n[Output truncated. Full output: /tmp/full.log]",
+      },
+    ]).signature,
+    cacheMessageFromParts("user", [
+      {
+        type: "text",
+        text: "Ran `ls`\n```\nx\n```\n\n[Output truncated. Could not save the full output: disk full]",
+      },
+    ]).signature,
+    cacheMessageFromParts("user", [
+      { type: "text", text: "Ran `ls`\n```\nx\n```\n\n[Output truncated]" },
+    ]).signature,
+  ]);
+});
+
+test("piCurrentToolsSignature replays toolsRemoved before toolsAdded across system messages", () => {
+  const bashA = { name: "bash", description: "A", parameters: { type: "object" } };
+  const bashB = { name: "bash", description: "B", parameters: { type: "object" } };
+  const readTool = { name: "read", description: "Read", parameters: { type: "object" } };
+  const signature = piCurrentToolsSignature([
+    { role: "system", toolsAdded: [bashA, readTool] },
+    { role: "system", toolsRemoved: [{ name: "bash" }, "not-a-record"], toolsAdded: [bashB] },
+  ]);
+  expect(signature).toBe(hashCanonical([readTool, bashB]));
+  expect(piCurrentToolsSignature([])).toBe(hashCanonical([]));
+  // Canonical hash ignores declaration key order.
+  expect(
+    piCurrentToolsSignature([
+      {
+        role: "system",
+        toolsAdded: [{ parameters: bashA.parameters, description: "A", name: "bash" }],
+      },
+    ]),
+  ).toBe(piCurrentToolsSignature([{ role: "system", toolsAdded: [bashA] }]));
 });

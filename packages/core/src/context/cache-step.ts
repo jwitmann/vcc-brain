@@ -112,6 +112,207 @@ export function normalizeDshParts(content: readonly unknown[]): readonly unknown
   });
 }
 
+const COMPACTION_SUMMARY_PREFIX =
+  "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+const COMPACTION_SUMMARY_SUFFIX = "\n</summary>";
+const BRANCH_SUMMARY_PREFIX =
+  "The following is a summary of a branch that this conversation came back from:\n\n<summary>\n";
+const BRANCH_SUMMARY_SUFFIX = "</summary>";
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value !== "";
+}
+
+function joinTextBlocks(content: unknown, separator: string): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const texts: string[] = [];
+  for (const block of content) {
+    if (isRecord(block) && block.type === "text" && typeof block.text === "string") {
+      texts.push(block.text);
+    }
+  }
+  return texts.join(separator);
+}
+
+// Join text blocks of a `toolResult` content value into the result text string
+// consumed by Core's `tool-result` part extractor.
+function toolResultText(content: unknown): string {
+  return joinTextBlocks(content, "\n\n");
+}
+
+// Port of `pi-ai` `contentText` (text blocks joined by newline).
+function contentText(content: unknown): string {
+  return joinTextBlocks(content, "\n");
+}
+
+// Port of `pi-ai` `getSystemMessageText` for system message token counting:
+// content text plus non-null section texts, non-empty parts joined by blank line.
+function systemMessageText(message: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const text = contentText(message.content);
+  if (text.length > 0) parts.push(text);
+  if (isRecord(message.sections)) {
+    for (const value of Object.values(message.sections)) {
+      if (typeof value === "string" && value.length > 0) parts.push(value);
+    }
+  }
+  return parts.join("\n\n");
+}
+
+function bashTruncationNote(message: Record<string, unknown>): string {
+  if (isNonEmptyString(message.fullOutputPath)) {
+    return `Output truncated. Full output: ${message.fullOutputPath}`;
+  }
+  if (isNonEmptyString(message.fullOutputError)) {
+    return `Output truncated. Could not save the full output: ${message.fullOutputError}`;
+  }
+  return "Output truncated";
+}
+
+// Port of Pi `bashExecutionToText` (`messages.js`).
+function bashExecutionToText(message: Record<string, unknown>): string {
+  const command = typeof message.command === "string" ? message.command : "";
+  const output = typeof message.output === "string" ? message.output : "";
+  const pieces: string[] = [
+    `Ran \`${command}\`\n`,
+    output !== "" ? `\`\`\`\n${output}\n\`\`\`` : "(no output)",
+  ];
+  if (message.cancelled === true) {
+    pieces.push("\n\n(command cancelled)");
+  } else if (typeof message.exitCode === "number" && message.exitCode !== 0) {
+    pieces.push(`\n\nCommand exited with code ${message.exitCode}`);
+  }
+  if (message.truncated === true) {
+    pieces.push(`\n\n[${bashTruncationNote(message)}]`);
+  }
+  return pieces.join("");
+}
+
+// Port of `pi-ai` `getCurrentTools` over projected system messages in order,
+// hashed canonically so declaration key order never changes the signature.
+// Shared by Helper's offline Pi harvester and Pi's live `cache-step` emitter.
+export function piCurrentToolsSignature(
+  systemMessages: readonly Record<string, unknown>[],
+): string {
+  const tools = new Map<string, unknown>();
+  for (const message of systemMessages) {
+    if (Array.isArray(message.toolsRemoved)) {
+      for (const removed of message.toolsRemoved) {
+        if (isRecord(removed) && typeof removed.name === "string") tools.delete(removed.name);
+      }
+    }
+    if (Array.isArray(message.toolsAdded)) {
+      for (const added of message.toolsAdded) {
+        if (isRecord(added) && typeof added.name === "string") tools.set(added.name, added);
+      }
+    }
+  }
+  return hashCanonical([...tools.values()]);
+}
+
+// Normalize Pi content blocks to Core token-counter parts. `textSignature`
+// and `thinkingSignature` fields are intentionally omitted; image blocks
+// become short deterministic hash placeholders rather than base64 tokens.
+function normalizePiBlocks(content: unknown): readonly unknown[] {
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  if (!Array.isArray(content)) return [];
+  const parts: unknown[] = [];
+  for (const block of content) {
+    if (!isRecord(block)) continue;
+    if (block.type === "text" && typeof block.text === "string") {
+      parts.push({ type: "text", text: block.text });
+    } else if (block.type === "thinking" && typeof block.thinking === "string") {
+      parts.push({ type: "reasoning", text: block.thinking });
+    } else if (block.type === "toolCall") {
+      parts.push({
+        type: "tool-call",
+        id: typeof block.id === "string" ? block.id : "",
+        name: typeof block.name === "string" ? block.name : "",
+        input: block.arguments === undefined ? null : block.arguments,
+      });
+    } else if (block.type === "image") {
+      parts.push({
+        type: "text",
+        text: `[image ${hashCanonical({ data: block.data, mimeType: block.mimeType }).slice(0, 16)}]`,
+      });
+    }
+  }
+  return parts;
+}
+
+// Maps projected Pi `AgentMessage`-shaped messages to `CacheBaselineMessage`
+// records: `system` entries count `getSystemMessageText` tokens and also carry
+// a non-text `system-state` part (`sections`, `toolsAdded`, `toolsRemoved`)
+// that hashes into `signature` with zero counted tokens; `convertToLlm` role
+// mappings (`custom`/`branchSummary`/`compactionSummary` -> `user`,
+// non-excluded `bashExecution` -> rendered `user` text, core roles pass
+// through, other roles skipped) use `cacheMessageFromParts`. Shared single
+// source of truth between Helper's offline Pi harvester (projected entries)
+// and Pi's live `cache-step` emitter (`context` `event.messages`).
+export function normalizePiBaselines(
+  projectedMessages: readonly Record<string, unknown>[],
+): CacheBaselineMessage[] {
+  const baselines: CacheBaselineMessage[] = [];
+  for (const message of projectedMessages) {
+    const role = message.role;
+    if (role === "system") {
+      baselines.push(
+        cacheMessageFromParts("system", [
+          { type: "text", text: systemMessageText(message) },
+          {
+            type: "system-state",
+            sections: isRecord(message.sections) ? message.sections : null,
+            toolsAdded: Array.isArray(message.toolsAdded) ? message.toolsAdded : null,
+            toolsRemoved: Array.isArray(message.toolsRemoved) ? message.toolsRemoved : null,
+          },
+        ]),
+      );
+    } else if (role === "user" || role === "assistant") {
+      baselines.push(cacheMessageFromParts(role, normalizePiBlocks(message.content)));
+    } else if (role === "toolResult") {
+      const parts = [
+        {
+          type: "tool-result",
+          id: typeof message.toolCallId === "string" ? message.toolCallId : "",
+          name: typeof message.toolName === "string" ? message.toolName : "",
+          result: { type: "text", value: toolResultText(message.content) },
+        },
+      ];
+      baselines.push(cacheMessageFromParts("toolResult", parts));
+    } else if (role === "bashExecution") {
+      if (message.excludeFromContext === true) continue;
+      baselines.push(
+        cacheMessageFromParts("user", [{ type: "text", text: bashExecutionToText(message) }]),
+      );
+    } else if (role === "custom") {
+      const content =
+        typeof message.content === "string"
+          ? [{ type: "text", text: message.content }]
+          : message.content;
+      baselines.push(cacheMessageFromParts("user", normalizePiBlocks(content)));
+    } else if (role === "branchSummary") {
+      const summary = typeof message.summary === "string" ? message.summary : "";
+      baselines.push(
+        cacheMessageFromParts("user", [
+          { type: "text", text: `${BRANCH_SUMMARY_PREFIX}${summary}${BRANCH_SUMMARY_SUFFIX}` },
+        ]),
+      );
+    } else if (role === "compactionSummary") {
+      const summary = typeof message.summary === "string" ? message.summary : "";
+      baselines.push(
+        cacheMessageFromParts("user", [
+          {
+            type: "text",
+            text: `${COMPACTION_SUMMARY_PREFIX}${summary}${COMPACTION_SUMMARY_SUFFIX}`,
+          },
+        ]),
+      );
+    }
+  }
+  return baselines;
+}
+
 function countRole(role: string): RequestMessage["role"] {
   if (role === "user" || role === "assistant" || role === "tool") return role;
   return "system";

@@ -17,6 +17,11 @@ import { DEFAULT_REDACT_POLICY, redactConfigHash } from "@jwitmann/vcc-brain-cor
 import packageJson from "../package.json" with { type: "json" };
 import { resolvePiAgentPolicy } from "./agents.ts";
 import { loadPiBrainConfigs } from "./brain-config.ts";
+import {
+  capturePiCacheStepContext,
+  clearPiCacheStepPending,
+  registerPiCacheStep,
+} from "./cache-step.ts";
 import { registerCommands } from "./commands.ts";
 import { registerPiCompactionLifecycle } from "./compaction-shaping.ts";
 import {
@@ -54,6 +59,7 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
   // are removed from the active loadout so only one checkpoint pointer model
   // is offered to the model. read_omitted and cross-session tools stay active.
   registerPiContextManagement(pi, runtime);
+  registerPiCacheStep(pi, runtime);
   registerPiCrossSessionRecall(pi);
   registerPiCompactionLifecycle(pi, runtime);
   registerPiTriggers(pi, runtime);
@@ -72,6 +78,10 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
       // The factory-global cache stays single-slot (Pi runs one active
       // session); truly concurrent sessions serialize through re-renders.
       const sessionID = piSessionID(context);
+      // A new `context` pass supersedes any unconsumed prior outbound capture,
+      // including on early/stale/error return paths below that never capture.
+      // Two-phase hosts populate pending from `context_with_system` right after.
+      clearPiCacheStepPending(runtime, sessionID);
       if (sessionID !== null && message !== null && sessionID !== runtime.preambleSessionID) {
         message = null;
         pending = null;
@@ -171,18 +181,19 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
         // below; guidance-only agents still receive their own brief.
         await runTrim();
         if (guidanceText === "") {
+          await capturePiCacheStepContext(event.messages, context, runtime, loadConfigBlock);
           return { messages: event.messages };
         }
-        return {
-          messages: [
-            {
-              role: "user" as const,
-              content: [{ type: "text" as const, text: guidanceText }],
-              timestamp: Date.now(),
-            },
-            ...event.messages,
-          ],
-        };
+        const guidanceOutgoing = [
+          {
+            role: "user" as const,
+            content: [{ type: "text" as const, text: guidanceText }],
+            timestamp: Date.now(),
+          },
+          ...event.messages,
+        ];
+        await capturePiCacheStepContext(guidanceOutgoing, context, runtime, loadConfigBlock);
+        return { messages: guidanceOutgoing };
       }
       let rendered: Awaited<ReturnType<typeof renderMessage>>;
       try {
@@ -328,7 +339,9 @@ export default async function operatorPi(pi: ExtensionAPI): Promise<void> {
           timestamp: Date.now(),
         };
       }
-      return { messages: [prepend, ...event.messages] };
+      const outgoing = [prepend, ...event.messages];
+      await capturePiCacheStepContext(outgoing, context, runtime, loadConfigBlock);
+      return { messages: outgoing };
     } catch (cause) {
       context.abort();
       if (context.hasUI && !failureNoticeShown) {
