@@ -205,7 +205,7 @@ test("forget tombstone purges rows even when the file is unchanged", async () =>
   const pulled = await run(
     recallSessionTurns(paths, sessionsRoot, "pi:doomed", null, 1000, home, null, null),
   );
-  expect(pulled.output).toBe("not-found");
+  expect(pulled.output).toContain("not-found");
 }, 60000);
 
 function compactionEntry(summary: unknown): Record<string, unknown> {

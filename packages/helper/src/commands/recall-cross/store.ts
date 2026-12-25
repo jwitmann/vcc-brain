@@ -20,12 +20,11 @@ import type { RecallIndexPaths } from "./index.ts";
 // cutoff (evaluated at sync time) are deleted. One spelling only.
 export const RECALL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
-// Writer wait budget for the shared index. Every helper process opens its
-// own connection and every query/recall syncs before reading, so two agents
-// syncing at once is routine, not exceptional. Without a busy timeout the
-// second writer fails immediately with `SQLITE_BUSY` ("database is locked")
-// and the whole read fails with it. 5s lets the loser wait out the
-// winner's short commit instead of failing a read-only operation.
+// Writer wait budget for the shared index. Concurrent explicit `recall-cross
+// index` and `forget` runs are separate processes, so two writers can meet
+// at once; without a busy timeout the loser fails immediately with
+// `SQLITE_BUSY` ("database is locked"). 5s lets a writer wait out the other
+// writer's commit; read-only query/recall readers do not need the write lock.
 export const RECALL_INDEX_BUSY_TIMEOUT_MS = 5000;
 
 // True when an Effect failure (or thrown value) is SQLite lock contention.
@@ -99,13 +98,24 @@ export async function openDatabase(path: string): Promise<SqliteDatabase> {
   // is a rebuildable cache (corrupt/unreadable still reads as cold and
   // re-syncs), so durability beyond the checkpoint is not required.
   // `busy_timeout` is the concurrency half of WAL: WAL lets readers and
-  // writers coexist, but writers still serialize — the second writer must
-  // wait, not fail. Every query/recall syncs before reading, so concurrent
-  // agents collide routinely; without this the loser fails a read-only
-  // operation with "database is locked".
+  // writers coexist, but writers still serialize — a second writer must
+  // wait, not fail. Explicit index and forget runs collide routinely.
   db.exec("PRAGMA journal_mode=WAL");
   db.exec(`PRAGMA busy_timeout=${RECALL_INDEX_BUSY_TIMEOUT_MS}`);
   db.exec("PRAGMA synchronous=NORMAL");
+  return db;
+}
+
+// Pure read handle for query/recall: never switches journal_mode, creates
+// WAL sidecars, runs DDL, or writes rows. `query_only` blocks even incidental
+// SQL writes on top of the read-only file open flag.
+export async function openReadonlyDatabase(path: string): Promise<SqliteDatabase> {
+  const sqlite = await import("node:sqlite");
+  const db = new sqlite.DatabaseSync(path, {
+    readOnly: true,
+  }) as unknown as SqliteDatabase;
+  db.exec("PRAGMA query_only=ON");
+  db.exec(`PRAGMA busy_timeout=${RECALL_INDEX_BUSY_TIMEOUT_MS}`);
   return db;
 }
 

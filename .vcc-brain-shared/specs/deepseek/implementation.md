@@ -1,6 +1,6 @@
 # DeepSeek Harness Adapter Implementation
 
-Last Updated: December 24, 2026
+Last Updated: December 25, 2026
 
 How `@jwitmann/vcc-brain-deepseek` binds the general adapter contract to DeepSeek Harness. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md).
 
@@ -70,7 +70,7 @@ Completed tool work counts from the durable `tool/call` + `tool/result` join (pa
 
 The adapter registers `vcc-brain-search-sessions` (keyword search over OTHER sessions, scoped to the calling session's project plus mutual peers) and `vcc-brain-recall-session` (restore one indexed session's turns by stored id like `dsh:<uuid>` or `opencode:ses_...`, optional single turn by seq). Same-conversation lookup stays on `vcc-brain-search` / `vcc-brain-recall` over the durable log; the cross-session pair never reads the live session.
 
-Both tools are thin: all sqlite FTS5 work lives in the helper (`recall-cross index|query|recall|forget` under `~/.vcc-brain/state/recall-index/`, 0700 dir / 0600 file, 30-day retention plus explicit `forget`). Each tool shells `vcc-brain-helper` with a 60s cooperative timeout, pins the session-cwd project scope on search, validates keywords, harness, sessionId, and seq without spawning, and degrades to plain text when the helper is missing. OpenCode results require one `vcc-brain-helper recall-cross index` run on the machine first.
+Both tools are thin: all sqlite FTS5 work lives in the helper (`recall-cross index|query|recall|forget` under `~/.vcc-brain/state/recall-index/`, 0700 dir / 0600 file, 30-day retention plus explicit `forget`). Each tool shells `vcc-brain-helper` with a 60s timeout (SIGTERM on timeout or abort, escalating to SIGKILL after a 3s grace period) and forwards `exec.signal` to cancel the child, pins the session-cwd project scope on search, validates keywords, harness, sessionId, and seq without spawning, and degrades to plain text when the helper is missing. Query and recall are read-only over already-indexed turns: synchronization runs only via `vcc-brain-helper recall-cross index`, required before searching recent sessions of any harness (an empty result prints that command). OpenCode results require one `vcc-brain-helper recall-cross index` run on the machine first.
 
 ## Runtime Redaction
 

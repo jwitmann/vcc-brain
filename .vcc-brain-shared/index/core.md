@@ -44,6 +44,7 @@ Read-only memory module with no barrel export.
 - `preamble.test.ts` — Guidance, memory injection, recovery diagnostic, index formatting, warning, and deterministic rendering coverage
 - `preamble-rollout.ts`, `preamble-rollout.test.ts` — Machine-stable 80/20 preamble selection, beta override, OS identity reads, and fallback coverage
 - `utils.ts` — Generic result, type-guard, and error utilities shared across core modules
+- `helper-binary.ts`, `helper-binary.test.ts`, `helper-binary-process.test.ts` — Shared `vcc-brain-helper` subprocess runner with timeout/abort SIGTERM-to-SIGKILL escalation, plus unit and real-process coverage
 
 #### `packages/core/src/context/`
 

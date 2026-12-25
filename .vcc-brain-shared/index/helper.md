@@ -116,7 +116,7 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 
 ##### `commands/recall-cross/`
 
-- `query.ts` — Cross-session keyword query and session restore over the local index, sync scoping, peer scope, and per-project excerpt/pull masking
+- `query.ts` — Read-only cross-session keyword query and session restore over the already-indexed turns, peer scope, and per-project excerpt/pull masking
 - `index.ts`, `store.ts` — Index command entry point and sqlite storage layer
 - `dsh.ts`, `opencode.ts`, `pi.ts` — Per-harness session ingest into the shared index, including the recall-tool self-pollution guard
 - `peers.ts` — Mutual-peer scope resolution

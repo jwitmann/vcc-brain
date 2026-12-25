@@ -412,7 +412,7 @@ export function defineSearchSessionsTool() {
       }
       invocation.push(...words);
       try {
-        const result = await runHelperBinary(invocation, null);
+        const result = await runHelperBinary(invocation, { signal: exec.signal });
         // Scrubbed: helper output enters turns (double-scrub with the
         // helper's source-side excerpt masking).
         return {
@@ -487,7 +487,7 @@ export function defineRecallSessionTool() {
         invocation.push("--seq", sequence);
       }
       try {
-        const result = await runHelperBinary(invocation, null);
+        const result = await runHelperBinary(invocation, { signal: exec.signal });
         // Scrubbed: helper output enters turns (double-scrub with the
         // helper's source-side excerpt masking).
         return {

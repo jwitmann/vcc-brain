@@ -1,9 +1,12 @@
-// Cross-session recall query + single-session recall (Step 4). Rendering,
+// Cross-session recall query + single-session recall (Step 4). Read-only:
+// search and full-text pulls read already-indexed turns without syncing or
+// mutating the index; `recall-cross index` owns synchronization. Rendering,
 // search, and full-text session pulls live here; `cli.ts` only parses args
-// and calls in. Runs only in the helper CLI process (node). On-demand sync, then FTS5 `MATCH` + BM25 candidate
-// collection, then `instr` fallback when `MATCH` misses or the query
-// carries punctuation/single characters. The helper collects candidates in
-// BM25 order; core `rankRecall` applies the single final ordering.
+// and calls in. Runs only in the helper CLI process (node). FTS5 `MATCH` +
+// BM25 candidate collection, then `instr` fallback when `MATCH` misses or
+// the query carries punctuation/single characters. The helper collects
+// candidates in BM25 order; core `rankRecall` applies the single final
+// ordering.
 
 import {
   cutExcerpt,
@@ -25,18 +28,14 @@ import { isRecord } from "../../utils.ts";
 import { normalizeProject } from "./dsh.ts";
 import {
   coerceNumber,
-  ensureRecallIndexPaths,
-  isSqliteBusyError,
-  openDatabase,
+  openReadonlyDatabase,
   type RecallIndexPaths,
   recallIndexPaths,
   rowToRecord,
   type SqliteDatabase,
-  syncDshIndex,
 } from "./index.ts";
-import { defaultOpencodeDbPaths, isOpencodeCold, syncOpencodeIndex } from "./opencode.ts";
+import { isOpencodeCold } from "./opencode.ts";
 import { resolveMutualPeers } from "./peers.ts";
-import { defaultPiSessionsRoot, syncPiIndex } from "./pi.ts";
 import { readProjectRedactPolicy } from "../../redact-policy.ts";
 
 export type RecallQueryOptions = {
@@ -53,40 +52,16 @@ export type RecallQueryOptions = {
   readonly redactPolicy: Partial<RedactPolicy> | null;
 };
 
-// Which harness syncs a query path runs. Harness selection controls
-// synchronization as well as result filtering (P1.4): a Pi-only operation
-// never invokes the DSH or OpenCode syncs, so an unrelated broken store
-// cannot fail it. Exported for tests.
-export type HarnessSyncScope = {
-  readonly dsh: boolean;
-  readonly pi: boolean;
-  readonly opencode: boolean;
-};
+// Shown on empty results so a miss caused by an unindexed recent session is
+// actionable without giving up the read-only query contract.
+const RECALL_INDEX_HINT =
+  "Results cover indexed sessions only. Run: vcc-brain-helper recall-cross index to index recent sessions.";
+const OPENCODE_COLD_MESSAGE =
+  "No OpenCode recall index yet. Run: vcc-brain-helper recall-cross index";
 
-// Cold backfill (first run over hundreds of thousands of foreign rows)
-// runs only in the explicit `recall-cross index` step, never on the query
-// path: a missing/never-indexed store is a clean error directing the user
-// to index first, never a silent latency ambush. The `*Wants` predicates
-// scope the work — an explicit `--harness dsh` skips OpenCode entirely.
-function opencodeWants(harness: RecallHarness | "all" | undefined): boolean {
-  return harness === undefined || harness === "all" || harness === "opencode";
-}
-
-function dshWants(harness: RecallHarness | "all" | undefined): boolean {
-  return harness === undefined || harness === "all" || harness === "dsh";
-}
-
-export function querySyncScope(harness: RecallHarness | "all" | undefined): HarnessSyncScope {
-  return {
-    dsh: dshWants(harness),
-    pi: piWants(harness),
-    opencode: opencodeWants(harness),
-  };
-}
-
-// Cold-start probe for the CLI wrappers (R7): the sqlite file must be
-// checked BEFORE `ensureRecallIndexPaths` (which creates it), otherwise
-// the inner "run recall-cross index first" branches are unreachable.
+// Cold-start probe for the CLI wrappers (R7): query and recall only read an
+// already-existing index and never create one, so a missing sqlite file is
+// reported as a clean "run recall-cross index first" error.
 export const recallIndexPresent = Effect.fn("recallIndexPresent")(function* (
   paths: RecallIndexPaths,
 ) {
@@ -95,60 +70,6 @@ export const recallIndexPresent = Effect.fn("recallIndexPresent")(function* (
     Effect.map(() => true),
     Effect.catch(() => Effect.succeed(false)),
   );
-});
-
-// The recall path takes a session id instead of a harness flag; the id
-// prefix selects the owning sync. Bare (unprefixed) ids keep the legacy
-// sync-everything behavior so old pointers still resolve.
-export function recallSyncScope(sessionId: string): HarnessSyncScope {
-  if (sessionId.startsWith("pi:")) {
-    return { dsh: false, pi: true, opencode: false };
-  }
-  if (sessionId.startsWith("dsh:")) {
-    return { dsh: true, pi: false, opencode: false };
-  }
-  if (sessionId.startsWith("opencode:")) {
-    return { dsh: false, pi: false, opencode: true };
-  }
-  return { dsh: true, pi: true, opencode: true };
-}
-
-// Pi sessions are plain JSONL (no sqlite backfill cost), so the query path
-// syncs them unless the caller scoped to another harness.
-function piWants(harness: RecallHarness | "all" | undefined): boolean {
-  return harness === undefined || harness === "all" || harness === "pi";
-}
-
-const syncOpencodeForQuery = Effect.fn("syncOpencodeForQuery")(function* (
-  paths: RecallIndexPaths,
-  home: string,
-  harness: RecallHarness | "all" | undefined,
-  now: number,
-  opencodeDbPaths: readonly string[] | undefined,
-) {
-  if (!opencodeWants(harness)) {
-    return null;
-  }
-  const cold = yield* isOpencodeCold(paths.sqlite);
-  if (cold) {
-    if (harness === "opencode") {
-      return "No OpenCode recall index yet. Run: vcc-brain-helper recall-cross index";
-    }
-    return null;
-  }
-  // Lock-tolerant: a concurrent helper holding the write txn must not fail
-  // this read. `busy_timeout` makes the sync wait; when it still loses
-  // (long backfill, slow sandbox), serve the stale index instead of failing.
-  const synced = yield* Effect.result(
-    syncOpencodeIndex(paths, opencodeDbPaths ?? defaultOpencodeDbPaths(home), now),
-  );
-  if (synced._tag === "Failure") {
-    if (isSqliteBusyError(synced.failure)) {
-      return null;
-    }
-    return yield* Effect.fail(synced.failure);
-  }
-  return null;
 });
 
 const SELECT_COLUMNS =
@@ -350,24 +271,6 @@ function resolveRecallSessionId(db: SqliteDatabase, sessionId: string): string {
   return sessionId;
 }
 
-// Await a sync Effect but survive lock contention: `busy_timeout` already
-// makes the loser wait; when it still loses, the read proceeds on the
-// stale index instead of failing. Non-busy failures rethrow — a corrupt
-// store must stay loud, only contention degrades gracefully.
-function tolerateSyncBusy<A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A | null, E, R> {
-  return Effect.result(effect).pipe(
-    Effect.flatMap(result => {
-      if (result._tag === "Success") {
-        return Effect.succeed(result.success as A | null);
-      }
-      if (isSqliteBusyError(result.failure)) {
-        return Effect.succeed(null);
-      }
-      return Effect.fail(result.failure as E);
-    }),
-  );
-}
-
 export function searchCandidates(
   db: SqliteDatabase,
   keywords: readonly string[],
@@ -411,14 +314,14 @@ export function renderHit(hit: RecallHit, policy: Partial<RedactPolicy> | null):
   ].join("\n");
 }
 
-// On-demand sync, then search, then the single core re-sort. A missing or
-// empty index is a clean error directing the user to index first — never a
-// silent auto-backfill, never a stack trace.
+// Read-only search over indexed turns, then the single core re-sort. A
+// missing index is a clean error directing the user to index first — never
+// a silent auto-backfill, never a stack trace.
 export const queryRecall = Effect.fn("queryRecall")(function* (
   paths: RecallIndexPaths,
-  sessionsRoot: string,
+  _sessionsRoot: string,
   options: RecallQueryOptions,
-  home: string,
+  _home: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const exists = yield* fileSystem.stat(paths.sqlite).pipe(
@@ -432,24 +335,10 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
       hits: [] as const,
     };
   }
-  const scope = querySyncScope(options.harness);
-  if (scope.dsh) {
-    yield* tolerateSyncBusy(syncDshIndex(paths, sessionsRoot, options.now));
+  if (options.harness === "opencode" && (yield* isOpencodeCold(paths.sqlite))) {
+    return { exitCode: 2 as const, output: OPENCODE_COLD_MESSAGE, hits: [] as const };
   }
-  if (scope.pi) {
-    yield* tolerateSyncBusy(syncPiIndex(paths, defaultPiSessionsRoot(home), options.now));
-  }
-  const opencodeError = yield* syncOpencodeForQuery(
-    paths,
-    home,
-    options.harness,
-    options.now,
-    options.opencodeDbPaths,
-  );
-  if (opencodeError !== null) {
-    return { exitCode: 2 as const, output: opencodeError, hits: [] as const };
-  }
-  const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
+  const db = yield* Effect.promise(() => openReadonlyDatabase(paths.sqlite));
   try {
     const { records } = searchCandidates(db, options.keywords, options.harness);
     // Exact-id rows bypass text scoring and the scope filter (ids are
@@ -457,7 +346,11 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
     // the incident session itself loses to its own mentioners.
     const exactRecords = exactIdCandidates(db, options.keywords, options.harness);
     if (records.length === 0 && exactRecords.length === 0) {
-      return { exitCode: 0 as const, output: "No matching turns.", hits: [] as const };
+      return {
+        exitCode: 0 as const,
+        output: `No matching turns.\n${RECALL_INDEX_HINT}`,
+        hits: [] as const,
+      };
     }
     const topN = options.topN ?? DEFAULT_RECALL_CROSS_TOP_N;
     const exactHits: RecallHit[] = exactRecords.slice(0, Math.max(0, topN)).map(record => ({
@@ -489,7 +382,11 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
       }
     }
     if (merged.length === 0) {
-      return { exitCode: 0 as const, output: "No matching turns in scope.", hits: [] as const };
+      return {
+        exitCode: 0 as const,
+        output: `No matching turns in scope.\n${RECALL_INDEX_HINT}`,
+        hits: [] as const,
+      };
     }
     return {
       exitCode: 0 as const,
@@ -520,12 +417,12 @@ export const RECALL_DEFAULT_PAGE_SIZE = 200;
 // `not-found`, never a stack trace.
 export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
   paths: RecallIndexPaths,
-  sessionsRoot: string,
+  _sessionsRoot: string,
   sessionId: string,
   selection: RecallSelection | null,
-  now: number,
-  home: string,
-  opencodeDbPaths: readonly string[] | null,
+  _now: number,
+  _home: string,
+  _opencodeDbPaths: readonly string[] | null,
   // Resolved redaction policy for the model-bound pulls. Null means the
   // default policy (the no-config contract); the adapters double-scrub at
   // their own boundary, so this source-side scrub is the second layer.
@@ -542,30 +439,10 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
       output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
     };
   }
-  const scope = recallSyncScope(sessionId);
-  if (scope.dsh) {
-    yield* tolerateSyncBusy(syncDshIndex(paths, sessionsRoot, now));
+  if (sessionId.startsWith("opencode:") && (yield* isOpencodeCold(paths.sqlite))) {
+    return { exitCode: 2 as const, output: OPENCODE_COLD_MESSAGE };
   }
-  // Pi ingest is cheap JSONL (same rationale as the unconditional query
-  // sync above): bare unprefixed ids sync Pi too, so a fresh Pi session
-  // recalled by raw id cannot miss. The Opencode branch below stays
-  // cold-gated for the sqlite backfill cost.
-  if (scope.pi) {
-    yield* tolerateSyncBusy(syncPiIndex(paths, defaultPiSessionsRoot(home), now));
-  }
-  if (scope.opencode) {
-    const opencodeError = yield* syncOpencodeForQuery(
-      paths,
-      home,
-      sessionId.startsWith("opencode:") ? "opencode" : undefined,
-      now,
-      opencodeDbPaths ?? undefined,
-    );
-    if (opencodeError !== null) {
-      return { exitCode: 2 as const, output: opencodeError };
-    }
-  }
-  const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
+  const db = yield* Effect.promise(() => openReadonlyDatabase(paths.sqlite));
   try {
     // Bare ids (`ses_…`) resolve to their stored prefixed form so triage
     // pastes work without guessing the harness prefix.
@@ -578,7 +455,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
         .all(storedId, selection.seq);
       const records = collectRecords(rows);
       if (records.length === 0) {
-        return { exitCode: 0 as const, output: "not-found" };
+        return { exitCode: 0 as const, output: `not-found\n${RECALL_INDEX_HINT}` };
       }
       const blocks = records.map(
         record =>
@@ -609,7 +486,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
     const rows = db.prepare(rangeSql).all(...rangeParams);
     const records = collectRecords(rows);
     if (records.length === 0) {
-      return { exitCode: 0 as const, output: "not-found" };
+      return { exitCode: 0 as const, output: `not-found\n${RECALL_INDEX_HINT}` };
     }
     const totalRow = db
       .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ?")
@@ -710,7 +587,6 @@ export const recallCrossQuery = Effect.fn("recallCrossQuery")(function* (
       hits: [] as const,
     };
   }
-  yield* ensureRecallIndexPaths(paths);
   const peers = yield* resolveMutualPeers(options.projectDir ?? null, options.peers ?? []);
   // Project-file redaction policy for the model-bound excerpts (default-on
   // when unconfigured or broken). Resolved here, at the CLI boundary, so
@@ -758,7 +634,6 @@ export const recallCrossRecall = Effect.fn("recallCrossRecall")(function* (
       output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
     };
   }
-  yield* ensureRecallIndexPaths(paths);
   // Project-file redaction policy for the model-bound pulls (default-on
   // when unconfigured or broken). Resolved here, at the CLI boundary, so
   // the recall core stays a pure function of its options. Same scope rule

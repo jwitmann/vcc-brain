@@ -265,7 +265,7 @@ export async function registerSearchSessionsTool(
         },
         required: ["keywords"],
       },
-      execute: async input => {
+      execute: async (input, toolContext) => {
         if (
           !isRecord(input)
           || typeof input.keywords !== "string"
@@ -298,7 +298,7 @@ export async function registerSearchSessionsTool(
         }
         invocation.push(...words);
         try {
-          const result = await runHelperBinary(invocation, null);
+          const result = await runHelperBinary(invocation, { signal: toolContext.signal });
           // Helper scrubs cross-session excerpts at the source (other
           // sessions' data surfacing here is new exposure); scrub again
           // here so the model-bound reply never depends on one layer.
@@ -341,7 +341,7 @@ export async function registerRecallSessionTool(
         },
         required: ["sessionId"],
       },
-      execute: async input => {
+      execute: async (input, toolContext) => {
         if (
           !isRecord(input)
           || typeof input.sessionId !== "string"
@@ -372,7 +372,7 @@ export async function registerRecallSessionTool(
           invocation.push("--seq", sequence);
         }
         try {
-          const result = await runHelperBinary(invocation, null);
+          const result = await runHelperBinary(invocation, { signal: toolContext.signal });
           // Scrubbed like every other tool output: full-session pulls
           // enter turns, and turns leave the machine. Helper already
           // scrubs query excerpts at the source; the adapter re-scrubs

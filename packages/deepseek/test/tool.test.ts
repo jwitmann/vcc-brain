@@ -322,6 +322,31 @@ test("recall-session validates input without spawning", async () => {
   expect(execFileMock).not.toHaveBeenCalled();
 });
 
+test("session tools forward exec.signal to cancel the helper child", async () => {
+  for (const run of [
+    (exec: unknown) => defineSearchSessionsTool().execute({ keywords: "deploy" }, exec as never),
+    (exec: unknown) => defineRecallSessionTool().execute({ sessionId: "dsh:abc" }, exec as never),
+  ]) {
+    execFileMock.mockReset();
+    const kill = vi.fn();
+    let finish: ((error: Error | null, stdout: string, stderr: string) => void) | null = null;
+    execFileMock.mockImplementation((_bin, _args, _opts, callback) => {
+      finish = callback as (error: Error | null, stdout: string, stderr: string) => void;
+      return { kill } as never;
+    });
+    const controller = new AbortController();
+    const pending = run({
+      agent: { session: sessionWithCwd("/proj") },
+      signal: controller.signal,
+    }) as Promise<{ text: string }>;
+    controller.abort();
+    expect(kill).toHaveBeenCalledWith("SIGTERM");
+    finish?.(null, "", "");
+    const out = await pending;
+    expect(out.text).toContain("cancelled");
+  }
+});
+
 test("session tools degrade to text when the helper is missing", async () => {
   execFileMock.mockImplementation(() => {
     throw new Error("spawn ENOENT");

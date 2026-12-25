@@ -2,7 +2,7 @@
 // `cli.ts` only parses args and calls in. Runs only in the helper CLI
 // process (node); adapters never import this module. Storage:
 // `~/.vcc-brain/state/recall-index/index.sqlite` (dir 0700, file 0600,
-// re-enforced at every entry before any read or write).
+// re-enforced on sync/index/forget entries; query/recall read-only).
 
 import type { SessionRecord } from "@jwitmann/vcc-brain-core/recall-cross/types";
 import { Effect, FileSystem } from "effect";
@@ -20,6 +20,7 @@ import {
   insertTurns,
   isSqliteBusyError,
   openDatabase,
+  openReadonlyDatabase,
   purgeForgottenTurns,
   RECALL_INDEX_BUSY_TIMEOUT_MS,
   RECALL_INDEX_SCHEMA,
@@ -40,6 +41,7 @@ export {
   insertTurns,
   isSqliteBusyError,
   openDatabase,
+  openReadonlyDatabase,
   RECALL_INDEX_BUSY_TIMEOUT_MS,
   RECALL_RETENTION_MS,
   storedFileHash,

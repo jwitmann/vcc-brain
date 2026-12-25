@@ -299,7 +299,8 @@ test("sync indexes sessions, skips opt-out and polluted rows", async () => {
       home(),
     ),
   );
-  expect(polluted.output).toBe("No matching turns.");
+  expect(polluted.output).toContain("No matching turns.");
+  expect(polluted.output).toContain("recall-cross index");
 }, 30_000);
 
 test("unchanged db is a no-op; new messages reindex one session", async () => {
@@ -371,7 +372,8 @@ test("recall resolves the opaque pointer back to full text", async () => {
   const missing = await run(
     recallSessionTurns(paths, sessions, "opencode:ses_nope", null, NOW, home(), [sourceDb], null),
   );
-  expect(missing.output).toBe("not-found");
+  expect(missing.output).toContain("not-found");
+  expect(missing.output).toContain("recall-cross index");
 }, 30_000);
 
 test("cold OpenCode store is a clean error on the query path", async () => {
@@ -404,8 +406,8 @@ test("forget deletes OpenCode rows, unknown ids stay silent", async () => {
   const deleted = await run(forgetSession(paths, "opencode:ses_aaa", { now: NOW, actor: "test" }));
   expect(deleted.exitCode).toBe(0);
   expect(deleted.output).toBe("deleted 4");
-  // Read the index directly: the recall path would re-sync the session from
-  // the still-present source db, so absence is asserted without a sync.
+  // Read the index directly; recall itself is read-only and never re-syncs
+  // a forgotten session from a still-present source db.
   const probe = new DatabaseSync(paths.sqlite);
   const remaining = probe
     .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ?")

@@ -48,7 +48,10 @@ type AddedTool = {
   description: string;
   input: unknown;
   options?: { codemode?: boolean };
-  execute: (input: unknown, context: { sessionID: string }) => Promise<{ content: string }>;
+  execute: (
+    input: unknown,
+    context: { sessionID: string; signal?: AbortSignal },
+  ) => Promise<{ content: string }>;
 };
 
 async function addedTool(redactPolicy = DEFAULT_REDACT_POLICY) {
@@ -298,6 +301,29 @@ test("search-sessions registers flat and shells the helper with --project", asyn
     "deploy",
     "blue-green",
   ]);
+});
+
+test("search-sessions and recall-session forward context.signal to cancel the helper child", async () => {
+  for (const make of [addedSearchSessionsTool, addedRecallSessionTool]) {
+    const { tool } = await make();
+    execFileMock.mockReset();
+    const kill = vi.fn();
+    let finish: ((error: Error | null, stdout: string, stderr: string) => void) | null = null;
+    execFileMock.mockImplementation((_bin, _args, _opts, callback) => {
+      finish = callback as (error: Error | null, stdout: string, stderr: string) => void;
+      return { kill } as never;
+    });
+    const controller = new AbortController();
+    const input =
+      tool.name === "vcc-brain-search-sessions"
+        ? { keywords: "deploy" }
+        : { sessionId: "opencode:ses_1" };
+    const pending = tool.execute(input, { sessionID: SESSION, signal: controller.signal });
+    controller.abort();
+    expect(kill).toHaveBeenCalledWith("SIGTERM");
+    finish?.(null, "", "");
+    expect((await pending).content).toContain("cancelled");
+  }
 });
 
 test("search-sessions validates keywords, harness, and dash words", async () => {

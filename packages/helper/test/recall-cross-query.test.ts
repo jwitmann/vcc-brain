@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -12,11 +21,9 @@ import { recallIndexPaths, syncDshIndex } from "../src/commands/recall-cross/ind
 import { defaultPiSessionsRoot, syncPiIndex } from "../src/commands/recall-cross/pi.ts";
 import {
   queryRecall,
-  querySyncScope,
   recallCrossQuery,
   recallCrossRecall,
   recallSessionTurns,
-  recallSyncScope,
 } from "../src/commands/recall-cross/query.ts";
 
 const services = Layer.merge(NodeFileSystem.layer, NodePath.layer);
@@ -175,7 +182,8 @@ test("out-of-scope projects report cleanly", async () => {
     ),
   );
   expect(result.exitCode).toBe(0);
-  expect(result.output).toBe("No matching turns in scope.");
+  expect(result.output).toContain("No matching turns in scope.");
+  expect(result.output).toContain("recall-cross index");
 }, 15_000);
 
 test("missing index is a clean error, not a stack trace", async () => {
@@ -284,7 +292,8 @@ test("recall restores a session's turns and filters by seq", async () => {
     recallSessionTurns(paths, sessions, "dsh:nope", null, NOW, join(directory, "home"), null, null),
   );
   expect(missing.exitCode).toBe(0);
-  expect(missing.output).toBe("not-found");
+  expect(missing.output).toContain("not-found");
+  expect(missing.output).toContain("recall-cross index");
 }, 15_000);
 
 test("recall scrubs secrets at the source, both pull shapes", async () => {
@@ -441,16 +450,17 @@ test("pi-prefixed recall never invokes the DSH sync", async () => {
   expect(result.output).toContain("recallable knowledge");
 }, 60000);
 
-test("sync scopes follow the harness selection and the session prefix", () => {
-  expect(querySyncScope(undefined)).toEqual({ dsh: true, pi: true, opencode: true });
-  expect(querySyncScope("all")).toEqual({ dsh: true, pi: true, opencode: true });
-  expect(querySyncScope("dsh")).toEqual({ dsh: true, pi: false, opencode: false });
-  expect(querySyncScope("pi")).toEqual({ dsh: false, pi: true, opencode: false });
-  expect(querySyncScope("opencode")).toEqual({ dsh: false, pi: false, opencode: true });
-  expect(recallSyncScope("pi:abc")).toEqual({ dsh: false, pi: true, opencode: false });
-  expect(recallSyncScope("dsh:abc")).toEqual({ dsh: true, pi: false, opencode: false });
-  expect(recallSyncScope("opencode:ses_1")).toEqual({ dsh: false, pi: false, opencode: true });
-  expect(recallSyncScope("bare-id")).toEqual({ dsh: true, pi: true, opencode: true });
+test("openReadonlyDatabase enforces query_only at the SQL layer", async () => {
+  const { openReadonlyDatabase } = await import("../src/commands/recall-cross/store.ts");
+  const paths = recallIndexPaths(join(directory, "home"));
+  await run(syncDshIndex(paths, sessions, NOW));
+  const db = await openReadonlyDatabase(paths.sqlite);
+  try {
+    expect(() => db.exec("CREATE TABLE nope(x)")).toThrow();
+    expect(Object.values(db.prepare("PRAGMA query_only").get() as object)[0]).toBe(1);
+  } finally {
+    db.close();
+  }
 });
 
 test("long sessions pull bounded pages with range and continuation metadata (Q3/R2)", async () => {
@@ -521,7 +531,7 @@ test("long sessions pull bounded pages with range and continuation metadata (Q3/
       null,
     ),
   );
-  expect(past.output).toBe("not-found");
+  expect(past.output).toContain("not-found");
 }, 60000);
 
 test("a duplicate-seq group never splits across page boundaries", async () => {
@@ -696,4 +706,108 @@ test("index connections carry a busy timeout and busy errors are detected", asyn
   expect(isSqliteBusyError({ code: "SQLITE_BUSY" })).toBe(true);
   expect(isSqliteBusyError(new Error("no such table: turns"))).toBe(false);
   expect(isSqliteBusyError(null)).toBe(false);
+}, 15_000);
+
+test("query is read-only: skips unindexed sessions, leaves db bytes/mode untouched, hints index", async () => {
+  writeSession("s", "11111111-2222-3333-4444-555555555555", [
+    header("indexed1", "/proj"),
+    userMessage(1, NOW - DAY, "already indexed falcon topic"),
+  ]);
+  const home = join(directory, "home");
+  const paths = recallIndexPaths(home);
+  await run(syncDshIndex(paths, sessions, NOW));
+  chmodSync(paths.sqlite, 0o640);
+  const beforeBytes = readFileSync(paths.sqlite);
+  const beforeMtime = statSync(paths.sqlite).mtimeMs;
+
+  writeSession("s", "99999999-2222-3333-4444-555555555555", [
+    header("fresh999", "/proj"),
+    userMessage(1, NOW - DAY, "brandnewunicorn session topic"),
+  ]);
+  const search = await run(
+    queryRecall(
+      paths,
+      sessions,
+      {
+        keywords: ["brandnewunicorn"],
+        project: "proj",
+        peers: [],
+        now: NOW,
+        redactPolicy: null,
+      },
+      home,
+    ),
+  );
+  expect(search.output).toContain("No matching turns");
+  expect(search.output).toContain("recall-cross index");
+
+  const pulled = await run(
+    recallSessionTurns(paths, sessions, "dsh:fresh999", null, NOW, home, null, null),
+  );
+  expect(pulled.output).toContain("not-found");
+  expect(pulled.output).toContain("recall-cross index");
+
+  expect(statSync(paths.sqlite).mode & 0o777).toBe(0o640);
+  expect(statSync(paths.sqlite).mtimeMs).toBe(beforeMtime);
+  expect(readFileSync(paths.sqlite).equals(beforeBytes)).toBe(true);
+
+  const indexed = await run(
+    queryRecall(
+      paths,
+      sessions,
+      { keywords: ["falcon"], project: "proj", peers: [], now: NOW, redactPolicy: null },
+      home,
+    ),
+  );
+  expect(indexed.output).toContain("already indexed falcon topic");
+}, 15_000);
+
+test("openReadonlyDatabase rejects writes and query reads during an open write transaction", async () => {
+  const { openDatabase, openReadonlyDatabase } = await import(
+    "../src/commands/recall-cross/store.ts"
+  );
+  writeSession("s", "11111111-2222-3333-4444-555555555555", [
+    header("walread", "/proj"),
+    userMessage(1, NOW - DAY, "committed snapshot readable under writer lock"),
+  ]);
+  const home = join(directory, "home");
+  const paths = recallIndexPaths(home);
+  await run(syncDshIndex(paths, sessions, NOW));
+
+  const reader = await openReadonlyDatabase(paths.sqlite);
+  try {
+    expect(() => reader.exec("CREATE TABLE forbidden_write(x)")).toThrow();
+    expect(() =>
+      reader
+        .prepare("INSERT INTO turns (harness, session_id) VALUES (?, ?)")
+        .run("dsh", "dsh:nope"),
+    ).toThrow();
+  } finally {
+    reader.close();
+  }
+
+  const writer = await openDatabase(paths.sqlite);
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    writer
+      .prepare("INSERT INTO files (path, hash, indexed_at) VALUES (?, ?, ?)")
+      .run("uncommitted-probe", "x", NOW);
+    const found = await run(
+      queryRecall(
+        paths,
+        sessions,
+        { keywords: ["snapshot"], project: "proj", peers: [], now: NOW, redactPolicy: null },
+        home,
+      ),
+    );
+    expect(found.exitCode).toBe(0);
+    expect(found.output).toContain("committed snapshot readable under writer lock");
+    const pulled = await run(
+      recallSessionTurns(paths, sessions, "dsh:walread", null, NOW, home, null, null),
+    );
+    expect(pulled.output).toContain("committed snapshot readable under writer lock");
+  } finally {
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
 }, 15_000);
