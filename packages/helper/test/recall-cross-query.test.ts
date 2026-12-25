@@ -811,3 +811,27 @@ test("openReadonlyDatabase rejects writes and query reads during an open write t
     writer.close();
   }
 }, 15_000);
+
+test("query and recall treat a zero-byte schema-less index file as cold instead of throwing", async () => {
+  const home = join(directory, "home");
+  const paths = recallIndexPaths(home);
+  mkdirSync(paths.dir, { recursive: true });
+  writeFileSync(paths.sqlite, "");
+
+  const search = await run(
+    queryRecall(
+      paths,
+      sessions,
+      { keywords: ["anything"], project: "proj", peers: [], now: NOW, redactPolicy: null },
+      home,
+    ),
+  );
+  expect(search.exitCode).toBe(2);
+  expect(search.output).toContain("recall-cross index");
+
+  const pulled = await run(
+    recallSessionTurns(paths, sessions, "dsh:abc", null, NOW, home, null, null),
+  );
+  expect(pulled.exitCode).toBe(2);
+  expect(pulled.output).toContain("recall-cross index");
+}, 15_000);

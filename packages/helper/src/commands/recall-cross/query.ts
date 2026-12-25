@@ -23,8 +23,8 @@ import type {
 } from "@jwitmann/vcc-brain-core/recall-cross/types";
 import { Effect, FileSystem } from "effect";
 
-import type { CliContext } from "../../utils.ts";
-import { isRecord } from "../../utils.ts";
+import { readProjectRedactPolicy } from "../../redact-policy.ts";
+import { type CliContext, isRecord } from "../../utils.ts";
 import { normalizeProject } from "./dsh.ts";
 import {
   coerceNumber,
@@ -36,7 +36,6 @@ import {
 } from "./index.ts";
 import { isOpencodeCold } from "./opencode.ts";
 import { resolveMutualPeers } from "./peers.ts";
-import { readProjectRedactPolicy } from "../../redact-policy.ts";
 
 export type RecallQueryOptions = {
   readonly keywords: readonly string[];
@@ -315,8 +314,15 @@ export function renderHit(hit: RecallHit, policy: Partial<RedactPolicy> | null):
 }
 
 // Read-only search over indexed turns, then the single core re-sort. A
-// missing index is a clean error directing the user to index first — never
-// a silent auto-backfill, never a stack trace.
+// missing or schema-less index is a clean error directing the user to
+// index first — never a silent auto-backfill, never a stack trace.
+function hasTurnsTable(db: SqliteDatabase): boolean {
+  return (
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'turns'").get()
+    !== undefined
+  );
+}
+
 export const queryRecall = Effect.fn("queryRecall")(function* (
   paths: RecallIndexPaths,
   _sessionsRoot: string,
@@ -340,6 +346,13 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
   }
   const db = yield* Effect.promise(() => openReadonlyDatabase(paths.sqlite));
   try {
+    if (!hasTurnsTable(db)) {
+      return {
+        exitCode: 2 as const,
+        output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
+        hits: [] as const,
+      };
+    }
     const { records } = searchCandidates(db, options.keywords, options.harness);
     // Exact-id rows bypass text scoring and the scope filter (ids are
     // globally unique): they lead, text hits follow deduped. Without this
@@ -444,6 +457,12 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
   }
   const db = yield* Effect.promise(() => openReadonlyDatabase(paths.sqlite));
   try {
+    if (!hasTurnsTable(db)) {
+      return {
+        exitCode: 2 as const,
+        output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
+      };
+    }
     // Bare ids (`ses_…`) resolve to their stored prefixed form so triage
     // pastes work without guessing the harness prefix.
     const storedId = resolveRecallSessionId(db, sessionId);

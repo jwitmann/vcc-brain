@@ -406,7 +406,7 @@ export function defineSearchSessionsTool() {
           && args.harness !== "pi"
           && args.harness !== "all"
         ) {
-          return emptySessions(`Invalid input: harness must be one of dsh, opencode, pi, all.`);
+          return emptySessions("Invalid input: harness must be one of dsh, opencode, pi, all.");
         }
         invocation.push("--harness", args.harness);
       }

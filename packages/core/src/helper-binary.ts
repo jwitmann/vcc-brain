@@ -59,7 +59,7 @@ function isBufferOverflow(error: unknown): boolean {
 // normal recall: callers surface it with the exit code instead of
 // presenting partial stdout as a clean answer. Exported for tests.
 export function runHelperBinary(
-  argument_: readonly string[],
+  args: readonly string[],
   options: HelperRunOptions,
 ): Promise<HelperRunResult> {
   const bin = process.env.VCC_BRAIN_HELPER_BIN ?? HELPER_BIN;
@@ -116,7 +116,7 @@ export function runHelperBinary(
     };
     state.child = execFile(
       bin,
-      [...argument_],
+      [...args],
       { maxBuffer: HELPER_MAX_BUFFER_BYTES, signal },
       (error, stdout, stderr) => {
         // Timeout already resolved the caller; keep the SIGKILL backstop armed.
