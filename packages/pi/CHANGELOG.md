@@ -5,6 +5,12 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.11.0] - 2026-12-25
+
+### Features
+
+- index cross-session recall automatically in background ([`069738f`](https://github.com/jwitmann/vcc-brain/commit/069738f82e0ff95828370caec689123a49869041))
+
 ## [v1.10.0] - 2026-12-24
 
 ### Features

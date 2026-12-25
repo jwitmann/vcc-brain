@@ -5,6 +5,21 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.19.0] - 2026-12-25
+
+### Features
+
+- index cross-session recall automatically in background ([`069738f`](https://github.com/jwitmann/vcc-brain/commit/069738f82e0ff95828370caec689123a49869041))
+
+### Fixes
+
+- make recall read-only and harden helper timeout cancellation ([`6c6c0b2`](https://github.com/jwitmann/vcc-brain/commit/6c6c0b21a98e8ffa62b2857d1ad536e4b2f377f3))
+- handle schema-less recall index cleanly on query ([`5a256b7`](https://github.com/jwitmann/vcc-brain/commit/5a256b7960b3466c52887007011b444b8d4ae577))
+
+### Documentation
+
+- remove manual recall index step from setup guide ([`d9ff1fe`](https://github.com/jwitmann/vcc-brain/commit/d9ff1fe908a5a7478735592433fcbcca075e449f))
+
 ## [v1.18.0] - 2026-12-24
 
 ### Features

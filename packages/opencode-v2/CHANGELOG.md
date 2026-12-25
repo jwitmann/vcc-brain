@@ -5,6 +5,16 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v2.14.0] - 2026-12-25
+
+### Features
+
+- index cross-session recall automatically in background ([`069738f`](https://github.com/jwitmann/vcc-brain/commit/069738f82e0ff95828370caec689123a49869041))
+
+### Fixes
+
+- make recall read-only and harden helper timeout cancellation ([`6c6c0b2`](https://github.com/jwitmann/vcc-brain/commit/6c6c0b21a98e8ffa62b2857d1ad536e4b2f377f3))
+
 ## [v2.13.0] - 2026-12-24
 
 ### Features
