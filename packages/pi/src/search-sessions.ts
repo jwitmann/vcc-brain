@@ -10,8 +10,8 @@ import { loadPiRedactPolicy } from "./context-handler.ts";
 // bindings, mirroring packages/opencode-v2/src/tool.ts (and the DeepSeek
 // adapter). All sqlite and session-store access lives in the
 // `vcc-brain-helper` CLI; the tools only validate input, invoke
-// `recall-cross query|recall`, and return stdout. Pi results require one
-// `vcc-brain-helper recall-cross index` run on this machine first.
+// `recall-cross query|recall`, and return stdout. Indexing runs automatically
+// in the background.
 
 const SEARCH_HARNESSES = ["dsh", "opencode", "pi", "all"] as const;
 
@@ -29,7 +29,7 @@ export function registerPiSearchSession(pi: ExtensionAPI): void {
       + "Returns matching turns with stored session ids (like pi:<id>, dsh:<uuid>, or opencode:ses_...); "
       + "call vcc-brain-recall-session to restore a session's full turns. "
       + "Use vcc-brain-search (not this tool) for the current conversation. "
-      + "Results require one `vcc-brain-helper recall-cross index` run on this machine first.",
+      + "Cross-session history indexes automatically in the background; very recent turns may take a few seconds to appear.",
     parameters: Type.Object({
       keywords: Type.String(),
       harness: Type.Optional(Type.String()),

@@ -5,7 +5,18 @@
 // re-enforced on sync/index/forget entries; query/recall read-only).
 
 import type { SessionRecord } from "@jwitmann/vcc-brain-core/recall-cross/types";
-import { Effect, FileSystem } from "effect";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { Effect, FileSystem, Option } from "effect";
 
 import { listFiles } from "../../filesystem.ts";
 import { type CliContext, isRecord } from "../../utils.ts";
@@ -25,9 +36,11 @@ import {
   RECALL_INDEX_BUSY_TIMEOUT_MS,
   RECALL_INDEX_SCHEMA,
   RECALL_RETENTION_MS,
+  ensureFileStatColumns,
   readForgottenIds,
+  readStoredFileStat,
+  recordFileFingerprint,
   type SqliteDatabase,
-  storedFileHash,
 } from "./store.ts";
 
 export type { SqliteDatabase };
@@ -44,7 +57,6 @@ export {
   openReadonlyDatabase,
   RECALL_INDEX_BUSY_TIMEOUT_MS,
   RECALL_RETENTION_MS,
-  storedFileHash,
 };
 
 export const RECALL_INDEX_DIR_NAME = "recall-index";
@@ -127,11 +139,13 @@ export function readAllRecords(db: SqliteDatabase): SessionRecord[] {
   return records;
 }
 
-// Full sync over a DSH sessions root. Fingerprint is sha256 of file bytes
-// (pure function of file state); unchanged files skip ingest without
-// re-reading content. Changed files delete-then-insert their rows.
-// Orphaned source files (indexed but gone from disk) lose their rows.
-// Expiry deletes turns older than the 30-day backstop relative to `now`.
+// Full sync over a DSH sessions root. Two-tier change detection mirrors Pi:
+// a stored mtime+size stat gate skips untouched files without reading or
+// hashing content; stat drift revalidates by sha256 before parsing, and the
+// stat fields are refreshed when only mtime changed. Changed files
+// delete-then-insert their rows. Orphaned source files (indexed but gone
+// from disk) lose their rows. Expiry deletes turns older than the 30-day
+// backstop relative to `now`.
 export const syncDshIndex = Effect.fn("syncDshIndex")(function* (
   paths: RecallIndexPaths,
   sessionsRoot: string,
@@ -142,6 +156,7 @@ export const syncDshIndex = Effect.fn("syncDshIndex")(function* (
   const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
   try {
     db.exec(RECALL_INDEX_SCHEMA);
+    ensureFileStatColumns(db);
     const entries = (yield* listFiles(sessionsRoot)).filter(entry =>
       entry.relativePath.endsWith("/session.v4.jsonl.zstd"),
     );
@@ -157,9 +172,28 @@ export const syncDshIndex = Effect.fn("syncDshIndex")(function* (
     purgeForgottenTurns(db, forgotten);
     for (const entry of entries) {
       seen.add(entry.path);
+      const info = yield* fileSystem
+        .stat(entry.path)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const mtimeMs =
+        info === null || Option.isNone(info.mtime) ? null : info.mtime.value.getTime();
+      const size = info === null ? null : Number(info.size);
+      const stored = readStoredFileStat(db, entry.path);
+      if (
+        stored !== null
+        && stored.mtimeMs !== null
+        && stored.size !== null
+        && mtimeMs !== null
+        && size !== null
+        && stored.mtimeMs === mtimeMs
+        && stored.size === size
+      ) {
+        continue;
+      }
       const raw = yield* fileSystem.readFile(entry.path);
       const hash = fingerprintBytes(raw);
-      if (storedFileHash(db, entry.path) === hash) {
+      if (stored !== null && stored.hash === hash) {
+        recordFileFingerprint(db, entry.path, hash, mtimeMs, size, now);
         continue;
       }
       const slug = entry.relativePath.split("/")[0] ?? "";
@@ -181,11 +215,7 @@ export const syncDshIndex = Effect.fn("syncDshIndex")(function* (
       db.exec("BEGIN IMMEDIATE");
       try {
         insertTurns(db, kept, entry.path);
-        db.prepare("INSERT OR REPLACE INTO files (path, hash, indexed_at) VALUES (?, ?, ?)").run(
-          entry.path,
-          hash,
-          now,
-        );
+        recordFileFingerprint(db, entry.path, hash, mtimeMs, size, now);
         db.exec("COMMIT");
       } catch (error) {
         try {
@@ -235,24 +265,216 @@ export type ForgetResult =
   | { readonly status: "deleted"; readonly rows: number }
   | { readonly status: "not-found" };
 
+// Transparent background indexing (stale-while-revalidate). Queries stay
+// read-only, but the CLI wrappers kick a detached `recall-cross index` when
+// the last index run is older than `RECALL_INDEX_MIN_INTERVAL_MS` and no
+// live indexer holds the single-flight lock. `recall-cross index` itself
+// takes an exclusive `index.lock` file so concurrent runs from different
+// harnesses can never stack writers; a second run exits 0 immediately.
+export const RECALL_INDEX_MIN_INTERVAL_MS = 30_000;
+// Max lock lifetime backstop (bounds recycled-PID locks) and minimum age
+// before reclaiming an unparseable lock file.
+const RECALL_INDEX_STALE_LOCK_MS = 30 * 60 * 1000;
+
+const recallIndexLockPath = (paths: RecallIndexPaths): string => `${paths.dir}/index.lock`;
+const recallIndexStampPath = (paths: RecallIndexPaths): string => `${paths.dir}/index.stamp`;
+
+// PID liveness check: EPERM means the process exists under another user;
+// only ESRCH proves it is gone.
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { readonly code?: unknown } | null)?.code === "EPERM";
+  }
+}
+
+function touchIndexStamp(paths: RecallIndexPaths, now: number): void {
+  try {
+    writeFileSync(recallIndexStampPath(paths), `${now}`, { mode: 0o600 });
+    const stamp = new Date(now);
+    utimesSync(recallIndexStampPath(paths), stamp, stamp);
+  } catch {
+    // Throttle stamp is advisory; never fail indexing over it.
+  }
+}
+
+function tryCreateLockFile(lockPath: string, token: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(lockPath, "wx", 0o600);
+  } catch {
+    return false;
+  }
+  try {
+    writeFileSync(fd, token);
+    return true;
+  } catch {
+    try {
+      rmSync(lockPath, { force: true });
+    } catch {
+      // Best-effort cleanup; acquisition still fails closed.
+    }
+    return false;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // Already closed; the create result above stands.
+    }
+  }
+}
+
+// Atomically move a stale lock aside and only discard it if it is still the
+// exact inode we inspected. If a new owner replaced the path between our
+// check and rename, put its lock back and fail acquisition instead of
+// deleting a live lock.
+function reclaimStaleLock(lockPath: string, expectedIno: number): boolean {
+  const tombPath = `${lockPath}.${process.pid}.reclaim`;
+  try {
+    renameSync(lockPath, tombPath);
+    if (statSync(tombPath).ino !== expectedIno) {
+      try {
+        renameSync(tombPath, lockPath);
+      } catch {
+        // Path already re-created by another owner; do not clobber it.
+      }
+      return false;
+    }
+    rmSync(tombPath, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function acquireRecallIndexLock(paths: RecallIndexPaths): string | null {
+  const lockPath = recallIndexLockPath(paths);
+  const token = String(process.pid);
+  try {
+    mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
+    if (tryCreateLockFile(lockPath, token)) {
+      return token;
+    }
+    try {
+      const beforeStat = statSync(lockPath);
+      const pid = Number(readFileSync(lockPath, "utf8").trim());
+      const ageMs = Date.now() - beforeStat.mtimeMs;
+      const validPid = Number.isInteger(pid) && pid > 0;
+      // A dead PID (or a lock older than 30 min, bounding PID reuse and
+      // unparseable files) is reclaimable; a fresh mid-write file is not.
+      const stale = ageMs > RECALL_INDEX_STALE_LOCK_MS || (validPid && !isPidAlive(pid));
+      if (!stale || !reclaimStaleLock(lockPath, beforeStat.ino)) {
+        return null;
+      }
+      return tryCreateLockFile(lockPath, token) ? token : null;
+    } catch {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function releaseRecallIndexLock(paths: RecallIndexPaths, token: string): void {
+  try {
+    const lockPath = recallIndexLockPath(paths);
+    if (readFileSync(lockPath, "utf8").trim() === token) {
+      rmSync(lockPath, { force: true });
+    }
+  } catch {
+    // Already gone; nothing to release.
+  }
+}
+
+export type RecallIndexSpawn = (
+  command: string,
+  args: readonly string[],
+  options: { readonly detached: true; readonly stdio: "ignore" },
+) => {
+  readonly unref: () => void;
+  readonly on: (event: "error", listener: (error: Error) => void) => unknown;
+};
+
+// Fire-and-forget background refresh for query/recall wrappers. Never
+// awaits the child, never inherits stdio pipes (`stdio: "ignore"`), and
+// never throws — a failed kick only means results refresh on a later run.
+// `spawnImpl` is explicit (`null` disables the kick in direct-call tests).
+export function startBackgroundRecallIndex(
+  paths: RecallIndexPaths,
+  sessionsRoot: string | null,
+  now: number,
+  spawnImpl: RecallIndexSpawn | null,
+): boolean {
+  if (spawnImpl === null) {
+    return false;
+  }
+  const entry = process.argv[1];
+  if (entry === undefined || entry === "") {
+    return false;
+  }
+  try {
+    const lockPath = recallIndexLockPath(paths);
+    try {
+      const pid = Number(readFileSync(lockPath, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
+        return false;
+      }
+    } catch {
+      // No lock file: an index run is not currently active.
+    }
+    try {
+      if (now - statSync(recallIndexStampPath(paths)).mtimeMs < RECALL_INDEX_MIN_INTERVAL_MS) {
+        return false;
+      }
+    } catch {
+      // No stamp yet: first refresh.
+    }
+    mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
+    touchIndexStamp(paths, now);
+    const args = [entry, "recall-cross", "index"];
+    if (sessionsRoot !== null) {
+      args.push("--root", sessionsRoot);
+    }
+    const child = spawnImpl(process.execPath, args, { detached: true, stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const recallCrossIndex = Effect.fn("recallCrossIndex")(function* (
   context: CliContext,
   sessionsRoot: string | null,
   now: number,
 ) {
-  const root = sessionsRoot ?? `${context.home}/.dsh/sessions`;
   const paths = recallIndexPaths(context.home);
-  const dsh = yield* syncDshIndex(paths, root, now);
-  const opencode = yield* syncOpencodeIndex(paths, defaultOpencodeDbPaths(context.home), now);
-  const pi = yield* syncPiIndex(paths, defaultPiSessionsRoot(context.home), now);
-  const lines = [
-    `Indexed ${dsh.turnsIndexed + opencode.turnsIndexed + pi.turnsIndexed} turns from ${dsh.filesRead + opencode.filesRead + pi.filesRead} sources (dsh: ${dsh.turnsIndexed}/${dsh.filesRead}, opencode: ${opencode.turnsIndexed}/${opencode.filesRead}, pi: ${pi.turnsIndexed}/${pi.filesRead}).`,
-    `Skipped ${dsh.filesSkipped.length + opencode.filesSkipped.length + pi.filesSkipped.length}, removed ${dsh.filesRemoved + opencode.filesRemoved + pi.filesRemoved} orphans, expired ${dsh.rowsExpired + opencode.rowsExpired + pi.rowsExpired}.`,
-  ];
-  for (const skip of [...dsh.filesSkipped, ...opencode.filesSkipped, ...pi.filesSkipped]) {
-    lines.push(`skip ${skip.file}: ${skip.reason}`);
+  yield* ensureRecallIndexPaths(paths);
+  const token = acquireRecallIndexLock(paths);
+  if (token === null) {
+    return { exitCode: 0, output: "Recall index update already in progress." };
   }
-  return { exitCode: 0, output: lines.join("\n") };
+  touchIndexStamp(paths, now);
+  try {
+    const root = sessionsRoot ?? `${context.home}/.dsh/sessions`;
+    const dsh = yield* syncDshIndex(paths, root, now);
+    const opencode = yield* syncOpencodeIndex(paths, defaultOpencodeDbPaths(context.home), now);
+    const pi = yield* syncPiIndex(paths, defaultPiSessionsRoot(context.home), now);
+    const lines = [
+      `Indexed ${dsh.turnsIndexed + opencode.turnsIndexed + pi.turnsIndexed} turns from ${dsh.filesRead + opencode.filesRead + pi.filesRead} sources (dsh: ${dsh.turnsIndexed}/${dsh.filesRead}, opencode: ${opencode.turnsIndexed}/${opencode.filesRead}, pi: ${pi.turnsIndexed}/${pi.filesRead}).`,
+      `Skipped ${dsh.filesSkipped.length + opencode.filesSkipped.length + pi.filesSkipped.length}, removed ${dsh.filesRemoved + opencode.filesRemoved + pi.filesRemoved} orphans, expired ${dsh.rowsExpired + opencode.rowsExpired + pi.rowsExpired}.`,
+    ];
+    for (const skip of [...dsh.filesSkipped, ...opencode.filesSkipped, ...pi.filesSkipped]) {
+      lines.push(`skip ${skip.file}: ${skip.reason}`);
+    }
+    return { exitCode: 0, output: lines.join("\n") };
+  } finally {
+    touchIndexStamp(paths, Date.now());
+    releaseRecallIndexLock(paths, token);
+  }
 });
 
 export const recallCrossForget = Effect.fn("recallCrossForget")(function* (

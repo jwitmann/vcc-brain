@@ -234,8 +234,7 @@ export type SearchSessionsDeps = {
 // (cross-session recall), scoped to this project plus mutual peers. Backed
 // by a helper-subprocess query call: the same tool-time binding deviation
 // the DSH adapter uses, keeping sqlite and session-store access out of the
-// plugin bundle. OpenCode results require one
-// `vcc-brain-helper recall-cross index` run on this machine first.
+// plugin bundle. Indexing runs automatically in the background.
 export async function registerSearchSessionsTool(
   context: Context,
   deps: SearchSessionsDeps,
@@ -249,7 +248,7 @@ export async function registerSearchSessionsTool(
         + "Returns matching turns with stored session ids (like opencode:ses_..., dsh:<uuid>, or pi:<id>); "
         + "call vcc-brain-recall-session to restore a session's full turns. "
         + "For Brain-trimmed payloads in this session use vcc-brain-read_omitted (not this tool); checkpoint recall belongs to opencode-vcc-compaction (vcc_recall/vcc_search) when installed. "
-        + "OpenCode results require one `vcc-brain-helper recall-cross index` run on this machine first.",
+        + "Cross-session history indexes automatically in the background; very recent turns may take a few seconds to appear.",
       input: {
         type: "object",
         properties: {

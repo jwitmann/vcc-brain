@@ -13,7 +13,7 @@
 // Every query below is index-backed by construction: per-session equality
 // on `session_id` (prefix of `session_message_session_seq_idx` and
 // `session_part_session_message_idx`), PK point lookups on `session_v2`,
-// and `PRAGMA data_version` as the change gate. No `GROUP BY`, no
+// and per-session fingerprints as the change gate. No `GROUP BY`, no
 // unindexed scan over message/part `data` blobs: an unindexed aggregation
 // fails outright (`SQLITE_CANTOPEN` temp spill under the agent sandbox).
 
@@ -33,6 +33,7 @@ import {
   openDatabase,
   purgeForgottenTurns,
   RECALL_INDEX_BUSY_TIMEOUT_MS,
+  RECALL_INDEX_SCHEMA,
   RECALL_RETENTION_MS,
   readForgottenIds,
   type SqliteDatabase,
@@ -167,11 +168,6 @@ export const openSourceDb = Effect.fn("openSourceDb")(function* (path: string) {
     throw error;
   }
 });
-
-function dataVersion(db: SqliteDatabase): number {
-  const row = db.prepare("PRAGMA data_version").get();
-  return isRecord(row) ? coerceNumber(row.data_version) : 0;
-}
 
 function storedMeta(db: SqliteDatabase, key: string): string | null {
   const row = db.prepare("SELECT value FROM opencode_meta WHERE key = ?").get(key);
@@ -362,16 +358,15 @@ function readToolParts(source: OpencodeSourceDb, sessionId: string): OpencodeToo
   return tools;
 }
 
-// Delta sync over one OpenCode db file. Change gate first (`PRAGMA
-// data_version` — one cheap call, false positives from unrelated-table
-// writes just fall through to per-session fingerprints that match), then
-// per-session fingerprints, then delete-then-insert only for changed
-// sessions. Unchanged sessions cost one index-ranged read each.
+// Delta sync over one OpenCode db file. Per-session fingerprint is the
+// change gate: unchanged sessions skip without reading messages or parts,
+// and changed sessions delete-then-insert. Unchanged sessions cost one
+// index-ranged read each.
 function syncOneOpencodeDb(
   db: SqliteDatabase,
   source: OpencodeSourceDb,
   now: number,
-  liveSessions: Set<string>,
+  liveKeys: Set<string>,
   forgotten: ReadonlySet<string>,
 ): { filesRead: number; turnsIndexed: number; filesSkipped: { file: string; reason: string }[] } {
   let filesRead = 0;
@@ -388,7 +383,7 @@ function syncOneOpencodeDb(
   try {
     for (const session of listSessions(source)) {
       const key = opencodeSourceKey(source.path, session.id);
-      liveSessions.add(session.id);
+      liveKeys.add(key);
       const fingerprint = sessionFingerprint(source, session.id);
       if (storedFileHash(db, key) === fingerprint) {
         continue;
@@ -430,18 +425,24 @@ function syncOneOpencodeDb(
   return { filesRead, turnsIndexed, filesSkipped };
 }
 
-// Orphan sweep: indexed OpenCode sessions gone from every synced db lose
-// their rows (plus the 30-day expiry backstop below for anything missed).
-// PK existence checks happen in JS over one in-memory id set, never as an
-// unindexed join against the foreign db.
-function sweepOpencodeOrphans(db: SqliteDatabase, liveSessions: Set<string>): number {
+// Orphan sweep per cleanly synced source db: a row is deleted only when its
+// `source_file` belongs to one of `syncedDbPaths` AND its full source key is
+// absent from `liveKeys` (sessions present in that db this run). Rows from a
+// missing or failed db are never owned by a synced db, so an unavailable
+// optional db never disables sweeping on healthy dbs and never loses rows.
+// PK and key-set checks happen in JS, never as an unindexed cross-db join.
+function sweepOpencodeOrphans(
+  db: SqliteDatabase,
+  syncedDbPaths: ReadonlySet<string>,
+  liveKeys: ReadonlySet<string>,
+): number {
   const rows = db
     .prepare(
       "SELECT DISTINCT session_id AS sessionId, source_file AS sourceFile FROM turns WHERE harness = 'opencode'",
     )
     .all();
   let filesRemoved = 0;
-  if (!Array.isArray(rows)) {
+  if (!Array.isArray(rows) || syncedDbPaths.size === 0) {
     return filesRemoved;
   }
   for (const row of rows) {
@@ -450,13 +451,20 @@ function sweepOpencodeOrphans(db: SqliteDatabase, liveSessions: Set<string>): nu
     }
     const sessionId = coerceText(row.sessionId);
     const sourceFile = coerceText(row.sourceFile);
-    if (sessionId === "" || sourceFile === "") {
+    if (sessionId === "" || sourceFile === "" || liveKeys.has(sourceFile)) {
       continue;
     }
     const bare = sessionId.startsWith("opencode:")
       ? sessionId.slice("opencode:".length)
       : sessionId;
-    if (!liveSessions.has(bare)) {
+    let ownedBySyncedSource = false;
+    for (const dbPath of syncedDbPaths) {
+      if (opencodeSourceKey(dbPath, bare) === sourceFile) {
+        ownedBySyncedSource = true;
+        break;
+      }
+    }
+    if (ownedBySyncedSource) {
       db.prepare("DELETE FROM turns WHERE source_file = ?").run(sourceFile);
       db.prepare("DELETE FROM files WHERE path = ?").run(sourceFile);
       filesRemoved += 1;
@@ -474,11 +482,11 @@ function expireTurns(db: SqliteDatabase, now: number): number {
 
 export const isOpencodeCold = Effect.fn("isOpencodeCold")(function* (sqlitePath: string) {
   // True when OpenCode has never completed a sync here (no `cold_done`
-  // marker): the query path must direct the user to index first instead of
-  // running a minutes-long backfill inline.
+  // marker): the query path uses this to report that history is still
+  // building in the background instead of serving a partial cold backfill.
   // Read-only probe: a query-path cold check must never create the index
   // file as a side effect. Any probe failure (missing/corrupt/unreadable)
-  // reads as cold, directing the user to the explicit index step.
+  // reads as cold, reported as background indexing still in progress.
   const warm = yield* Effect.promise(async () => {
     try {
       const sqlite = await import("node:sqlite");
@@ -502,9 +510,11 @@ export const isOpencodeCold = Effect.fn("isOpencodeCold")(function* (sqlitePath:
 });
 
 // Full-or-delta sync over OpenCode db files. Cold backfill (first run over
-// hundreds of thousands of part rows) runs only here — the explicit
-// `recall-cross index` step — never on the query path, which checks
-// `isOpencodeCold` first and directs the user to index instead.
+// hundreds of thousands of part rows) runs only here — never on the query
+// path. Orphan sweep runs per cleanly synced source db (never gated on
+// `PRAGMA data_version`, which is always 1 on a fresh connection): rows
+// from missing, unreadable, or failed dbs are protected without blocking
+// orphan cleanup on healthy dbs.
 export const syncOpencodeIndex = Effect.fn("syncOpencodeIndex")(function* (
   paths: RecallIndexPaths,
   dbPaths: readonly string[],
@@ -512,10 +522,11 @@ export const syncOpencodeIndex = Effect.fn("syncOpencodeIndex")(function* (
 ) {
   const db = yield* Effect.promise(() => openDatabase(paths.sqlite));
   try {
+    db.exec(RECALL_INDEX_SCHEMA);
     db.exec(OPENCODE_STATE_SCHEMA);
     const skipped: { file: string; reason: string }[] = [];
-    const liveSessions = new Set<string>();
-    let versionsMatch = storedMeta(db, "cold_done") === "1";
+    const liveKeys = new Set<string>();
+    const syncedDbPaths = new Set<string>();
     let filesRead = 0;
     let turnsIndexed = 0;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -530,8 +541,9 @@ export const syncOpencodeIndex = Effect.fn("syncOpencodeIndex")(function* (
         continue;
       }
       // Typed failures (missing tables, unreadable files) become loud
-      // skips; only unexpected defects escape. `Effect.result`, not
-      // try/catch: Effect failures do not throw into generators.
+      // skips; `Effect.result` is used because Effect failures do not throw
+      // into generators. Mid-sync per-db errors are caught below so one bad
+      // db never aborts other OpenCode dbs or the Pi sync in the full index.
       const opened = yield* Effect.result(openSourceDb(dbPath));
       if (opened._tag === "Failure") {
         const failure = opened.failure;
@@ -539,41 +551,30 @@ export const syncOpencodeIndex = Effect.fn("syncOpencodeIndex")(function* (
           file: dbPath,
           reason: failure instanceof OpencodeError ? failure.reason : "unreadable",
         });
-        versionsMatch = false;
         continue;
       }
       const source = opened.success;
       try {
-        const version = dataVersion(source.db);
-        if (storedMeta(db, `dv:${dbPath}`) !== `${version}`) {
-          versionsMatch = false;
-        }
-        const part = syncOneOpencodeDb(db, source, now, liveSessions, forgotten);
+        const part = syncOneOpencodeDb(db, source, now, liveKeys, forgotten);
         filesRead += part.filesRead;
         turnsIndexed += part.turnsIndexed;
         skipped.push(...part.filesSkipped);
-        db.prepare("INSERT OR REPLACE INTO opencode_meta (key, value) VALUES (?, ?)").run(
-          `dv:${dbPath}`,
-          `${version}`,
-        );
+        syncedDbPaths.add(source.path);
+      } catch (error) {
+        // `syncOneOpencodeDb` already rolled back its transaction: its prior
+        // committed rows survive and are excluded from the orphan sweep.
+        skipped.push({
+          file: dbPath,
+          reason: error instanceof Error ? error.message : String(error),
+        });
       } finally {
         source.close();
       }
     }
-    if (versionsMatch) {
-      // Expiry still runs on the fast path: rows age out during idle
-      // periods with no source writes, and only a sync can remove them.
-      const expired = expireTurns(db, now);
-      return {
-        filesRead,
-        filesSkipped: skipped,
-        turnsIndexed,
-        filesRemoved: 0,
-        rowsExpired: expired,
-      };
-    }
-    const removed = sweepOpencodeOrphans(db, liveSessions);
+    const removed = sweepOpencodeOrphans(db, syncedDbPaths, liveKeys);
     const expired = expireTurns(db, now);
+    // `cold_done` marks a completed scan pass (including legacy stores with
+    // no v2 tables, which skip loudly and must not loop "still indexing").
     db.prepare("INSERT OR REPLACE INTO opencode_meta (key, value) VALUES ('cold_done', '1')").run();
     return {
       filesRead,

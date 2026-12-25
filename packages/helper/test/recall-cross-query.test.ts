@@ -182,11 +182,10 @@ test("out-of-scope projects report cleanly", async () => {
     ),
   );
   expect(result.exitCode).toBe(0);
-  expect(result.output).toContain("No matching turns in scope.");
-  expect(result.output).toContain("recall-cross index");
+  expect(result.output).toBe("No matching turns in scope.");
 }, 15_000);
 
-test("missing index is a clean error, not a stack trace", async () => {
+test("missing index reports background building, never an index command", async () => {
   const paths = recallIndexPaths(join(directory, "home"));
   const result = await run(
     queryRecall(
@@ -202,8 +201,9 @@ test("missing index is a clean error, not a stack trace", async () => {
       join(directory, "home"),
     ),
   );
-  expect(result.exitCode).toBe(2);
-  expect(result.output).toContain("recall-cross index");
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("background");
+  expect(result.output).not.toContain("recall-cross");
 });
 
 test("mutual peers widen scope across projects via projectDir", async () => {
@@ -234,12 +234,17 @@ test("mutual peers widen scope across projects via projectDir", async () => {
     version: "test",
   };
   const mutual = await run(
-    recallCrossQuery(context, ["quasarfalcon"], {
-      project: "alpha",
-      projectDir: alphaDir,
-      root: sessions,
-      now: NOW,
-    }),
+    recallCrossQuery(
+      context,
+      ["quasarfalcon"],
+      {
+        project: "alpha",
+        projectDir: alphaDir,
+        root: sessions,
+        now: NOW,
+      },
+      null,
+    ),
   );
   expect(mutual.exitCode).toBe(0);
   expect(mutual.output).toContain("dsh:aaa");
@@ -247,12 +252,17 @@ test("mutual peers widen scope across projects via projectDir", async () => {
 
   writeFileSync(join(betaDir, ".vcc-brain", "config.json"), JSON.stringify({ peers: [] }));
   const oneSided = await run(
-    recallCrossQuery(context, ["quasarfalcon"], {
-      project: "alpha",
-      projectDir: alphaDir,
-      root: sessions,
-      now: NOW,
-    }),
+    recallCrossQuery(
+      context,
+      ["quasarfalcon"],
+      {
+        project: "alpha",
+        projectDir: alphaDir,
+        root: sessions,
+        now: NOW,
+      },
+      null,
+    ),
   );
   expect(oneSided.exitCode).toBe(0);
   expect(oneSided.output).toContain("dsh:aaa");
@@ -292,8 +302,7 @@ test("recall restores a session's turns and filters by seq", async () => {
     recallSessionTurns(paths, sessions, "dsh:nope", null, NOW, join(directory, "home"), null, null),
   );
   expect(missing.exitCode).toBe(0);
-  expect(missing.output).toContain("not-found");
-  expect(missing.output).toContain("recall-cross index");
+  expect(missing.output).toBe("not-found");
 }, 15_000);
 
 test("recall scrubs secrets at the source, both pull shapes", async () => {
@@ -324,37 +333,93 @@ test("recall scrubs secrets at the source, both pull shapes", async () => {
   expect(single.output).not.toContain("AKIAIOSFODNN7EXAMPLE");
 }, 15_000);
 
-// Phase 4 (R7): the wrappers refuse on a fresh machine WITHOUT creating the
-// index. The cold-start branch must stay reachable: no database file may
-// exist after the call.
-test("query wrapper refuses a fresh machine without creating an index", async () => {
+// Fresh machine: the query itself never builds the index inline, never
+// creates the sqlite file, and returns a background-building reply while
+// (with a real spawner) a detached index run is kicked off.
+test("query wrapper builds in background on fresh machine without inline index", async () => {
   const home = join(directory, "fresh-home");
   const paths = recallIndexPaths(home);
   const context = { cwd: directory, home, xdgConfigHome: null, version: "test" };
   const result = await run(
-    recallCrossQuery(context, ["anything"], {
-      project: "proj",
-      peers: [],
-      root: sessions,
-      now: NOW,
-    }),
+    recallCrossQuery(
+      context,
+      ["anything"],
+      {
+        project: "proj",
+        peers: [],
+        root: sessions,
+        now: NOW,
+      },
+      null,
+    ),
   );
-  expect(result.exitCode).toBe(2);
-  expect(result.output).toContain("recall-cross index");
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("background");
+  expect(result.output).not.toContain("recall-cross");
   expect(existsSync(paths.sqlite)).toBe(false);
 });
 
-test("recall wrapper refuses a fresh machine without creating an index", async () => {
+test("recall wrapper builds in background on fresh machine without inline index", async () => {
   const home = join(directory, "fresh-home");
   const paths = recallIndexPaths(home);
   const context = { cwd: directory, home, xdgConfigHome: null, version: "test" };
   const result = await run(
-    recallCrossRecall(context, "pi:nothing", null, sessions, NOW, null, null),
+    recallCrossRecall(context, "pi:nothing", null, sessions, NOW, null, null, null),
   );
-  expect(result.exitCode).toBe(2);
-  expect(result.output).toContain("recall-cross index");
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("background");
+  expect(result.output).not.toContain("recall-cross");
   expect(existsSync(paths.sqlite)).toBe(false);
 });
+
+test("query wrapper spawns a detached background index throttled and skipped while locked", async () => {
+  const home = join(directory, "kick-home");
+  const context = { cwd: directory, home, xdgConfigHome: null, version: "test" };
+  const calls: { command: string; args: readonly string[]; options: unknown }[] = [];
+  let unrefs = 0;
+  const fakeSpawn = (
+    command: string,
+    args: readonly string[],
+    options: { readonly detached: true; readonly stdio: "ignore" },
+  ) => {
+    calls.push({ command, args, options });
+    return {
+      on: () => ({}),
+      unref: () => {
+        unrefs += 1;
+      },
+    };
+  };
+  const first = await run(
+    recallCrossQuery(context, ["anything"], { root: sessions, now: NOW }, fakeSpawn),
+  );
+  expect(first.exitCode).toBe(0);
+  expect(calls.length).toBe(1);
+  expect(calls[0]?.command).toBe(process.execPath);
+  expect(calls[0]?.args).toEqual([process.argv[1], "recall-cross", "index", "--root", sessions]);
+  expect(calls[0]?.options).toEqual({ detached: true, stdio: "ignore" });
+  expect(unrefs).toBe(1);
+
+  // Second query inside the throttle window must not spawn again.
+  await run(
+    recallCrossRecall(context, "dsh:abc", null, sessions, NOW + 5000, null, null, fakeSpawn),
+  );
+  expect(calls.length).toBe(1);
+
+  // After the interval, a refresh kicks again — unless a live indexer holds
+  // the single-flight lock.
+  const paths = recallIndexPaths(home);
+  writeFileSync(`${paths.dir}/index.lock`, `${process.pid}`);
+  await run(
+    recallCrossQuery(context, ["anything"], { root: sessions, now: NOW + 60_000 }, fakeSpawn),
+  );
+  expect(calls.length).toBe(1);
+  rmSync(`${paths.dir}/index.lock`, { force: true });
+  await run(
+    recallCrossQuery(context, ["anything"], { root: sessions, now: NOW + 60_000 }, fakeSpawn),
+  );
+  expect(calls.length).toBe(2);
+}, 15_000);
 
 // Phase 4 (P1.4): harness selection controls synchronization. A Pi-only
 // query must succeed even when the DSH sessions root is unusable, proving
@@ -461,7 +526,7 @@ test("openReadonlyDatabase enforces query_only at the SQL layer", async () => {
   } finally {
     db.close();
   }
-});
+}, 15_000);
 
 test("long sessions pull bounded pages with range and continuation metadata (Q3/R2)", async () => {
   const lines = [header("big", "/proj")];
@@ -738,14 +803,12 @@ test("query is read-only: skips unindexed sessions, leaves db bytes/mode untouch
       home,
     ),
   );
-  expect(search.output).toContain("No matching turns");
-  expect(search.output).toContain("recall-cross index");
+  expect(search.output).toBe("No matching turns.");
 
   const pulled = await run(
     recallSessionTurns(paths, sessions, "dsh:fresh999", null, NOW, home, null, null),
   );
-  expect(pulled.output).toContain("not-found");
-  expect(pulled.output).toContain("recall-cross index");
+  expect(pulled.output).toBe("not-found");
 
   expect(statSync(paths.sqlite).mode & 0o777).toBe(0o640);
   expect(statSync(paths.sqlite).mtimeMs).toBe(beforeMtime);
@@ -826,12 +889,14 @@ test("query and recall treat a zero-byte schema-less index file as cold instead 
       home,
     ),
   );
-  expect(search.exitCode).toBe(2);
-  expect(search.output).toContain("recall-cross index");
+  expect(search.exitCode).toBe(0);
+  expect(search.output).toContain("background");
+  expect(search.output).not.toContain("recall-cross");
 
   const pulled = await run(
     recallSessionTurns(paths, sessions, "dsh:abc", null, NOW, home, null, null),
   );
-  expect(pulled.exitCode).toBe(2);
-  expect(pulled.output).toContain("recall-cross index");
+  expect(pulled.exitCode).toBe(0);
+  expect(pulled.output).toContain("background");
+  expect(pulled.output).not.toContain("recall-cross");
 }, 15_000);

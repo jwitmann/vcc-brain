@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { Effect, type FileSystem, type Path } from "effect";
 import type { ChildProcessSpawner } from "effect/unstable/process";
 
@@ -15,7 +16,11 @@ import { memoryCheck } from "./commands/memory/check.ts";
 import { preamble } from "./commands/preamble.ts";
 import { projectInit } from "./commands/project/init.ts";
 import { projectStatus } from "./commands/project/status.ts";
-import { recallCrossForget, recallCrossIndex } from "./commands/recall-cross/index.ts";
+import {
+  recallCrossForget,
+  recallCrossIndex,
+  type RecallIndexSpawn,
+} from "./commands/recall-cross/index.ts";
 import {
   recallCrossQuery,
   recallCrossRecall,
@@ -79,6 +84,9 @@ ${renderTable([
 
 const TELEMETRY_USAGE =
   "Usage: telemetry harvest --harness dsh|opencode|pi [--root <path>] --out <path>";
+
+const recallIndexSpawn: RecallIndexSpawn = (command, args, options) =>
+  spawn(command, [...args], options);
 
 export function runCli(
   arguments_: ReadonlyArray<string>,
@@ -266,15 +274,20 @@ export function runCli(
             && (topFlag < 0 || (at !== topFlag && at !== topFlag + 1))
             && (at === 0 || arguments_[at - 1] !== "--peer"),
         );
-        return yield* recallCrossQuery(context, keywords, {
-          harness,
-          project,
-          peers,
-          root,
-          topN,
-          projectDir,
-          now: Date.now(),
-        });
+        return yield* recallCrossQuery(
+          context,
+          keywords,
+          {
+            harness,
+            project,
+            peers,
+            root,
+            topN,
+            projectDir,
+            now: Date.now(),
+          },
+          recallIndexSpawn,
+        );
       }
       if (arguments_[1] === "recall") {
         const usage =
@@ -373,7 +386,16 @@ export function runCli(
         if (id === undefined || positional.length > 1) {
           return { exitCode: 2, output: usage };
         }
-        return yield* recallCrossRecall(context, id, selection, root, Date.now(), projectDir, null);
+        return yield* recallCrossRecall(
+          context,
+          id,
+          selection,
+          root,
+          Date.now(),
+          projectDir,
+          null,
+          recallIndexSpawn,
+        );
       }
       return {
         exitCode: 2,

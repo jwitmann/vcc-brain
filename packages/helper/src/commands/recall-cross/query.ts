@@ -1,8 +1,9 @@
 // Cross-session recall query + single-session recall (Step 4). Read-only:
 // search and full-text pulls read already-indexed turns without syncing or
-// mutating the index; `recall-cross index` owns synchronization. Rendering,
-// search, and full-text session pulls live here; `cli.ts` only parses args
-// and calls in. Runs only in the helper CLI process (node). FTS5 `MATCH` +
+// mutating the index. The CLI wrappers kick a detached background index
+// refresh (stale-while-revalidate) so users never run index commands.
+// Rendering, search, and full-text session pulls live here; `cli.ts` only
+// parses args and calls in. Runs only in the helper CLI process (node). FTS5 `MATCH` +
 // BM25 candidate collection, then `instr` fallback when `MATCH` misses or
 // the query carries punctuation/single characters. The helper collects
 // candidates in BM25 order; core `rankRecall` applies the single final
@@ -30,9 +31,11 @@ import {
   coerceNumber,
   openReadonlyDatabase,
   type RecallIndexPaths,
+  type RecallIndexSpawn,
   recallIndexPaths,
   rowToRecord,
   type SqliteDatabase,
+  startBackgroundRecallIndex,
 } from "./index.ts";
 import { isOpencodeCold } from "./opencode.ts";
 import { resolveMutualPeers } from "./peers.ts";
@@ -51,25 +54,12 @@ export type RecallQueryOptions = {
   readonly redactPolicy: Partial<RedactPolicy> | null;
 };
 
-// Shown on empty results so a miss caused by an unindexed recent session is
-// actionable without giving up the read-only query contract.
-const RECALL_INDEX_HINT =
-  "Results cover indexed sessions only. Run: vcc-brain-helper recall-cross index to index recent sessions.";
+// Transient states surfaced while background indexing builds or refreshes
+// the store: never instruct the user to run index commands.
+const RECALL_INDEX_BUILDING_MESSAGE =
+  "Recall index is still building in the background; try again shortly.";
 const OPENCODE_COLD_MESSAGE =
-  "No OpenCode recall index yet. Run: vcc-brain-helper recall-cross index";
-
-// Cold-start probe for the CLI wrappers (R7): query and recall only read an
-// already-existing index and never create one, so a missing sqlite file is
-// reported as a clean "run recall-cross index first" error.
-export const recallIndexPresent = Effect.fn("recallIndexPresent")(function* (
-  paths: RecallIndexPaths,
-) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  return yield* fileSystem.stat(paths.sqlite).pipe(
-    Effect.map(() => true),
-    Effect.catch(() => Effect.succeed(false)),
-  );
-});
+  "OpenCode session history is still indexing in the background; try again shortly.";
 
 const SELECT_COLUMNS =
   "harness, session_id, project, timestamp, seq, kind, text, pointer, how_to_pull";
@@ -336,20 +326,20 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
   );
   if (!exists) {
     return {
-      exitCode: 2 as const,
-      output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
+      exitCode: 0 as const,
+      output: RECALL_INDEX_BUILDING_MESSAGE,
       hits: [] as const,
     };
   }
   if (options.harness === "opencode" && (yield* isOpencodeCold(paths.sqlite))) {
-    return { exitCode: 2 as const, output: OPENCODE_COLD_MESSAGE, hits: [] as const };
+    return { exitCode: 0 as const, output: OPENCODE_COLD_MESSAGE, hits: [] as const };
   }
   const db = yield* Effect.promise(() => openReadonlyDatabase(paths.sqlite));
   try {
     if (!hasTurnsTable(db)) {
       return {
-        exitCode: 2 as const,
-        output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
+        exitCode: 0 as const,
+        output: RECALL_INDEX_BUILDING_MESSAGE,
         hits: [] as const,
       };
     }
@@ -361,7 +351,7 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
     if (records.length === 0 && exactRecords.length === 0) {
       return {
         exitCode: 0 as const,
-        output: `No matching turns.\n${RECALL_INDEX_HINT}`,
+        output: "No matching turns.",
         hits: [] as const,
       };
     }
@@ -397,7 +387,7 @@ export const queryRecall = Effect.fn("queryRecall")(function* (
     if (merged.length === 0) {
       return {
         exitCode: 0 as const,
-        output: `No matching turns in scope.\n${RECALL_INDEX_HINT}`,
+        output: "No matching turns in scope.",
         hits: [] as const,
       };
     }
@@ -447,21 +437,15 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
     Effect.catch(() => Effect.succeed(false)),
   );
   if (!exists) {
-    return {
-      exitCode: 2 as const,
-      output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
-    };
+    return { exitCode: 0 as const, output: RECALL_INDEX_BUILDING_MESSAGE };
   }
   if (sessionId.startsWith("opencode:") && (yield* isOpencodeCold(paths.sqlite))) {
-    return { exitCode: 2 as const, output: OPENCODE_COLD_MESSAGE };
+    return { exitCode: 0 as const, output: OPENCODE_COLD_MESSAGE };
   }
   const db = yield* Effect.promise(() => openReadonlyDatabase(paths.sqlite));
   try {
     if (!hasTurnsTable(db)) {
-      return {
-        exitCode: 2 as const,
-        output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
-      };
+      return { exitCode: 0 as const, output: RECALL_INDEX_BUILDING_MESSAGE };
     }
     // Bare ids (`ses_…`) resolve to their stored prefixed form so triage
     // pastes work without guessing the harness prefix.
@@ -474,7 +458,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
         .all(storedId, selection.seq);
       const records = collectRecords(rows);
       if (records.length === 0) {
-        return { exitCode: 0 as const, output: `not-found\n${RECALL_INDEX_HINT}` };
+        return { exitCode: 0 as const, output: "not-found" };
       }
       const blocks = records.map(
         record =>
@@ -505,7 +489,7 @@ export const recallSessionTurns = Effect.fn("recallSessionTurns")(function* (
     const rows = db.prepare(rangeSql).all(...rangeParams);
     const records = collectRecords(rows);
     if (records.length === 0) {
-      return { exitCode: 0 as const, output: `not-found\n${RECALL_INDEX_HINT}` };
+      return { exitCode: 0 as const, output: "not-found" };
     }
     const totalRow = db
       .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ?")
@@ -577,6 +561,7 @@ export const recallCrossQuery = Effect.fn("recallCrossQuery")(function* (
     readonly opencodeDbPaths?: readonly string[];
     readonly now: number;
   },
+  spawnImpl: RecallIndexSpawn | null,
 ) {
   if (
     options.harness !== undefined
@@ -599,13 +584,9 @@ export const recallCrossQuery = Effect.fn("recallCrossQuery")(function* (
     };
   }
   const paths = recallIndexPaths(context.home);
-  if (!(yield* recallIndexPresent(paths))) {
-    return {
-      exitCode: 2 as const,
-      output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
-      hits: [] as const,
-    };
-  }
+  yield* Effect.sync(() =>
+    startBackgroundRecallIndex(paths, options.root ?? null, options.now, spawnImpl),
+  );
   const peers = yield* resolveMutualPeers(options.projectDir ?? null, options.peers ?? []);
   // Project-file redaction policy for the model-bound excerpts (default-on
   // when unconfigured or broken). Resolved here, at the CLI boundary, so
@@ -638,6 +619,7 @@ export const recallCrossRecall = Effect.fn("recallCrossRecall")(function* (
   // Explicit null means "no project": the default policy applies.
   projectDir: string | null,
   opencodeDbPaths: readonly string[] | null,
+  spawnImpl: RecallIndexSpawn | null,
 ) {
   if (sessionId.trim() === "") {
     return {
@@ -647,12 +629,7 @@ export const recallCrossRecall = Effect.fn("recallCrossRecall")(function* (
     };
   }
   const paths = recallIndexPaths(context.home);
-  if (!(yield* recallIndexPresent(paths))) {
-    return {
-      exitCode: 2 as const,
-      output: "No recall index yet. Run: vcc-brain-helper recall-cross index",
-    };
-  }
+  yield* Effect.sync(() => startBackgroundRecallIndex(paths, root, now, spawnImpl));
   // Project-file redaction policy for the model-bound pulls (default-on
   // when unconfigured or broken). Resolved here, at the CLI boundary, so
   // the recall core stays a pure function of its options. Same scope rule

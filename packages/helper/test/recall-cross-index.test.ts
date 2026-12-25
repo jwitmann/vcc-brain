@@ -1,4 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -10,6 +19,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import {
   forgetSession,
   RECALL_RETENTION_MS,
+  recallCrossIndex,
   recallIndexPaths,
   syncDshIndex,
 } from "../src/commands/recall-cross/index.ts";
@@ -257,3 +267,81 @@ test("an unchanged sync purges tombstoned rows that survived a failed delete (R6
     after.close();
   }
 }, 15_000);
+
+test("matching mtime and size skips content read on DSH resync", async () => {
+  const file = writeSession("proj", "77777777-2222-3333-4444-555555555555", [
+    header("stat-gate"),
+    userMessage(1, NOW - DAY, "stat gate durable decision"),
+  ]);
+  const pinned = new Date(1_700_000_000_000);
+  utimesSync(file, pinned, pinned);
+  const size = statSync(file).size;
+  const paths = recallIndexPaths(join(directory, "home"));
+  const first = await run(syncDshIndex(paths, sessions, NOW));
+  expect(first.filesRead).toBe(1);
+  const mtimeMs = statSync(file).mtimeMs;
+
+  // Same byte length and pinned mtime, but garbage zstd bytes: the stat
+  // gate must skip the file before reading, so no ingest error is recorded
+  // and the stored rows survive. (Make-style mtime+size tradeoff, as in Pi.)
+  writeFileSync(file, Buffer.alloc(size, 0x61));
+  utimesSync(file, pinned, pinned);
+  expect(statSync(file).mtimeMs).toBe(mtimeMs);
+  expect(statSync(file).size).toBe(size);
+  const second = await run(syncDshIndex(paths, sessions, NOW + 1000));
+  expect(second.filesSkipped).toEqual([]);
+  expect(second.filesRead).toBe(0);
+
+  // Real growth changes size, so the gate opens and indexes the new turn.
+  writeSession("proj", "77777777-2222-3333-4444-555555555555", [
+    header("stat-gate"),
+    userMessage(1, NOW - DAY, "stat gate durable decision"),
+    userMessage(2, NOW - DAY + 1, "appended fresh quasar turn"),
+  ]);
+  const third = await run(syncDshIndex(paths, sessions, NOW + 2000));
+  expect(third.filesRead).toBe(1);
+  expect(third.filesSkipped).toEqual([]);
+  const sqlite = await import("node:sqlite");
+  const db = new sqlite.DatabaseSync(paths.sqlite);
+  try {
+    const rows = db
+      .prepare("SELECT text FROM turns WHERE session_id = 'dsh:stat-gate' ORDER BY seq")
+      .all();
+    expect(rows.map(row => (row as { text: string }).text)).toEqual([
+      "stat gate durable decision",
+      "appended fresh quasar turn",
+    ]);
+  } finally {
+    db.close();
+  }
+}, 15_000);
+
+test("recallCrossIndex skips a live lock and reclaims a dead-PID lock cleanly", async () => {
+  writeSession("proj", "88888888-2222-3333-4444-555555555555", [
+    header("locked"),
+    userMessage(1, NOW - DAY, "locked index test turn"),
+  ]);
+  const context = {
+    cwd: directory,
+    home: join(directory, "home"),
+    xdgConfigHome: null,
+    version: "test",
+  };
+  const paths = recallIndexPaths(context.home);
+  mkdirSync(paths.dir, { recursive: true });
+  const lockFile = `${paths.dir}/index.lock`;
+  writeFileSync(lockFile, `${process.pid}`);
+
+  const skipped = await run(recallCrossIndex(context, sessions, NOW));
+  expect(skipped.exitCode).toBe(0);
+  expect(skipped.output).toContain("already in progress");
+  expect(existsSync(lockFile)).toBe(true);
+
+  // Dead pid (exceeds Linux pid_max): lock is reclaimed, sync runs, and the
+  // lock file is released when indexing finishes.
+  writeFileSync(lockFile, "2147483647");
+  const ran = await run(recallCrossIndex(context, sessions, NOW));
+  expect(ran.exitCode).toBe(0);
+  expect(ran.output).toContain("Indexed ");
+  expect(existsSync(lockFile)).toBe(false);
+}, 30_000);

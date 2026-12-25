@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -299,8 +299,7 @@ test("sync indexes sessions, skips opt-out and polluted rows", async () => {
       home(),
     ),
   );
-  expect(polluted.output).toContain("No matching turns.");
-  expect(polluted.output).toContain("recall-cross index");
+  expect(polluted.output).toBe("No matching turns.");
 }, 30_000);
 
 test("unchanged db is a no-op; new messages reindex one session", async () => {
@@ -372,8 +371,7 @@ test("recall resolves the opaque pointer back to full text", async () => {
   const missing = await run(
     recallSessionTurns(paths, sessions, "opencode:ses_nope", null, NOW, home(), [sourceDb], null),
   );
-  expect(missing.output).toContain("not-found");
-  expect(missing.output).toContain("recall-cross index");
+  expect(missing.output).toBe("not-found");
 }, 30_000);
 
 test("cold OpenCode store is a clean error on the query path", async () => {
@@ -395,8 +393,9 @@ test("cold OpenCode store is a clean error on the query path", async () => {
       home(),
     ),
   );
-  expect(result.exitCode).toBe(2);
-  expect(result.output).toContain("recall-cross index");
+  expect(result.exitCode).toBe(0);
+  expect(result.output).toContain("still indexing");
+  expect(result.output).not.toContain("Run:");
 }, 30_000);
 
 test("forget deletes OpenCode rows, unknown ids stay silent", async () => {
@@ -532,4 +531,128 @@ test("every sync query plan is index-backed, never a table scan", async () => {
     expect(detail).not.toMatch(/SCAN/);
   }
   db.close();
+}, 30_000);
+
+test("deleting a source session sweeps its indexed turns on a later resync", async () => {
+  seed();
+  const paths = await prime();
+  const first = await run(syncOpencodeIndex(paths, [sourceDb], NOW));
+  expect(first.turnsIndexed).toBeGreaterThan(0);
+
+  const source = new DatabaseSync(sourceDb);
+  source.prepare("DELETE FROM session_part WHERE session_id = ?").run("ses_aaa");
+  source.prepare("DELETE FROM session_message WHERE session_id = ?").run("ses_aaa");
+  source.prepare("DELETE FROM session_v2 WHERE id = ?").run("ses_aaa");
+  source.close();
+
+  // Second sync has `cold_done` already set and every configured source db
+  // reachable: the orphan sweep must remove rows for deleted sessions.
+  const second = await run(syncOpencodeIndex(paths, [sourceDb], NOW + 1000));
+  expect(second.filesRemoved).toBeGreaterThanOrEqual(1);
+  const indexDb = new DatabaseSync(paths.sqlite);
+  try {
+    const row = indexDb
+      .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ?")
+      .get("opencode:ses_aaa") as { n: number };
+    expect(row.n).toBe(0);
+  } finally {
+    indexDb.close();
+  }
+}, 30_000);
+
+test("unavailable source db skips orphan sweep and preserves its indexed rows", async () => {
+  seed();
+  const secondDb = join(directory, "second.sqlite");
+  const other = new DatabaseSync(secondDb);
+  other.exec(SOURCE_SCHEMA);
+  other.prepare("INSERT INTO session_v2 VALUES(?, ?, ?)").run("ses_bbb", "/proj2", "beta work");
+  other
+    .prepare("INSERT INTO session_message VALUES(?, ?, ?, ?, ?, ?, ?)")
+    .run(
+      "msg_b1",
+      "ses_bbb",
+      "user",
+      0,
+      NOW - DAY,
+      NOW - DAY,
+      JSON.stringify({ text: JSON.stringify("beta neutron decision") }),
+    );
+  other.close();
+
+  const paths = recallIndexPaths(home());
+  mkdirSync(paths.dir, { recursive: true });
+  await run(syncOpencodeIndex(paths, [sourceDb, secondDb], NOW));
+
+  // Second source db temporarily missing from disk: its sessions cannot be
+  // in `liveSessions`, so running the orphan sweep would delete live rows.
+  renameSync(secondDb, `${secondDb}.away`);
+  try {
+    const partial = await run(syncOpencodeIndex(paths, [sourceDb, secondDb], NOW + 1000));
+    expect(partial.filesRemoved).toBe(0);
+    const indexDb = new DatabaseSync(paths.sqlite);
+    try {
+      const row = indexDb
+        .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ?")
+        .get("opencode:ses_bbb") as { n: number };
+      expect(row.n).toBeGreaterThan(0);
+    } finally {
+      indexDb.close();
+    }
+  } finally {
+    renameSync(`${secondDb}.away`, secondDb);
+  }
+}, 30_000);
+
+test("missing optional source db never blocks orphan sweep on a healthy source db", async () => {
+  seed();
+  const optionalDb = join(directory, "opencode-local.db");
+  const other = new DatabaseSync(optionalDb);
+  other.exec(SOURCE_SCHEMA);
+  other
+    .prepare("INSERT INTO session_v2 VALUES(?, ?, ?)")
+    .run("ses_opt2", "/proj2", "optional work");
+  other
+    .prepare("INSERT INTO session_message VALUES(?, ?, ?, ?, ?, ?, ?)")
+    .run(
+      "msg_opt2",
+      "ses_opt2",
+      "user",
+      0,
+      NOW - DAY,
+      NOW - DAY,
+      JSON.stringify({ text: JSON.stringify("optional db peridot decision") }),
+    );
+  other.close();
+
+  const paths = recallIndexPaths(home());
+  mkdirSync(paths.dir, { recursive: true });
+  await run(syncOpencodeIndex(paths, [sourceDb, optionalDb], NOW));
+
+  // Primary db deletes a session while the optional second db file is absent
+  // on disk (standard single-db layout): primary orphans must still sweep.
+  const source = new DatabaseSync(sourceDb);
+  source.prepare("DELETE FROM session_part WHERE session_id = ?").run("ses_aaa");
+  source.prepare("DELETE FROM session_message WHERE session_id = ?").run("ses_aaa");
+  source.prepare("DELETE FROM session_v2 WHERE id = ?").run("ses_aaa");
+  source.close();
+  renameSync(optionalDb, `${optionalDb}.absent`);
+  try {
+    const next = await run(syncOpencodeIndex(paths, [sourceDb, optionalDb], NOW + 1000));
+    expect(next.filesRemoved).toBeGreaterThanOrEqual(1);
+    const indexDb = new DatabaseSync(paths.sqlite);
+    try {
+      const primaryGone = indexDb
+        .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ?")
+        .get("opencode:ses_aaa") as { n: number };
+      const optionalKept = indexDb
+        .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ?")
+        .get("opencode:ses_opt2") as { n: number };
+      expect(primaryGone.n).toBe(0);
+      expect(optionalKept.n).toBeGreaterThan(0);
+    } finally {
+      indexDb.close();
+    }
+  } finally {
+    renameSync(`${optionalDb}.absent`, optionalDb);
+  }
 }, 30_000);

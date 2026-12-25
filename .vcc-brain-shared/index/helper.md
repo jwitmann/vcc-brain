@@ -116,8 +116,8 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 
 ##### `commands/recall-cross/`
 
-- `query.ts` — Read-only cross-session keyword query and session restore over the already-indexed turns, peer scope, and per-project excerpt/pull masking
-- `index.ts`, `store.ts` — Index command entry point and sqlite storage layer
+- `query.ts` — Read-only cross-session keyword query and session restore over already-indexed turns, peer scope, per-project masking, and detached background refresh kicks
+- `index.ts`, `store.ts` — Index command entry point (PID single-flight lock, throttled background kick), DSH mtime/size sync gate, and sqlite storage layer
 - `dsh.ts`, `opencode.ts`, `pi.ts` — Per-harness session ingest into the shared index, including the recall-tool self-pollution guard
 - `peers.ts` — Mutual-peer scope resolution
 - `*.test.ts` — Index, sync, scope, masking, and CLI coverage (the fsync-heavy suite runs under `test:sqlite`)

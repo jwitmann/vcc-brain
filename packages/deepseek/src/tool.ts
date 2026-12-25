@@ -332,7 +332,7 @@ const SEARCH_SESSIONS_DESCRIPTION =
   + "Returns matching turns with their stored session ids (like dsh:<uuid>, opencode:ses_..., or pi:<id>), sequence numbers, and fetch paths. Secret values are masked in excerpts. "
   + "Then call vcc-brain-recall-session with a session id to restore that session's full turns. "
   + "Use vcc-brain-search (not this tool) for the current conversation. "
-  + "OpenCode results require one `vcc-brain-helper recall-cross index` run on this machine first.";
+  + "Cross-session history indexes automatically in the background; very recent turns may take a few seconds to appear.";
 
 const RECALL_SESSION_DESCRIPTION =
   "Restore the full turns of one indexed past session by its stored session id (like dsh:<uuid>, opencode:ses_..., or pi:<id>), "
