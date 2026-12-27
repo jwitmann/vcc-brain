@@ -5,6 +5,12 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v0.13.1] - 2026-12-27
+
+### Fixes
+
+- support DSH 0.4.0 with explicit engines.dsh range ([`3c26352`](https://github.com/jwitmann/vcc-brain/commit/3c263523ea4f8cf03f19c9b65cf35a4ee82589f8))
+
 ## [v0.13.0] - 2026-12-25
 
 ### Features
