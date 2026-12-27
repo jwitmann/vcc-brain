@@ -105,7 +105,7 @@ From source instead: clone `https://github.com/jwitmann/vcc-brain`, build the pl
 
 ##### DeepSeek Harness
 
-Requires Node.js `^24.22.3` or `>=26.13.1`, DeepSeek Harness `0.3.0-rc.2` or newer.
+Requires Node.js `^24.22.3` or `>=26.13.1`, DeepSeek Harness `>=0.3.0-rc.2 <0.5.0-0`.
 
 Install into a profile with its native command:
 

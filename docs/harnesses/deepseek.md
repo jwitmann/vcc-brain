@@ -2,7 +2,7 @@
 
 ### Install
 
-Requires Node.js `^24.22.3` or `>=26.13.1`, DeepSeek Harness `0.3.0-rc.2` or newer, and the [Helper](../../README.md#installation) installed.
+Requires Node.js `^24.22.3` or `>=26.13.1`, DeepSeek Harness `>=0.3.0-rc.2 <0.5.0-0`, and the [Helper](../../README.md#installation) installed.
 
 ```sh
 vcc-brain-helper install deepseek

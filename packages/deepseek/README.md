@@ -4,7 +4,7 @@ VCC Brain gives DeepSeek Harness durable project and user context maintained by 
 
 ### Install
 
-Requires Node.js `^24.22.3` or `>=26.13.1`, DeepSeek Harness `0.3.0-rc.2` or newer, and the [Helper](https://github.com/jwitmann/vcc-brain#installation) installed.
+Requires Node.js `^24.22.3` or `>=26.13.1`, DeepSeek Harness `>=0.3.0-rc.2 <0.5.0-0`, and the [Helper](https://github.com/jwitmann/vcc-brain#installation) installed.
 
 ```sh
 vcc-brain-helper install deepseek

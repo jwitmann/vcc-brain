@@ -71,6 +71,23 @@ describe("DeepSeek adapter package", () => {
     }
   });
 
+  test("declares engines.dsh and DSH peers covering 0.3.0-rc.2 through 0.4.x", async () => {
+    const manifest = JSON.parse(
+      await readFile(resolve(packageDirectory, "package.json"), "utf8"),
+    ) as {
+      engines: Record<string, string>;
+      peerDependencies: Record<string, string>;
+    };
+    const supportedRange = ">=0.3.0-rc.2 <0.5.0-0";
+    expect(manifest.engines.dsh).toBe(supportedRange);
+    for (const [peer, range] of Object.entries(manifest.peerDependencies)) {
+      if (peer === "@deepseek-ai/dsh" || peer.startsWith("@deepseek-ai/dsh-")) {
+        expect(range).toBe(supportedRange);
+      }
+    }
+    expect(manifest.peerDependencies["@deepseek-ai/cordis"]).toBe("^4.2.0");
+  });
+
   test("contributes a static VCC Brain indicator beside the composer readings", async () => {
     const manifest = JSON.parse(
       await readFile(resolve(packageDirectory, "package.json"), "utf8"),

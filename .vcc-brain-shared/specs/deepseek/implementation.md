@@ -1,12 +1,12 @@
 # DeepSeek Harness Adapter Implementation
 
-Last Updated: December 25, 2026
+Last Updated: December 27, 2026
 
 How `@jwitmann/vcc-brain-deepseek` binds the general adapter contract to DeepSeek Harness. Command meaning and setup workflows stay in [`commands.md`](../commands.md) and [`../reference/implementation.md`](../reference/implementation.md).
 
 ## Package
 
-The published package is both a Cordis Host plugin and an installable DeepSeek bundle. Its `cordis.patch.yml` mounts the plugin under the stable `vcc-brain` row plus the agent-scoped `vcc-brain-tool-recall` loader row (`@jwitmann/vcc-brain-deepseek/tool`, Cordis plugin `name: "tool-recall"`). The loader row `id` is namespaced `vcc-brain-tool-recall` because Cordis deduplicates root loader rows by `id` (last row wins) and `dsh-compaction-vcc` installs its own `tool-recall` row registering bare `recall`/`search`. The build bundles `@jwitmann/vcc-brain-core` and leaves DeepSeek runtime packages as compatible peers. All runtime peers carry `peerDependenciesMeta: optional: true`: profile installs run pnpm with `autoInstallPeers: false` and resolve the runtime from the dsh installation, not the profile's `node_modules`, so required peers would trip pnpm's "Issues with peer dependencies" warning on every install. dsh's own compatibility gate reads the `peerDependencies` ranges and ignores the meta, so version enforcement is unchanged.
+The published package is both a Cordis Host plugin and an installable DeepSeek bundle. Its `cordis.patch.yml` mounts the plugin under the stable `vcc-brain` row plus the agent-scoped `vcc-brain-tool-recall` loader row (`@jwitmann/vcc-brain-deepseek/tool`, Cordis plugin `name: "tool-recall"`). The loader row `id` is namespaced `vcc-brain-tool-recall` because Cordis deduplicates root loader rows by `id` (last row wins) and `dsh-compaction-vcc` installs its own `tool-recall` row registering bare `recall`/`search`. The build bundles `@jwitmann/vcc-brain-core` and leaves DeepSeek runtime packages as compatible peers. All runtime peers carry `peerDependenciesMeta: optional: true`: profile installs run pnpm with `autoInstallPeers: false` and resolve the runtime from the dsh installation, not the profile's `node_modules`, so required peers would trip pnpm's "Issues with peer dependencies" warning on every install. The manifest also declares `engines.dsh: ">=0.3.0-rc.2 <0.5.0-0"` and matching `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` peer ranges (`@deepseek-ai/cordis` peer is `^4.2.0`, typechecked against DSH `0.4.0-rc.1` / Cordis `4.3.0`). dsh's compatibility gate uses `engines.dsh` alone when present (ignoring peer ranges and the optional meta) and evaluates with `includePrerelease: true`, so DSH `0.4.0` prereleases and final `0.4.0` load without exact-version exemptions.
 
 ## Preamble Injection
 
