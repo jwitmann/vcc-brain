@@ -22,7 +22,7 @@ import {
 } from "@jwitmann/vcc-brain-core/context/failure-backoff";
 
 import { DEFAULT_CONTEXT_MANAGEMENT_CONFIG } from "../src/config.ts";
-import { registerSessionObservers } from "../src/events.ts";
+import { dispatchSessionEvent, registerSessionObservers } from "../src/events.ts";
 import { apply } from "../src/index.ts";
 import {
   maybeEnforceCompaction,
@@ -360,7 +360,7 @@ describe("pre-step enforcement", () => {
       { isIdleCaller: true },
     );
     expect(fired).toBe(true);
-    expect(observedAtInvoke).toEqual({ cause: "ratio", at: now });
+    expect(observedAtInvoke).toEqual({ cause: "ratio", estimate: 100000, at: now });
     expect(runtime.pendingCauses.has("session-test")).toBe(false);
   });
 
@@ -1003,6 +1003,366 @@ describe("Phase 3C task-complete compactNow and VCC backend detection", () => {
         globalRecord.__vccBrainDshRuntime = priorShared;
       }
       await rm(projectDirectory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("DSH compaction failure parity and preset-engine affinity", () => {
+  test("stale generation fault rejection never wipes newer generation stash, fired, or writes backoff", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-stale-fault-"));
+    try {
+      let current = true;
+      const runtime = createDshRuntime();
+      const sessionId = "session-stale-fault";
+      const now = Date.now();
+      const session = sessionRuntime(runtime, sessionId);
+      const attemptPending = { cause: "task-complete" as const, estimate: 40000, at: now };
+      session.pendingCompaction = attemptPending;
+      session.triggerState = { fired: { "task-complete": 40000 } };
+      session.lastEstimate = 40000;
+      const compactNow = vi.fn(async () => {
+        // Reload happens while compactNow is in flight; generation B shares
+        // the global runtime and stashes the unchanged surface at 40,000.
+        current = false;
+        session.pendingCompaction = {
+          cause: "task-complete",
+          estimate: 40000,
+          at: now + 50,
+        };
+        session.triggerState = { fired: { "task-complete": 40000 } };
+        throw Object.assign(new Error("commit failed"), { code: "commit" });
+      });
+      const fired = await maybeEnforceCompaction(
+        payload(sessionId),
+        deps({
+          stateDirectory,
+          isCurrent: () => current,
+          compaction: compactionServiceMock(
+            vi.fn(async () => null),
+            compactNow,
+          ),
+        }),
+        runtime,
+        now,
+        { isIdleCaller: true },
+      );
+      expect(fired).toBe(false);
+      expect(session.pendingCompaction?.at).toBe(now + 50);
+      expect(session.triggerState.fired["task-complete"]).toBe(40000);
+      expect(session.lastCompactionFailure).toBe(null);
+      const stored = await failureBackoffGet(stateDirectory, sessionId);
+      expect(stored.ok && stored.value).toBeNull();
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("non-shrink summary refusal records no failure backoff and dedups live retries", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-nonshrink-"));
+    try {
+      const runtime = createDshRuntime();
+      const sessionId = "session-nonshrink";
+      const now = Date.now();
+      const session = sessionRuntime(runtime, sessionId);
+      session.pendingCompaction = { cause: "task-complete", estimate: 47781, at: now };
+      session.triggerState = { fired: { "task-complete": 47781 } };
+      session.lastEstimate = 47781;
+      const nonShrinkError = Object.assign(
+        new Error("manual compaction could not produce a smaller checkpoint"),
+        {
+          code: "summary",
+          cause: new Error(
+            "compiled checkpoint is not smaller than the shadowed content (676 estimated framed tokens >= 490)",
+          ),
+        },
+      );
+      const compactNow = vi.fn(async () => {
+        throw nonShrinkError;
+      });
+      const fired = await maybeEnforceCompaction(
+        payload(sessionId),
+        deps({
+          stateDirectory,
+          compaction: compactionServiceMock(
+            vi.fn(async () => null),
+            compactNow,
+          ),
+        }),
+        runtime,
+        now,
+        { isIdleCaller: true },
+      );
+      expect(fired).toBe(false);
+      expect(compactNow).toHaveBeenCalledTimes(1);
+      expect(session.pendingCompaction).toBe(null);
+      expect(runtime.pendingCauses.size).toBe(0);
+      expect(session.lastCompactionFailure).toBe(null);
+      const stored = await failureBackoffGet(stateDirectory, sessionId);
+      expect(stored.ok && stored.value).toBeNull();
+      expect(session.triggerState.fired["task-complete"]).toBe(47781);
+
+      await dispatchSessionEvent(
+        { id: sessionId },
+        { type: "turn/end", data: { turn: 2, reason: { kind: "completed" } } },
+        {
+          config: { ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG, enabled: true },
+          stateDirectory,
+          isBrainAvailable: () => true,
+          reportReceiptFailure: () => undefined,
+          tokenMeter: {
+            measure: () => ({ totalTokens: 48000 }),
+            contextPressure: () => ({ contextWindow: 200000 }),
+          },
+        },
+        runtime,
+      );
+      expect(session.pendingCompaction).toBe(null);
+      expect(compactNow).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("genuine faults roll back the stashed fired stamp and stay bounded by backoff live and hydrated", async () => {
+    for (const faultCode of ["summary", "commit", "persistence"]) {
+      const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-fault-rollback-"));
+      try {
+        const runtime = createDshRuntime();
+        const sessionId = `session-fault-${faultCode}`;
+        const now = Date.now();
+        const session = sessionRuntime(runtime, sessionId);
+        session.pendingCompaction = { cause: "task-complete", estimate: 40000, at: now };
+        session.triggerState = { fired: { "task-complete": 40000 } };
+        session.lastEstimate = 40000;
+        const compactNow = vi.fn(async () => {
+          throw Object.assign(new Error(`${faultCode} failed`), { code: faultCode });
+        });
+        const fired = await maybeEnforceCompaction(
+          payload(sessionId),
+          deps({
+            stateDirectory,
+            compaction: compactionServiceMock(
+              vi.fn(async () => null),
+              compactNow,
+            ),
+          }),
+          runtime,
+          now,
+          { isIdleCaller: true },
+        );
+        expect(fired).toBe(false);
+        expect(session.triggerState.fired["task-complete"]).toBeUndefined();
+        expect(session.lastCompactionFailure).toEqual({ at: now, estimate: 40000 });
+
+        session.pendingCompaction = { cause: "task-complete", estimate: 40500, at: now + 1 };
+        const second = await maybeEnforceCompaction(
+          payload(sessionId),
+          deps({
+            stateDirectory,
+            compaction: compactionServiceMock(
+              vi.fn(async () => null),
+              compactNow,
+            ),
+          }),
+          runtime,
+          now + 1,
+          { isIdleCaller: true },
+        );
+        expect(second).toBe(false);
+        expect(compactNow).toHaveBeenCalledTimes(1);
+
+        const freshRuntime = createDshRuntime();
+        await ensureSessionHydrated(stateDirectory, freshRuntime, sessionId);
+        const freshSession = sessionRuntime(freshRuntime, sessionId);
+        expect(freshSession.lastCompactionFailure).toEqual({ at: now, estimate: 40000 });
+        expect(freshSession.triggerState.fired["task-complete"]).toBeUndefined();
+        freshSession.pendingCompaction = { cause: "task-complete", estimate: 40500, at: now + 2 };
+        const third = await maybeEnforceCompaction(
+          payload(sessionId),
+          deps({
+            stateDirectory,
+            compaction: compactionServiceMock(
+              vi.fn(async () => null),
+              compactNow,
+            ),
+          }),
+          freshRuntime,
+          now + 2,
+          { isIdleCaller: true },
+        );
+        expect(third).toBe(false);
+        expect(compactNow).toHaveBeenCalledTimes(1);
+      } finally {
+        await rm(stateDirectory, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("maybeEnforceCompaction honors taskCompleteCompactionForAgent policy results", async () => {
+    for (const kind of ["no-preset-engine", "service-not-ready"] as const) {
+      const runtime = createDshRuntime();
+      const sessionId = `session-policy-${kind}`;
+      const now = Date.now();
+      const session = sessionRuntime(runtime, sessionId);
+      session.pendingCompaction = { cause: "task-complete", estimate: 90000, at: now };
+      session.triggerState = { fired: { "task-complete": 90000 } };
+      session.lastEstimate = 90000;
+      const rootCompactNow = vi.fn(async () => ({ summarySeq: 1 }));
+      const commandExecute = vi.fn(async () => ({ result: { kind: "success" } }));
+      const fired = await maybeEnforceCompaction(
+        payload(sessionId),
+        deps({
+          compaction: compactionServiceMock(
+            vi.fn(async () => null),
+            rootCompactNow,
+          ),
+          commands: { execute: commandExecute },
+          taskCompleteCompactionForAgent: async () => ({ kind }),
+        } as never),
+        runtime,
+        now,
+        { isIdleCaller: true },
+      );
+      expect(fired).toBe(false);
+      expect(rootCompactNow).not.toHaveBeenCalled();
+      expect(commandExecute).not.toHaveBeenCalled();
+      if (kind === "no-preset-engine") {
+        expect(session.pendingCompaction).toBe(null);
+        expect(session.triggerState.fired["task-complete"]).toBeUndefined();
+      } else {
+        expect(session.pendingCompaction).not.toBe(null);
+      }
+      expect(session.lastCompactionFailure).toBe(null);
+    }
+  });
+
+  test("apply preset affinity never borrows root engine for no-engine presets and waits for preset isolate engines", async () => {
+    for (const scenario of [
+      { presetId: "odf-reviewer", expectSkip: true },
+      { presetId: "standard", expectSkip: false },
+    ] as const) {
+      const globalRecord = globalThis as Record<string, unknown>;
+      const priorShared = globalRecord.__vccBrainDshRuntime;
+      delete globalRecord.__vccBrainDshRuntime;
+      const projectDirectory = await mkdtemp(join(tmpdir(), "dsh-preset-affinity-"));
+      try {
+        coreMocks.loadMemorySnapshot.mockResolvedValue({ ok: true });
+        coreMocks.renderPreamble.mockReturnValue({
+          loaded: true,
+          initialized: true,
+          content: "brain preamble",
+        });
+
+        const rootCompactNow = vi.fn(async () => ({ summarySeq: 99 }));
+        const presetCompactNow = vi.fn(async () => ({ summarySeq: 1 }));
+        const rootEngine = { compactIfNeeded: vi.fn(async () => null), compactNow: rootCompactNow };
+        const presetEngine = {
+          compactIfNeeded: vi.fn(async () => null),
+          compactNow: presetCompactNow,
+        };
+        let presetReady = false;
+        const serviceFor = vi.fn((_agent: unknown, name: string) =>
+          name === "compaction" && presetReady ? presetEngine : undefined,
+        );
+        const agentPresets = {
+          serviceFor,
+          composedPreset: () => scenario.presetId,
+          compositionInventory: async () => [
+            {
+              id: "odf-reviewer",
+              rows: [{ entryId: "bash", moduleName: "@deepseek-ai/dsh-tool-bash", enabled: true }],
+            },
+            {
+              id: "standard",
+              rows: [
+                { entryId: "compaction-basic", moduleName: "dsh-compaction-vcc", enabled: true },
+              ],
+            },
+          ],
+        };
+        const meter = {
+          measure: () => ({ totalTokens: 90000 }),
+          contextPressure: () => ({ contextWindow: 200000 }),
+        };
+        const handlers = new Map<string, (...args: unknown[]) => unknown>();
+        const context = {
+          inject: vi.fn((names: readonly string[], callback: (scoped: unknown) => void) => {
+            if (Array.isArray(names) && names.length === 1 && names[0] === "compaction") {
+              callback({ compaction: rootEngine });
+            }
+          }),
+          on: (event: string, handler: (...args: unknown[]) => unknown) => {
+            handlers.set(event, handler);
+          },
+          get: (name: string) => (name === "agentPresets" ? agentPresets : undefined),
+          logger: { warn: vi.fn(), info: vi.fn() },
+        };
+
+        apply(context as unknown as Context, {
+          contextManagement: {
+            enabled: true,
+            ratio: 0.8,
+            hardCapTokens: 950000,
+            compactOnComplete: true,
+            compactFloorTokens: 1000,
+          },
+        });
+        const runtime = globalRecord.__vccBrainDshRuntime as DshRuntime;
+        expect(runtime).toBeDefined();
+
+        const sessionId = `affinity-${scenario.presetId}`;
+        const rawSession = { id: sessionId };
+        const agent = {
+          session: { id: sessionId, header: { cwd: projectDirectory } },
+          ctx: { get: (name: string) => (name === "tokenMeter" ? meter : undefined) },
+        };
+
+        const assemble = handlers.get("system-prompt/assemble");
+        await assemble?.({ sections: [] }, { agent }, async () => ({ sections: [] }));
+        handlers.get("agent/created")?.({ agent });
+        await handlers.get("agent/pre-step")?.(
+          { agent, signal: new AbortController().signal },
+          async () => ({ kind: "continue" }) as never,
+        );
+
+        handlers.get("session/event")?.(rawSession, {
+          type: "turn/end",
+          data: { turn: 1, reason: { kind: "completed" } },
+        });
+        await sessionRuntime(runtime, sessionId).triggerStashInFlight;
+        expect(sessionRuntime(runtime, sessionId).pendingCompaction?.cause).toBe("task-complete");
+
+        const statusHandler = handlers.get("agent/status");
+        statusHandler?.({ agent, status: "idle" });
+        if (scenario.expectSkip) {
+          await vi.waitFor(() =>
+            expect(sessionRuntime(runtime, sessionId).pendingCompaction).toBe(null),
+          );
+          expect(rootCompactNow).not.toHaveBeenCalled();
+          expect(presetCompactNow).not.toHaveBeenCalled();
+          expect(
+            sessionRuntime(runtime, sessionId).triggerState.fired["task-complete"],
+          ).toBeUndefined();
+          expect(sessionRuntime(runtime, sessionId).lastCompactionFailure).toBe(null);
+        } else {
+          await new Promise(resolve => setTimeout(resolve, 80));
+          expect(rootCompactNow).not.toHaveBeenCalled();
+          expect(sessionRuntime(runtime, sessionId).pendingCompaction?.cause).toBe("task-complete");
+          presetReady = true;
+          statusHandler?.({ agent, status: "idle" });
+          await vi.waitFor(() => expect(presetCompactNow).toHaveBeenCalledTimes(1));
+          expect(rootCompactNow).not.toHaveBeenCalled();
+        }
+      } finally {
+        coreMocks.loadMemorySnapshot.mockReset();
+        coreMocks.renderPreamble.mockReset();
+        if (priorShared === undefined) {
+          delete globalRecord.__vccBrainDshRuntime;
+        } else {
+          globalRecord.__vccBrainDshRuntime = priorShared;
+        }
+        await rm(projectDirectory, { recursive: true, force: true });
+      }
     }
   });
 });

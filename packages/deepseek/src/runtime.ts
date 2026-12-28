@@ -112,6 +112,9 @@ export type DshRuntime = {
 
 export type PendingCause = {
   readonly cause: TriggerKind;
+  // Pre-dispatch estimate captured at dispatch time, so receipts never read
+  // mutable `triggerState.fired` after async gaps.
+  readonly estimate: number;
   readonly at: number;
 };
 

@@ -1,9 +1,11 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { PreStepDecision } from "@deepseek-ai/dsh-agent";
+import type { TriggerKind } from "@jwitmann/vcc-brain-core/context/triggers";
 import type { ContextManagementConfig } from "./config.ts";
 import {
   type DshDeps,
   type DshRuntime,
+  type SessionRuntime,
   isDshStale,
   PENDING_CAUSE_TTL_MS,
   persistCompactionFailure,
@@ -56,6 +58,13 @@ export type PreStepDeps = DshDeps & {
   // backend compaction and leaves the stash for fallback or later retry.
   readonly compaction?: CompactionService;
   readonly compactionForAgent?: (agent: unknown) => CompactionService | null;
+  // Optional task-complete engine-affinity resolver (wired in index.ts):
+  // distinguishes an agent/preset-owned engine from a preset still waiting on
+  // its isolate compaction service and from a preset that intentionally
+  // mounts no compaction engine (where root engine borrowing is disallowed).
+  readonly taskCompleteCompactionForAgent?: (
+    agent: unknown,
+  ) => Promise<TaskCompleteCompactionResolution>;
   // Idle-only last-resort fallback when no compaction service resolves or
   // task-complete service lacks compactNow: drives `/compact` through the
   // host command dispatch. Absent leaves the stash intact for a later attempt.
@@ -65,6 +74,12 @@ export type PreStepDeps = DshDeps & {
   // agent project. Absent = profile block (pre-override behavior).
   readonly resolveConfig?: (projectDirectory: string) => Promise<ContextManagementConfig>;
 };
+
+export type TaskCompleteCompactionResolution =
+  | { readonly kind: "service"; readonly service: CompactionService }
+  | { readonly kind: "service-not-ready" }
+  | { readonly kind: "no-preset-engine" }
+  | { readonly kind: "fallback" };
 
 // Identifies `dsh-compaction-vcc` by its declared public static property
 // `InstantCompactionEngine.SETTINGS_NAMESPACE === "compaction-vcc"` on the
@@ -117,6 +132,47 @@ function isNonFaultCompactionAbort(error: unknown, signal: AbortSignal): boolean
 function isBusyCompactionError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   return (error as { code?: unknown }).code === "busy";
+}
+
+// Deterministic non-shrink refusal from the compaction engine (wrapped
+// ManualCompactionError code "summary" with the shrink-guard rejection on its
+// cause chain). Other "summary" errors remain operational faults.
+const NON_SHRINK_REASON = "compiled checkpoint is not smaller than the shadowed content";
+
+function isNonShrinkCompactionRefusal(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  if ((error as { code?: unknown }).code !== "summary") return false;
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  for (
+    let depth = 0;
+    depth < 8 && typeof current === "object" && current !== null && !seen.has(current);
+    depth += 1
+  ) {
+    seen.add(current);
+    const message = (current as { message?: unknown }).message;
+    if (typeof message === "string" && message.includes(NON_SHRINK_REASON)) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+// Clears a stashed `fired` stamp only while it still belongs to this attempt,
+// so a newer turn's stamp is never clobbered by a late failure.
+function clearFiredIfCurrent(session: SessionRuntime, cause: TriggerKind, estimate: number): void {
+  if (session.triggerState.fired[cause] !== estimate) return;
+  const fired = { ...session.triggerState.fired };
+  delete fired[cause];
+  session.triggerState = { fired };
+}
+
+// Clears only the stash owned by this attempt — a newer turn/end stashed
+// while the attempt awaited keeps its own intent.
+function clearPendingCompactionIfCurrent(
+  session: SessionRuntime,
+  pending: NonNullable<SessionRuntime["pendingCompaction"]>,
+): void {
+  if (session.pendingCompaction === pending) session.pendingCompaction = null;
 }
 
 // Deletes the pending cause only when it is still the entry recorded for
@@ -265,30 +321,72 @@ export async function maybeEnforceCompaction(
   // The outstanding-request guard keeps one in-flight attempt per session.
   session.compactionInFlight = true;
   try {
-    const compaction = deps.compactionForAgent?.(agent) ?? deps.compaction ?? null;
+    let policy: TaskCompleteCompactionResolution | null = null;
+    if (pending.cause === "task-complete" && deps.taskCompleteCompactionForAgent !== undefined) {
+      try {
+        policy = await deps.taskCompleteCompactionForAgent(agent);
+      } catch {
+        // Policy lookup failure is not a compaction fault: never arm failure
+        // backoff for it; fall back to the legacy resolution below.
+        policy = null;
+      }
+      if (isDshStale(deps)) return false;
+    }
+    if (policy?.kind === "no-preset-engine") {
+      // Preset intentionally mounts no compaction engine: never borrow the
+      // root engine (or drive host `/compact` against it) and drop the
+      // unenforceable intent plus its stash-time `fired` stamp.
+      clearFiredIfCurrent(session, pending.cause, pending.estimate);
+      clearPendingCompactionIfCurrent(session, pending);
+      return false;
+    }
+    if (policy?.kind === "service-not-ready") {
+      // Preset mounts a compaction engine whose isolate service has not
+      // resolved yet: keep the non-expired stash for a later idle transition.
+      return false;
+    }
+    const compaction =
+      policy?.kind === "service"
+        ? policy.service
+        : (deps.compactionForAgent?.(agent) ?? deps.compaction ?? null);
     if (isDshVccCompactionService(compaction)) session.vccBackendSeen = true;
 
     if (pending.cause === "task-complete") {
       const compactNow = compaction !== null ? resolveCompactNow(compaction) : null;
       if (compactNow !== null) {
-        runtime.pendingCauses.set(sessionId, { cause: pending.cause, at: now });
+        runtime.pendingCauses.set(sessionId, {
+          cause: pending.cause,
+          estimate: pending.estimate,
+          at: now,
+        });
         const compactNowAttempt = { errorEndSeen: false };
         session.compactNowAttempt = compactNowAttempt;
         let result: unknown;
         try {
           result = await compactNow(agent, signal, undefined);
         } catch (error) {
+          if (isDshStale(deps)) return false;
           // Real faults rethrow to outer catch (arms failure backoff once;
           // handleCompactionEnd deferred it for this attempt). Non-fault
           // aborts record no backoff here either — handleCompactionEnd
           // delegated any error end event from this attempt to us.
-          if (!isNonFaultCompactionAbort(error, signal)) throw error;
+          if (!isNonFaultCompactionAbort(error, signal)) {
+            if (!isNonShrinkCompactionRefusal(error)) throw error;
+            // Deterministic non-shrink refusal is a span-economics no-op, not
+            // a failure: clear intent without arming failure backoff. Keeping
+            // the stash-time `fired` stamp bounds live retries via Core dedup
+            // until real growth returns (hydrated processes re-check once and
+            // re-stamp on a repeat refusal).
+            clearPendingCauseIfCurrent(runtime, sessionId, now);
+            clearPendingCompactionIfCurrent(session, pending);
+            return false;
+          }
           // Non-fault cancel/refusal (busy or cancelled, or signal aborted):
           // never arm failure backoff. Only busy without outer abort keeps
           // the non-expired stash for the next idle transition.
           clearPendingCauseIfCurrent(runtime, sessionId, now);
           if (!isBusyCompactionError(error) || signal.aborted) {
-            session.pendingCompaction = null;
+            clearPendingCompactionIfCurrent(session, pending);
           }
           return false;
         } finally {
@@ -296,6 +394,7 @@ export async function maybeEnforceCompaction(
             session.compactNowAttempt = null;
           }
         }
+        if (isDshStale(deps)) return false;
         if (compactNowAttempt.errorEndSeen) {
           // Defensive: an error compaction/end arrived (delegated to us by
           // handleCompactionEnd) yet compactNow resolved instead of
@@ -306,17 +405,22 @@ export async function maybeEnforceCompaction(
         // (not a failure). Clear stash and any unconsumed cause without
         // touching failure backoff.
         clearPendingCauseIfCurrent(runtime, sessionId, now);
-        session.pendingCompaction = null;
+        clearPendingCompactionIfCurrent(session, pending);
         return result !== null;
       }
       // `compactNow` unavailable on service: fall through past the pressure
       // block (via else-if below) to the idle-only `/compact` command fallback
       // (which calls compactNow in command scope).
     } else if (compaction !== null) {
-      runtime.pendingCauses.set(sessionId, { cause: pending.cause, at: now });
+      runtime.pendingCauses.set(sessionId, {
+        cause: pending.cause,
+        estimate: pending.estimate,
+        at: now,
+      });
       const result = await compaction.compactIfNeeded(agent, "pressure", signal);
+      if (isDshStale(deps)) return false;
       clearPendingCauseIfCurrent(runtime, sessionId, now);
-      session.pendingCompaction = null;
+      clearPendingCompactionIfCurrent(session, pending);
       return result !== null;
     }
 
@@ -326,8 +430,13 @@ export async function maybeEnforceCompaction(
       ? (deps.commandsForAgent?.(agent) ?? deps.commands ?? null)
       : null;
     if (commands === null) return false;
-    runtime.pendingCauses.set(sessionId, { cause: pending.cause, at: now });
+    runtime.pendingCauses.set(sessionId, {
+      cause: pending.cause,
+      estimate: pending.estimate,
+      at: now,
+    });
     const execution = await commands.execute(agent, "/compact", [], signal);
+    if (isDshStale(deps)) return false;
     // Unknown command: admission misses log nothing, so drop the cause
     // entry but leave the stash — a later composition with /compact still
     // enforces.
@@ -353,7 +462,8 @@ export async function maybeEnforceCompaction(
         // generation's freshly stashed intent.
         if (isDshStale(deps)) return false;
       }
-      session.pendingCompaction = null;
+      clearFiredIfCurrent(session, pending.cause, pending.estimate);
+      clearPendingCompactionIfCurrent(session, pending);
       return false;
     }
     // `/compact` reports `{ kind: "success", text: "No compactable history yet." }`
@@ -363,13 +473,16 @@ export async function maybeEnforceCompaction(
     // (whose handler consumed the cause) and returns true.
     const noHistory = execution.result.text === "No compactable history yet.";
     clearPendingCauseIfCurrent(runtime, sessionId, now);
-    session.pendingCompaction = null;
+    clearPendingCompactionIfCurrent(session, pending);
     return !noHistory;
   } catch {
+    if (isDshStale(deps)) return false;
     // A throw produces no compaction/end receipt, so no backoff would ever
     // arm: record the failure at the stashed estimate so the next trigger
     // re-evaluates under the cooldown instead of hot-looping. Non-abort
     // compactNow faults reach here too. Only still-unconsumed causes are cleared.
+    // All `fired`/stash mutations run behind staleness guards and after the
+    // backoff write, so a torn-down generation never touches live state.
     clearPendingCauseIfCurrent(runtime, sessionId, now);
     if (session.lastEstimate !== null) {
       await persistCompactionFailure(
@@ -382,7 +495,12 @@ export async function maybeEnforceCompaction(
       );
       if (isDshStale(deps)) return false;
     }
-    session.pendingCompaction = null;
+    // Failed cuts write no compact receipt, so hydrated `triggerState` never
+    // carries this stamp: roll it back (like Pi) so live and hydrated `fired`
+    // agree, and rely on `lastCompactionFailure` (present both live and after
+    // hydration) to gate retries during cooldown and the growth band.
+    clearFiredIfCurrent(session, pending.cause, pending.estimate);
+    clearPendingCompactionIfCurrent(session, pending);
     return false;
   } finally {
     session.compactionInFlight = false;

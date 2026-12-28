@@ -26,6 +26,7 @@ import {
   type CommandsService,
   type CompactionService,
   registerLoopEnforcement,
+  type TaskCompleteCompactionResolution,
 } from "./pre-step.ts";
 import { cachedProjectConfig, resolveProjectConfig } from "./project-config.ts";
 import { isToolResultPrunerLike, type ToolResultPrunerLike } from "./prune.ts";
@@ -341,6 +342,9 @@ export function apply(context: Context, rawConfig?: unknown): void {
   // inside the agent's isolated preset group), then root capture — with
   // `/compact` command dispatch as the last resort. Misses leave the stash
   // intact for the next step (self-healing once the backend starts).
+  // Brain-initiated `task-complete` uses `taskCompleteCompactionForAgent`
+  // instead of the root fallback when a bound preset declares no compaction
+  // engine (or its declared compaction isolate group is not ready yet).
   //
   // One record per session: the agent scope for live-read recovery (an
   // agent created before plugin registration never fires `agent/created`
@@ -448,8 +452,8 @@ export function apply(context: Context, rawConfig?: unknown): void {
   } catch {
     // The FIFO cap still bounds growth without disposal events.
   }
-  const compactionForAgent = (agent: unknown): CompactionService | null => {
-    if (typeof agent !== "object" || agent === null) return rootServices.compaction;
+  const localCompactionForAgent = (agent: unknown): CompactionService | null => {
+    if (typeof agent !== "object" || agent === null) return null;
     const record = agent as Record<string, unknown>;
     const id = readRecordSessionId(record);
     const cached = id === null ? undefined : agentServices.get(id)?.compaction;
@@ -481,7 +485,25 @@ export function apply(context: Context, rawConfig?: unknown): void {
       }
       return resolved;
     }
-    return rootServices.compaction;
+    return null;
+  };
+  const compactionForAgent = (agent: unknown): CompactionService | null =>
+    localCompactionForAgent(agent) ?? rootServices.compaction;
+  // Preset-engine affinity for Brain-initiated task-complete: an agent's own
+  // preset engine always wins. When none resolves locally, borrow root (and
+  // allow `/compact` fallback) only when preset intent is unknown or unbound;
+  // a preset that mounts a compaction group whose service is not ready yet
+  // keeps its stash for a later idle, and a preset with no compaction row
+  // never borrows root for task-complete.
+  const taskCompleteCompactionForAgent = async (
+    agent: unknown,
+  ): Promise<TaskCompleteCompactionResolution> => {
+    const local = localCompactionForAgent(agent);
+    if (local !== null) return { kind: "service", service: local };
+    const expectation = await presetCompactionExpectation(context, agent);
+    if (expectation === "no-engine") return { kind: "no-preset-engine" };
+    if (expectation === "has-engine") return { kind: "service-not-ready" };
+    return { kind: "fallback" };
   };
   // Command dispatch resolves the same way: live agent-scope read, then the
   // command-scope capture. No per-session cache — the dispatch object is
@@ -581,6 +603,7 @@ export function apply(context: Context, rawConfig?: unknown): void {
       ...baseDeps,
       config: config.contextManagement,
       compactionForAgent,
+      taskCompleteCompactionForAgent,
       commandsForAgent,
       resolveConfig: projectDirectory =>
         resolveEffectiveConfig(projectDirectory).then(c => c.contextManagement),
@@ -631,6 +654,67 @@ function presetCompactionForAgent(context: Context, agent: unknown): CompactionS
   const agentCtx = (agent as Record<string, unknown>).ctx;
   const service = presetServiceForAgentContext(context, agentCtx, "compaction");
   return isCompactionServiceLike(service) ? service : null;
+}
+
+// Reads preset composition intent through public `agentPresets` methods only
+// (`composedPreset` and `compositionInventory`, verified on DSH 0.4.0-rc.1;
+// method-bound via Reflect.apply). Returns `"unknown"` whenever the host
+// lacks these APIs or a preset/generation cannot be resolved, so callers keep
+// their legacy fallback rather than starving unknown hosts.
+async function presetCompactionExpectation(
+  context: Context,
+  agent: unknown,
+): Promise<"has-engine" | "no-engine" | "unknown"> {
+  if (typeof agent !== "object" || agent === null) return "unknown";
+  const agentCtx = (agent as Record<string, unknown>).ctx;
+  if (typeof agentCtx !== "object" || agentCtx === null) return "unknown";
+  try {
+    const contextGet = (context as unknown as { get?: (name: string) => unknown }).get;
+    let registry: unknown =
+      typeof contextGet === "function"
+        ? Reflect.apply(contextGet, context, ["agentPresets"])
+        : null;
+    if (typeof registry !== "object" || registry === null) {
+      const ctxGet = (agentCtx as { get?: (name: string) => unknown }).get;
+      registry =
+        typeof ctxGet === "function" ? Reflect.apply(ctxGet, agentCtx, ["agentPresets"]) : null;
+    }
+    if (typeof registry !== "object" || registry === null) return "unknown";
+    const methods = registry as Record<string, unknown>;
+    if (
+      typeof methods.composedPreset !== "function"
+      || typeof methods.compositionInventory !== "function"
+    ) {
+      return "unknown";
+    }
+    const presetId = Reflect.apply(methods.composedPreset, registry, [agentCtx]);
+    if (typeof presetId !== "string" || presetId === "") return "unknown";
+    const inventory: unknown = await Reflect.apply(methods.compositionInventory, registry, []);
+    if (!Array.isArray(inventory)) return "unknown";
+    for (const entry of inventory) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const candidate = entry as Record<string, unknown>;
+      if (candidate.id !== presetId) continue;
+      if (typeof candidate.broken === "string" || !Array.isArray(candidate.rows)) return "unknown";
+      const hasEngine = candidate.rows.some(row => {
+        if (typeof row !== "object" || row === null) return false;
+        const record = row as Record<string, unknown>;
+        if (record.enabled === false) return false;
+        const moduleName = typeof record.moduleName === "string" ? record.moduleName : "";
+        const entryId = typeof record.entryId === "string" ? record.entryId : "";
+        return (
+          (moduleName.includes("compaction") && !moduleName.includes("pruner"))
+          || entryId === "compaction"
+          || entryId === "compaction-basic"
+          || entryId.endsWith(":compaction-basic")
+        );
+      });
+      return hasEngine ? "has-engine" : "no-engine";
+    }
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 // Narrowing guards for host services read through untyped scopes. Shape

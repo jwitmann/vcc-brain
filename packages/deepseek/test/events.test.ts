@@ -643,7 +643,11 @@ describe("Phase 3C coexistence pressure stand-down and cause cleanup", () => {
   });
 
   function runtimeSeed(runtime: ReturnType<typeof createDshRuntime>, sessionId: string): void {
-    runtime.pendingCauses.set(sessionId, { cause: "task-complete", at: Date.now() });
+    runtime.pendingCauses.set(sessionId, {
+      cause: "task-complete",
+      estimate: 40000,
+      at: Date.now(),
+    });
   }
 
   test("/compact No compactable history yet leaves no cause so later manual cut gets manual trigger", async () => {
@@ -1444,6 +1448,258 @@ describe("active pruning compaction-reset invariant", () => {
         runtime,
       );
       expect(pruneSession).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("DSH compaction receipt parity and compactable-span floor", () => {
+  test("task-complete receipt summarized uses captured pending dispatch estimate despite later fired mutation", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-receipt-snapshot-"));
+    try {
+      const runtime = createDshRuntime();
+      const sessionId = "s-receipt-snapshot";
+      const rawSession = { id: sessionId };
+      let currentTokens = 120000;
+      const meter = {
+        measure: () => {
+          if (currentTokens === 45000) {
+            // Simulate a later turn/end updating live fired while the cut's
+            // compaction/end handler is mid-flight.
+            sessionRuntime(runtime, sessionId).triggerState = {
+              fired: { "task-complete": 135000 },
+            };
+          }
+          return { totalTokens: currentTokens };
+        },
+        contextPressure: () => ({ contextWindow: 200000 }),
+      };
+      const config = {
+        ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
+        enabled: true,
+        compactFloorTokens: 32000,
+      };
+      const eventsDeps = deps({ config, stateDirectory, tokenMeter: meter });
+      await dispatchSessionEvent(
+        rawSession,
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        eventsDeps,
+        runtime,
+      );
+      const logPath = join(stateDirectory, "context-log", `${sessionId}.log`);
+      const compactNow = vi.fn(async () => {
+        currentTokens = 45000;
+        void dispatchSessionEvent(
+          rawSession,
+          { type: "compaction/end", data: { turn: null, compactionId: "c-snap" } },
+          eventsDeps,
+          runtime,
+        );
+        return { summarySeq: 1 };
+      });
+      await maybeEnforceCompaction(
+        { agent: { session: rawSession }, signal: new AbortController().signal },
+        {
+          config,
+          stateDirectory,
+          isBrainAvailable: () => true,
+          reportReceiptFailure: () => undefined,
+          compaction: { compactIfNeeded: async () => null, compactNow } as never,
+        },
+        runtime,
+        Date.now(),
+        { isIdleCaller: true },
+      );
+      await vi.waitFor(async () => {
+        const content = existsSync(logPath) ? await readFile(logPath, "utf8") : "";
+        expect(content).toContain('"kind":"compact"');
+      });
+      const log = await readFile(logPath, "utf8");
+      const receipt = JSON.parse(log.trim().split("\n").pop() as string) as {
+        summarized: number;
+      };
+      expect(receipt.summarized).toBe(120000);
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("task-complete receipt summarized uses dispatch estimate and hydrates live fired parity", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-receipt-parity-"));
+    try {
+      const runtime = createDshRuntime();
+      const sessionId = "s-receipt-parity";
+      const rawSession = { id: sessionId };
+      let currentTokens = 120000;
+      const meter = {
+        measure: () => ({ totalTokens: currentTokens }),
+        contextPressure: () => ({ contextWindow: 200000 }),
+      };
+      const config = {
+        ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
+        enabled: true,
+        compactOnComplete: true,
+        compactFloorTokens: 32000,
+      };
+      const eventsDeps = deps({ config, stateDirectory, tokenMeter: meter });
+      sessionRuntime(runtime, sessionId).vccBackendSeen = true;
+
+      await dispatchSessionEvent(
+        rawSession,
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        eventsDeps,
+        runtime,
+      );
+      expect(sessionRuntime(runtime, sessionId).pendingCompaction?.estimate).toBe(120000);
+      expect(sessionRuntime(runtime, sessionId).triggerState.fired["task-complete"]).toBe(120000);
+
+      const logPath = join(stateDirectory, "context-log", `${sessionId}.log`);
+      const compactNow = vi.fn(async () => {
+        currentTokens = 45000;
+        void dispatchSessionEvent(
+          rawSession,
+          {
+            type: "compaction/summary",
+            data: { provider: "dsh-compaction-vcc", model: "vcc-compiler" },
+          },
+          eventsDeps,
+          runtime,
+        );
+        void dispatchSessionEvent(
+          rawSession,
+          { type: "compaction/end", data: { turn: null, compactionId: "c1" } },
+          eventsDeps,
+          runtime,
+        );
+        return { summarySeq: 1 };
+      });
+      const now = Date.now();
+      const enforced = await maybeEnforceCompaction(
+        { agent: { session: rawSession }, signal: new AbortController().signal },
+        {
+          config,
+          stateDirectory,
+          isBrainAvailable: () => true,
+          reportReceiptFailure: () => undefined,
+          compaction: { compactIfNeeded: async () => null, compactNow } as never,
+        },
+        runtime,
+        now,
+        { isIdleCaller: true },
+      );
+      expect(enforced).toBe(true);
+
+      await vi.waitFor(async () => {
+        const content = existsSync(logPath) ? await readFile(logPath, "utf8") : "";
+        expect(content).toContain('"kind":"compact"');
+      });
+      const log = await readFile(logPath, "utf8");
+      const compactReceipt = log
+        .trim()
+        .split("\n")
+        .map(line => JSON.parse(line) as { kind: string; trigger?: string; summarized: number })
+        .filter(receipt => receipt.kind === "compact")
+        .pop() as { trigger: string; summarized: number };
+      expect(compactReceipt.trigger).toBe("task-complete");
+      expect(compactReceipt.summarized).toBe(120000);
+      // Post-cut measurement still refreshes the session surface estimate cache.
+      expect(sessionRuntime(runtime, sessionId).lastEstimate).toBe(45000);
+
+      const freshRuntime = createDshRuntime();
+      await ensureSessionHydrated(stateDirectory, freshRuntime, sessionId);
+      expect(sessionRuntime(freshRuntime, sessionId).triggerState.fired["task-complete"]).toBe(
+        sessionRuntime(runtime, sessionId).triggerState.fired["task-complete"],
+      );
+    } finally {
+      await rm(stateDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test("task-complete skips stashing when estimated compactable span is below the floor", async () => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "dsh-span-floor-"));
+    try {
+      const config = {
+        ...DEFAULT_CONTEXT_MANAGEMENT_CONFIG,
+        enabled: true,
+        compactFloorTokens: 20000,
+        compactTailReserveTokens: 20000,
+        compactMinSpanTokens: 8000,
+      };
+      // Total 47,781 above floor; outside the 20,000 tail reserve only 1,000
+      // non-head tokens remain (plus a 26,781 head node).
+      const tinyPrefixMeter = {
+        measure: () => ({
+          totalTokens: 47781,
+          nodes: [
+            { seq: 1, tokens: 26781 },
+            { seq: 2, tokens: 1000 },
+            { seq: 3, tokens: 20000 },
+          ],
+        }),
+        contextPressure: () => ({ contextWindow: 200000 }),
+      };
+      const tinyRuntime = createDshRuntime();
+      await dispatchSessionEvent(
+        { id: "s-tiny-span" },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps({ config, stateDirectory, tokenMeter: tinyPrefixMeter }),
+        tinyRuntime,
+      );
+      expect(sessionRuntime(tinyRuntime, "s-tiny-span").pendingCompaction).toBe(null);
+
+      // Fallback without node pricing: total 23,000 minus 20,000 reserve = 3,000 < 8,000.
+      const coarseRuntime = createDshRuntime();
+      const coarseMeter = {
+        measure: () => ({ totalTokens: 23000 }),
+        contextPressure: () => ({ contextWindow: 200000 }),
+      };
+      await dispatchSessionEvent(
+        { id: "s-coarse-tiny" },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps({ config, stateDirectory, tokenMeter: coarseMeter }),
+        coarseRuntime,
+      );
+      expect(sessionRuntime(coarseRuntime, "s-coarse-tiny").pendingCompaction).toBe(null);
+
+      // Same coarse total with a lower span floor stashes normally.
+      const allowedRuntime = createDshRuntime();
+      await dispatchSessionEvent(
+        { id: "s-coarse-allowed" },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps({
+          config: { ...config, compactMinSpanTokens: 2000 },
+          stateDirectory,
+          tokenMeter: coarseMeter,
+        }),
+        allowedRuntime,
+      );
+      expect(sessionRuntime(allowedRuntime, "s-coarse-allowed").pendingCompaction?.cause).toBe(
+        "task-complete",
+      );
+
+      // Node-priced prefix with an ample 20,000-token unretained span still stashes.
+      const wideRuntime = createDshRuntime();
+      const wideMeter = {
+        measure: () => ({
+          totalTokens: 47781,
+          nodes: [
+            { seq: 1, tokens: 7781 },
+            { seq: 2, tokens: 20000 },
+            { seq: 3, tokens: 20000 },
+          ],
+        }),
+        contextPressure: () => ({ contextWindow: 200000 }),
+      };
+      await dispatchSessionEvent(
+        { id: "s-wide-span" },
+        { type: "turn/end", data: { turn: 1, reason: { kind: "completed" } } },
+        deps({ config, stateDirectory, tokenMeter: wideMeter }),
+        wideRuntime,
+      );
+      expect(sessionRuntime(wideRuntime, "s-wide-span").pendingCompaction?.cause).toBe(
+        "task-complete",
+      );
     } finally {
       await rm(stateDirectory, { recursive: true, force: true });
     }

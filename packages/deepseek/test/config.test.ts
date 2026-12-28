@@ -155,3 +155,26 @@ test("project config merges partial pruning overrides and falls back per block o
   expect(invalid.warnings.length).toBeGreaterThan(0);
   expect(invalid.config.contextManagement).toEqual(base.value.contextManagement);
 });
+
+test("compactable-span floor knobs default, validate, and merge per project", () => {
+  expect(DEFAULT_CONTEXT_MANAGEMENT_CONFIG.compactTailReserveTokens).toBe(20000);
+  expect(DEFAULT_CONTEXT_MANAGEMENT_CONFIG.compactMinSpanTokens).toBe(8000);
+  const parsed = parseVccBrainConfig({
+    contextManagement: { compactTailReserveTokens: 18000, compactMinSpanTokens: 5000 },
+  });
+  expect(parsed.ok).toBe(true);
+  if (!parsed.ok) return;
+  expect(parsed.value.contextManagement.compactTailReserveTokens).toBe(18000);
+  expect(parsed.value.contextManagement.compactMinSpanTokens).toBe(5000);
+  for (const key of ["compactTailReserveTokens", "compactMinSpanTokens"] as const) {
+    expect(parseVccBrainConfig({ contextManagement: { [key]: -1 } }).ok).toBe(false);
+    expect(parseVccBrainConfig({ contextManagement: { [key]: "8000" } }).ok).toBe(false);
+  }
+  const merged = parseProjectConfig(
+    { contextManagement: { compactMinSpanTokens: 12000 } },
+    parsed.value,
+  );
+  expect(merged.warnings).toEqual([]);
+  expect(merged.config.contextManagement.compactMinSpanTokens).toBe(12000);
+  expect(merged.config.contextManagement.compactTailReserveTokens).toBe(18000);
+});

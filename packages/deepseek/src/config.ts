@@ -39,6 +39,11 @@ export type ContextManagementConfig = {
   readonly keepRecentTurns: number;
   readonly compactOnComplete: boolean;
   readonly compactFloorTokens: number;
+  // Generic Brain-side retained-tail reserve and minimum estimated
+  // compactable-span floor for task-complete stashing. Independent of any
+  // backend's own retention settings; 0 disables the span floor.
+  readonly compactTailReserveTokens: number;
+  readonly compactMinSpanTokens: number;
   // Opt-in active tool-result pruning via host toolResultPruner.pruneSession
   // at completed turn/end below backend compaction thresholdRatio. Runs in
   // both backstop and dsh-compaction-vcc coexistence; default off.
@@ -71,6 +76,8 @@ export const DEFAULT_CONTEXT_MANAGEMENT_CONFIG: ContextManagementConfig = {
   keepRecentTurns: 3,
   compactOnComplete: true,
   compactFloorTokens: 32000,
+  compactTailReserveTokens: 20000,
+  compactMinSpanTokens: 8000,
   pruneToolResults: false,
   pruneThresholdRatio: 0.4,
   pruneFloorTokens: 16000,
@@ -190,6 +197,18 @@ function parseContextManagementBlock(
   const keepRecentTurns = readNumber(path, block, "keepRecentTurns", base.keepRecentTurns);
   const compactOnComplete = readBoolean(path, block, "compactOnComplete", base.compactOnComplete);
   const compactFloorTokens = readNumber(path, block, "compactFloorTokens", base.compactFloorTokens);
+  const compactTailReserveTokens = readNumber(
+    path,
+    block,
+    "compactTailReserveTokens",
+    base.compactTailReserveTokens,
+  );
+  const compactMinSpanTokens = readNumber(
+    path,
+    block,
+    "compactMinSpanTokens",
+    base.compactMinSpanTokens,
+  );
   const pruneToolResults = readBoolean(path, block, "pruneToolResults", base.pruneToolResults);
   const pruneThresholdRatio = readNumber(
     path,
@@ -204,6 +223,8 @@ function parseContextManagementBlock(
   if (!keepRecentTurns.ok) return keepRecentTurns;
   if (!compactOnComplete.ok) return compactOnComplete;
   if (!compactFloorTokens.ok) return compactFloorTokens;
+  if (!compactTailReserveTokens.ok) return compactTailReserveTokens;
+  if (!compactMinSpanTokens.ok) return compactMinSpanTokens;
   if (!pruneToolResults.ok) return pruneToolResults;
   if (!pruneThresholdRatio.ok) return pruneThresholdRatio;
   if (!pruneFloorTokens.ok) return pruneFloorTokens;
@@ -217,6 +238,8 @@ function parseContextManagementBlock(
     ["hardCapTokens", hardCapTokens.value],
     ["keepRecentTurns", keepRecentTurns.value],
     ["compactFloorTokens", compactFloorTokens.value],
+    ["compactTailReserveTokens", compactTailReserveTokens.value],
+    ["compactMinSpanTokens", compactMinSpanTokens.value],
     ["pruneFloorTokens", pruneFloorTokens.value],
   ] as const) {
     if (value < 0) {
@@ -233,6 +256,8 @@ function parseContextManagementBlock(
     keepRecentTurns: keepRecentTurns.value,
     compactOnComplete: compactOnComplete.value,
     compactFloorTokens: compactFloorTokens.value,
+    compactTailReserveTokens: compactTailReserveTokens.value,
+    compactMinSpanTokens: compactMinSpanTokens.value,
     pruneToolResults: pruneToolResults.value,
     pruneThresholdRatio: pruneThresholdRatio.value,
     pruneFloorTokens: pruneFloorTokens.value,

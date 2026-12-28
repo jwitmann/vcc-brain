@@ -18,6 +18,8 @@ const PROFILE: VccBrainDeepseekConfig = {
     keepRecentTurns: 3,
     compactOnComplete: true,
     compactFloorTokens: 32000,
+    compactTailReserveTokens: 20000,
+    compactMinSpanTokens: 8000,
     pruneToolResults: false,
     pruneThresholdRatio: 0.4,
     pruneFloorTokens: 16000,

@@ -36,7 +36,10 @@ const DSH_VCC_PROVIDER = "dsh-compaction-vcc";
 //   the preamble-refresh pending flag.
 
 export type TokenMeterLike = {
-  measure(session: unknown): { readonly totalTokens: number };
+  measure(session: unknown): {
+    readonly totalTokens: number;
+    readonly nodes?: readonly { readonly tokens?: unknown }[];
+  };
   contextPressure(session: unknown): { readonly contextWindow?: number };
 };
 
@@ -217,8 +220,10 @@ async function handleTurnEnd(
   // session's estimate or receipts for its lifetime.
   let estimate: number;
   let window: number | null;
+  let measurement: ReturnType<TokenMeterLike["measure"]>;
   try {
-    estimate = meter.measure(rawSession).totalTokens;
+    measurement = meter.measure(rawSession);
+    estimate = measurement.totalTokens;
     const rawWindow = meter.contextPressure(rawSession).contextWindow;
     if (!Number.isFinite(estimate)) return;
     window = rawWindow === undefined ? null : Number.isFinite(rawWindow) ? rawWindow : null;
@@ -287,6 +292,14 @@ async function handleTurnEnd(
   session.triggerState = decision.state;
   if (
     decision.fire !== null
+    && (decision.fire !== "task-complete"
+      || estimateTaskCompleteSpanTokens(
+        estimate,
+        // Pruning replaced surface tool results after the measurement above:
+        // stale pre-prune node prices must not price a post-prune span.
+        prunePass === null ? measurement.nodes : undefined,
+        effectiveConfig.compactTailReserveTokens,
+      ) >= effectiveConfig.compactMinSpanTokens)
     && !shouldSuppressCompactionRequest(session, estimate, window ?? 0, Date.now())
   ) {
     // Intent only. The cause is recorded by our enforcer at the dispatch
@@ -405,7 +418,14 @@ async function handleCompactionEnd(
     kind: "compact",
     trigger: cause,
     at: new Date().toISOString(),
-    summarized: Math.max(0, session.lastEstimate ?? 0),
+    // `summarized` on a TTL-matched Brain dispatch is the dispatch estimate
+    // captured on `pendingCauses` at dispatch time (immune to post-await
+    // `triggerState.fired` updates), not the post-cut surface total in
+    // `lastEstimate`: hydration seeds `fired` from this field.
+    summarized:
+      cause === "manual"
+        ? Math.max(0, session.lastEstimate ?? 0)
+        : Math.max(0, pending?.estimate ?? session.lastEstimate ?? 0),
     engine,
     summaryTokens: null,
   });
@@ -440,4 +460,38 @@ function readSessionCwd(session: unknown): string | null {
   if (typeof header !== "object" || header === null) return null;
   const cwd = (header as Record<string, unknown>).cwd;
   return typeof cwd === "string" ? cwd : null;
+}
+
+// Generic pre-dispatch compactable-span estimate for task-complete: tokens
+// outside `tailReserveTokens` in the host meter's node suffix, conservatively
+// excluding the leading surface node (the non-rewritable system prompt head).
+// Uses only host `tokenMeter.measure` node pricing, never backend config or
+// compiler internals; falls back to `estimate - tailReserveTokens` when node
+// pricing is absent or malformed.
+function estimateTaskCompleteSpanTokens(
+  estimate: number,
+  nodes: readonly { readonly tokens?: unknown }[] | undefined,
+  tailReserveTokens: number,
+): number {
+  const fallback = Math.max(0, estimate - tailReserveTokens);
+  if (!Array.isArray(nodes) || nodes.length === 0) return fallback;
+  const priced: number[] = [];
+  for (const node of nodes) {
+    const tokens = node?.tokens;
+    if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) return fallback;
+    priced.push(tokens);
+  }
+  let kept = 0;
+  let keepFromIdx = priced.length;
+  for (let index = priced.length - 1; index >= 0; index -= 1) {
+    const tokens = priced[index] as number;
+    if (kept + tokens > tailReserveTokens) break;
+    kept += tokens;
+    keepFromIdx = index;
+  }
+  let span = 0;
+  for (let index = 1; index < keepFromIdx; index += 1) {
+    span += priced[index] as number;
+  }
+  return span;
 }
