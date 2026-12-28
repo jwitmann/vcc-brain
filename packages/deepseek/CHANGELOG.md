@@ -5,6 +5,16 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v0.14.0] - 2026-12-28
+
+### Fixes
+
+- align task-complete receipt parity and failure scope ([`be2d5db`](https://github.com/jwitmann/vcc-brain/commit/be2d5db2b3477197e55d41e2a89c1eb25f90dfaa))
+
+### Documentation
+
+- document task-complete preset and span eligibility ([`13fdaf4`](https://github.com/jwitmann/vcc-brain/commit/13fdaf45c57ac2b8e06464e1dc5c04388efb7080))
+
 ## [v0.13.1] - 2026-12-27
 
 ### Fixes
