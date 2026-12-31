@@ -5,6 +5,16 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v2.14.1] - 2026-12-31
+
+### Fixes
+
+- align TUI status and types with OpenCode 2.7 ([`8e938b5`](https://github.com/jwitmann/vcc-brain/commit/8e938b53dfabfb89bd980952e6100acc93c3ea32))
+
+### Documentation
+
+- note automatic TUI status recovery ([`7720ebb`](https://github.com/jwitmann/vcc-brain/commit/7720ebb34eeeb8d91538f361dca9f93ee515bef3))
+
 ## [v2.14.0] - 2026-12-25
 
 ### Features
