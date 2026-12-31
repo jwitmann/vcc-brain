@@ -12,7 +12,9 @@ vi.mock("@opentui/solid/jsx-runtime", () => ({
   jsx: (type: unknown, props: unknown) => ({ type, props }),
   jsxs: (type: unknown, props: unknown) => ({ type, props }),
 }));
-vi.mock("@opentui/solid/jsx-dev-runtime", () => ({ jsxDEV: () => null }));
+vi.mock("@opentui/solid/jsx-dev-runtime", () => ({
+  jsxDEV: (type: unknown, props: unknown) => ({ type, props }),
+}));
 
 test("queries server status and registers parity slots", async () => {
   const claims: SlotClaim[] = [];
