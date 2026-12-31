@@ -244,7 +244,7 @@ test("subscription consumes the stream without blocking setup", async () => {
   await vi.waitFor(() => expect(requestCompaction).toHaveBeenCalledWith(SESSION, "task-complete"));
 });
 
-test("requests compaction through the narrow client cast", () => {
+test("requests compaction through the current session client", () => {
   const compact = vi.fn(async (_input: unknown) => ({}));
   const context = { session: { compact } } as never;
   const runtime = createContextRuntime();

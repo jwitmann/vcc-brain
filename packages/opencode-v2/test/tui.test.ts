@@ -9,8 +9,8 @@ vi.mock("solid-js", async importOriginal => ({
   createEffect: (effect: () => void) => effects.push(effect),
 }));
 vi.mock("@opentui/solid/jsx-runtime", () => ({
-  jsx: () => null,
-  jsxs: () => null,
+  jsx: (type: unknown, props: unknown) => ({ type, props }),
+  jsxs: (type: unknown, props: unknown) => ({ type, props }),
 }));
 vi.mock("@opentui/solid/jsx-dev-runtime", () => ({ jsxDEV: () => null }));
 
@@ -151,6 +151,81 @@ test("refreshes status after a top-level session becomes idle", async () => {
     { refresh: true },
     { location: { directory: "/project" } },
   );
+});
+
+test("supersedes an in-flight query with the current client after reconnect", async () => {
+  const handlers = new Map<string, (event: unknown) => void>();
+  const claims: SlotClaim[] = [];
+  let resolveFirst: ((value: unknown) => void) | undefined;
+  const firstStatus = vi.fn(
+    () =>
+      new Promise(resolve => {
+        resolveFirst = resolve;
+      }),
+  );
+  const secondStatus = vi.fn(() =>
+    Promise.resolve({
+      detail: "v1.2.3",
+      user: "loaded",
+      private: "loaded",
+      shared: "loaded",
+    }),
+  );
+  let client = { rpc: () => ({ status: firstStatus }) };
+  const context = createContext({
+    on: (type, callback) => {
+      handlers.set(type, callback);
+      return vi.fn();
+    },
+    slot: claim => {
+      claims.push(claim);
+      return vi.fn();
+    },
+  });
+  Object.defineProperty(context, "client", { get: () => client });
+
+  VccBrainTuiPlugin.setup(context);
+  await vi.waitFor(() => expect(firstStatus).toHaveBeenCalledTimes(1));
+  const home = claims.find(claim => "append" in claim && claim.append === "home.footer.status");
+  if (home === undefined) throw new Error("Home footer slot was not registered");
+  const element = home.render({}) as unknown as {
+    readonly props: { readonly status: () => unknown };
+  };
+  effects.length = 0;
+
+  // Leave the first request unresolved: a hung pre-reconnect client must not
+  // block the renewed client's forced refresh.
+  client = { rpc: () => ({ status: secondStatus }) };
+  handlers.get("server.connected")?.();
+
+  await vi.waitFor(() => expect(secondStatus).toHaveBeenCalledTimes(1));
+  expect(secondStatus).toHaveBeenCalledWith({ refresh: true }, undefined);
+  expect(firstStatus).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() =>
+    expect(element.props.status()).toMatchObject({
+      connection: "ready",
+      detail: "v1.2.3",
+      user: "loaded",
+    }),
+  );
+
+  resolveFirst?.({
+    detail: "stale",
+    user: "error",
+    private: "error",
+    shared: "error",
+  });
+  // Drain the superseded request's promise callbacks and confirm they were
+  // ignored instead of replacing the renewed client's ready state.
+  for (let index = 0; index < 10; index++) {
+    await Promise.resolve();
+  }
+  expect(secondStatus).toHaveBeenCalledTimes(1);
+  expect(element.props.status()).toMatchObject({
+    connection: "ready",
+    detail: "v1.2.3",
+    user: "loaded",
+  });
 });
 
 function createContext(overrides: {

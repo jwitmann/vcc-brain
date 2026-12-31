@@ -1,6 +1,6 @@
 # OpenCode V2 Runtime Hooks
 
-Last Updated: October 20, 2026
+Last Updated: December 31, 2026
 
 Verified from <https://opencode.ai/v2/docs/build/plugins/> and `<reference>/opencode-v2/packages/plugin/src/promise/session.ts`.
 
@@ -58,6 +58,7 @@ Rules:
 - Provider options use semantic protocol names (for example `reasoningEffort` for OpenAI Responses) and merge recursively for objects; arrays and scalars replace.
 - Deleting an override or setting `undefined` falls back to configured defaults.
 - Built-in provider system prompts are themselves implemented this way (`<reference>/opencode-v2/packages/core/src/plugin/system-prompt.ts` rewrites `event.system[0]` when the agent has no custom system prompt).
+- Host normalization runs after every `context` hook: OpenCode 2.7+ can rewrite the leading offered tools and insert `Message.tools` markers for in-place tool updates when the model declares tool-update support (`<reference>/opencode-v2/packages/core/src/session/tool-state.ts`), and replace the parallel-tools line in the first system part for full Code Mode when an `execute` tool is offered and Code Mode applies to the model (`<reference>/opencode-v2/packages/core/src/session/model-request.ts`). Hook handlers do not observe those final rewrites, and `model.request` receives only scope, `baseURL`, and headers—not the assembled request body.
 
 ### `model.request`
 

@@ -72,9 +72,10 @@ export type SessionRuntime = {
   brainUpdateActivity: BrainUpdateActivityState;
   // In-memory per-process full-sweep throttle stamp; backfilled to null on reload.
   lastOmissionFullSweepAt: number | null;
-  // Outbound request baseline captured at `context` hook exit, consumed once
-  // by the next `session.step.ended` on the completion-trigger stream. Log-only
-  // `cache-step` telemetry state; never read by trigger or estimator logic.
+  // Outbound request baseline captured at `context` hook exit (pre host
+  // normalization), consumed once by the next `session.step.ended` on the
+  // completion-trigger stream. Log-only `cache-step` telemetry state; never
+  // read by trigger or estimator logic.
   cacheStepContext: PendingCacheStepContext | null;
   // Last recorded `cache-step` baseline and durable seq for prefix/time-gap
   // comparison and event-stream replay deduplication.

@@ -308,24 +308,20 @@ async function handleCompactionEnded(
   }
 }
 
-// Requests a host compaction. session.compact exists on the client but the
-// plugin type Pick predates it, so the call goes through a narrow cast. Shared
-// by the context hook and the completion trigger so index.ts stays trivial.
-// The cause is recorded only when the request is actually dispatched; a host
-// that predates session.compact or rejects the call leaves no entry, so a
-// later host-initiated compaction is still labeled manual. Returns true only
-// when this call dispatched a compaction request (false when session.compact
-// is unavailable or an outstanding request is still within its TTL).
+// Requests a host compaction through session.compact. Shared by the context
+// hook and the completion trigger so index.ts stays trivial. The cause is
+// recorded only when the request is actually dispatched; a host that predates
+// session.compact or rejects the call leaves no entry, so a later
+// host-initiated compaction is still labeled manual. Returns true only when
+// this call dispatched a compaction request (false when session.compact is
+// unavailable or an outstanding request is still within its TTL).
 export function requestSessionCompaction(
   context: Context,
   runtime: ContextRuntime,
   sessionID: string,
   cause: TriggerKind,
 ): boolean {
-  const session = context.session as unknown as {
-    compact?: (input: { sessionID: string }) => Promise<unknown>;
-  };
-  if (typeof session.compact !== "function") {
+  if (typeof context.session.compact !== "function") {
     return false;
   }
   const outstanding = runtime.pendingCauses.get(sessionID);
@@ -336,7 +332,7 @@ export function requestSessionCompaction(
     return false;
   }
   runtime.pendingCauses.set(sessionID, { cause, at: Date.now() });
-  void session.compact({ sessionID }).catch(() => {
+  void context.session.compact({ sessionID }).catch(() => {
     runtime.pendingCauses.delete(sessionID);
   });
   return true;

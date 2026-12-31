@@ -36,7 +36,7 @@ read_if: Working in packages/opencode-v2 or changing OpenCode V2 preamble inject
 - `project-config.ts` — Project file config loading, including the merged `redact` block
 - `redact-config.ts` — Adapter-idiom façade over the shared core `redact` block parser
 - `events.ts`, `runtime.ts`, `anchor.ts`, `provider-detect.ts` — Event wiring, runtime state, task anchor consume, and identity/tool-only external compaction engine detection (never path-based)
-- `tui.tsx` — RPC status client, connecting/readiness and partition UI, idle refresh, and notification listener
+- `tui.tsx` — Per-refresh RPC status client (survives host reconnect), connecting/readiness and partition UI, idle refresh, and notification listener
 - `utils.ts` — Generic result type and constructors
 
 ### `packages/opencode-v2/test/`
@@ -50,7 +50,7 @@ read_if: Working in packages/opencode-v2 or changing OpenCode V2 preamble inject
 - `compaction.test.ts` — Shaped-only backstop compaction prompt, anchor consumption, receipt attribution, and no-snapshot coverage
 - `cache-step.test.ts` — Live `cache-step` capture/pairing, TTL parsing, null-vs-zero counters, replay dedup, gate isolation, and decision-parity coverage
 - `redact-config.test.ts`, `project-config.test.ts`, `project-config-setup.test.ts` — Adapter-idiom `redact`/project parsing coverage
-- `tui.test.ts` — Status display, slot registration, toasts, and idle refresh coverage
+- `tui.test.ts` — Status display, slot registration, toasts, idle refresh, reconnect client swap, and initial home location coverage
 
 ### `packages/opencode-v2/scripts/`
 

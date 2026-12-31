@@ -22,8 +22,11 @@ const VccBrainTuiPlugin = Plugin.define({
   setup(context) {
     const [statuses, setStatuses] = createStore<Record<string, StatusState>>({});
     const activeSessions = new Set<string>();
-    const pending = new Map<string, Promise<void>>();
-    const client = context.client.rpc(VccBrainNotifications);
+    const pending = new Map<string, number>();
+    let nextRequest = 0;
+    // Resolve per refresh: the host swaps `context.client` after reconnecting
+    // to a restarted service, so a setup-time binding goes stale.
+    const statusRpc = () => context.client.rpc(VccBrainNotifications);
     const status = (location: Location) =>
       statuses[locationKey(location)] ?? {
         connection: "connecting",
@@ -31,16 +34,21 @@ const VccBrainTuiPlugin = Plugin.define({
       };
     const refresh = (location: Location, force: boolean): void => {
       const key = locationKey(location);
-      if (pending.has(key)) return;
+      // A forced refresh (reconnect or idle transition) supersedes an
+      // in-flight query so a hung pre-reconnect client cannot block it.
+      if (pending.has(key) && !force) return;
       if (statuses[key]?.connection !== "ready") {
         setStatuses(key, {
           connection: "connecting",
           detail: statuses[key]?.detail ?? `v${packageJson.version}`,
         });
       }
-      const operation = client
+      const request = ++nextRequest;
+      pending.set(key, request);
+      void statusRpc()
         .status({ refresh: force }, location === undefined ? undefined : { location })
         .then(value => {
+          if (pending.get(key) !== request) return;
           const current = parseStatus(value);
           setStatuses(
             key,
@@ -53,13 +61,15 @@ const VccBrainTuiPlugin = Plugin.define({
           );
         })
         .catch(() => {
+          if (pending.get(key) !== request) return;
           setStatuses(key, {
             connection: "unavailable",
             detail: statuses[key]?.detail ?? `v${packageJson.version}`,
           });
         })
-        .finally(() => pending.delete(key));
-      pending.set(key, operation);
+        .finally(() => {
+          if (pending.get(key) === request) pending.delete(key);
+        });
     };
 
     refresh(context.location, false);

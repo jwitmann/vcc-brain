@@ -1,6 +1,6 @@
 # OpenCode V2 CLI (TUI) Plugin Development
 
-Last Updated: September 24, 2026
+Last Updated: December 31, 2026
 
 Verified from <https://opencode.ai/v2/docs/build/plugins/cli/> and `<reference>/opencode-v2/packages/plugin/src/tui/`. Replaces the V1 `tui.json` plugin layer and V1 `client.tui` APIs.
 
@@ -24,7 +24,7 @@ Import `@opencode/plugin/tui` directly; OpenCode resolves it at runtime so local
 
 ## Context
 
-`setup(context)` receives `options`, `app` (`version`, `channel`), `location`, `client` (generated OpenCode client for the connected server), `data` (cached data APIs), `theme` (semantic tokens), `renderer` (OpenTUI), and `ui` APIs.
+`setup(context)` receives `options`, `app` (`version`, `channel`), `location`, `client` (generated OpenCode client for the connected server), `data` (cached data APIs), `theme` (semantic tokens), `renderer` (OpenTUI), and `ui` APIs. Read `context.client` at call time rather than capturing it once during setup: newer hosts expose it as a getter that returns the renewed client after a reconnect to a restarted service (commit `c91bb63ef7`), so a setup-time `context.client.rpc(...)` binding goes stale. Resolve the RPC binding per request, and let a reconnect-triggered refresh supersede an in-flight query so a hung pre-reconnect client cannot block it; older hosts expose the same property and keep working.
 
 ## Cached Data
 
@@ -93,10 +93,10 @@ Export `./tui` beside the main plugin entry; OpenCode loads it automatically for
 {
   "exports": { ".": "./src/index.ts", "./tui": "./src/tui.tsx" },
   "dependencies": { "@opencode/plugin": "^2.0.14" },
-  "peerDependencies": { "@opentui/core": ">=0.5.10", "@opentui/solid": ">=0.5.10", "solid-js": ">=1.9.0" }
+  "peerDependencies": { "@opentui/core": ">=0.8.0", "@opentui/solid": ">=0.8.0", "solid-js": ">=1.9.0" }
 }
 ```
 
-CLI-only plugins are configured in the single global `~/.config/opencode/cli.json` (`{ "plugins": ["..."] }`) and remain active when connected to a remote server. V2 replaces the V1 layered `tui.json(c)` files; project-local client configuration no longer exists.
+OpenCode 2.7's plugin package requires `@opentui/core` and `@opentui/solid` `>=0.8.0` (2.7.0 ships 0.9.18). CLI-only plugins are configured in the single global `~/.config/opencode/cli.json` (`{ "plugins": ["..."] }`) and remain active when connected to a remote server. V2 replaces the V1 layered `tui.json(c)` files; project-local client configuration no longer exists.
 
 For prebuilt TUI bundles, use `@opentui/solid/bun-plugin` in `Bun.build({ plugins: [...] })` to compile TSX with Solid reactivity. Plain Bun JSX compilation evaluates status text at mount, so changes only appear after remount. Keep Solid and OpenTUI external to share the host renderer.

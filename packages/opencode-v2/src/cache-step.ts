@@ -21,13 +21,16 @@ import {
   sessionRuntime,
 } from "./runtime.ts";
 
-// Log-only `cache-step` live telemetry. Captures the outbound primary-request
-// baseline synchronously at Brain's `context` hook exit (after Brain trim
-// replacements have been applied to `event.messages`), then pairs it once with
-// the next matching `session.step.ended` on the completion-trigger stream.
-// Pure observation: nothing here reads or writes trigger state, estimator
-// anchors, omission stores, or compaction requesters, and no failure path ever
-// throws into the `context` hook or event consumer.
+// Log-only `cache-step` live telemetry. Captures the primary-request baseline
+// synchronously at Brain's `context` hook exit (after Brain trim replacements
+// have been applied to `event.messages`), then pairs it once with the next
+// matching `session.step.ended` on the completion-trigger stream. The baseline
+// is hook-observed: OpenCode 2.7+ host normalization after the context hook
+// (in-place tool updates and full Code Mode system-line replacement) is not
+// visible here, so telemetry comparisons can differ from the final request on
+// those configurations. Pure observation: nothing here reads or writes trigger
+// state, estimator anchors, omission stores, or compaction requesters, and no
+// failure path ever throws into the `context` hook or event consumer.
 
 // Durable log timestamps are epoch ms; bound keeps `toISOString()` total.
 const MAX_EPOCH_MS = 8_640_000_000_000_000;
@@ -216,7 +219,8 @@ function normalizeOpenCodeContextParts(rawParts: readonly unknown[]): readonly u
 
 // Synchronous capture run from Brain's `context` hook `finally` so every
 // non-refusal return path (below threshold, zero-effect, fired, or committed)
-// stores the exact post-trim outbound request baseline. Never throws.
+// stores the post-trim hook-observed request baseline (pre-host-normalization).
+// Never throws.
 export function captureOpenCodeCacheStepContext(
   event: OpenCodeCacheStepContextInput,
   deps: ContextManagementDeps,
