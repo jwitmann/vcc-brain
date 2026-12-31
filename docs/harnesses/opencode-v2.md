@@ -26,7 +26,7 @@ Is VCC Brain guidance available to you? Give a brief outline of what it says.
 
 The agent should confirm the guidance is loaded and outline the brain, partitions, and memory-aware workflow. If it cannot, injection is not working.
 
-Secondary signals: the home footer shows `VCC Brain Ready (vX.Y.Z)` and the session sidebar shows partition states. `VCC Brain Connecting` means the TUI is still verifying the server plugin; `VCC Brain Unavailable` means the status query failed.
+Secondary signals: the home footer shows `VCC Brain Ready (vX.Y.Z)` and the session sidebar shows partition states. `VCC Brain Connecting` means the TUI is still verifying the server plugin; `VCC Brain Unavailable` means the status query failed. Status refreshes automatically after the TUI reconnects to a restarted server or an active top-level session becomes idle.
 
 ### Commands
 
@@ -252,5 +252,5 @@ Restart OpenCode after updating.
 ### Troubleshooting
 
 - `VCC Brain Connecting` persists: the server plugin is not active. Rerun `vcc-brain-helper install opencode` and restart OpenCode.
-- `VCC Brain Unavailable` or sidebar `Error`: see [Troubleshooting](../troubleshooting.md).
+- `VCC Brain Unavailable` or sidebar `Error`: see [Troubleshooting](../troubleshooting.md). After restarting a remote server, the TUI retries status on reconnect; if it remains unavailable, check the server logs and rerun `vcc-brain-helper install opencode`.
 - Duplicate plugin failures after installing both the global package and a local dev build: OpenCode V2 cannot dedupe package identity. Remove one source with `opencode plugin remove`.

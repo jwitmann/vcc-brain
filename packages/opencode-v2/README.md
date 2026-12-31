@@ -16,7 +16,7 @@ Restart OpenCode after installation. Until OpenCode reloads the plugin, commands
 
 ## Verify
 
-In a new conversation, ask the agent whether VCC Brain guidance is available; it should outline the Brain, partitions, and memory-aware workflow. The home footer shows `VCC Brain Ready (vX.Y.Z)` when the server plugin is active.
+In a new conversation, ask the agent whether VCC Brain guidance is available; it should outline the Brain, partitions, and memory-aware workflow. The home footer shows `VCC Brain Ready (vX.Y.Z)` when the server plugin is active. Status refreshes automatically after a TUI reconnect to a restarted server.
 
 ## Commands
 
