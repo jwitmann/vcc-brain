@@ -5,6 +5,12 @@
 Generated from conventional commits (`scripts/changelog.sh`).
 Human-readable record of what shipped, per package.
 
+## [v1.19.1] - 2027-01-01
+
+### Features
+
+- add --profile target option to deepseek install ([`2190aae`](https://github.com/jwitmann/vcc-brain/commit/2190aae788ca7a95719bbc491affdb20e1853dcb))
+
 ## [v1.19.0] - 2026-12-25
 
 ### Features
