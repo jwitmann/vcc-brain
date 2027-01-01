@@ -13,53 +13,50 @@ If the desktop profile was not installed, quit the desktop application and insta
 const ENGINE_MANUAL_HINT = `To install the VCC engine manually, run:
 
   dsh plugin --profile <profile-name> add ${DEEPSEEK_VCC_ENGINE}`;
+const CUSTOM_PROFILE_VCC_CAUTION = `Caution: on DSH 0.4.0-rc.2 + dsh-tui, dsh-compaction-vcc@2.3.0 stock automatic preset takeover can break all presets (MODULE_NOT_FOUND / never started) unless the profile root resolves preset baseUrl. Helper does not write that shim automatically. See https://github.com/ccch1mneyyy/dsh-TUI/issues/2373 and the compaction-takeover-baseurl.mjs wrapper pattern documented in https://github.com/tingfeng-droid/dsh-compaction-vcc/pull/9#issuecomment-8273936918. Restart the profile and verify agentPresets preset health before relying on it.`;
 
 export const installDeepSeek = Effect.fn("installDeepSeek")(function* (
   context: CliContext,
   withVcc: boolean | null,
+  profile: string | null,
 ) {
-  const web = yield* installProfile("web", context.cwd, DEEPSEEK_PLUGIN, "");
-  const desktop = yield* installProfile("desktop", context.cwd, DEEPSEEK_PLUGIN, "");
-  const sections = [web.output, desktop.output];
-  let exitCode = web.exitCode === 0 && desktop.exitCode === 0 ? 0 : 1;
+  const profiles = profile === null ? ["web", "desktop"] : [profile];
+  const sections: string[] = [];
+  let exitCode = 0;
+  for (const target of profiles) {
+    const result = yield* installProfile(target, context.cwd, DEEPSEEK_PLUGIN, "");
+    sections.push(result.output);
+    if (result.exitCode !== 0) exitCode = 1;
+  }
   if (withVcc === true) {
-    const engineWeb = yield* installProfile("web", context.cwd, DEEPSEEK_VCC_ENGINE, "VCC engine ");
-    const engineDesktop = yield* installProfile(
-      "desktop",
-      context.cwd,
-      DEEPSEEK_VCC_ENGINE,
-      "VCC engine ",
-    );
-    sections.push(engineWeb.output, engineDesktop.output);
-    if (engineWeb.exitCode !== 0 || engineDesktop.exitCode !== 0) {
-      exitCode = 1;
+    for (const target of profiles) {
+      const engine = yield* installProfile(target, context.cwd, DEEPSEEK_VCC_ENGINE, "VCC engine ");
+      sections.push(engine.output);
+      if (engine.exitCode !== 0) exitCode = 1;
     }
     sections.push("", MANUAL_INSTALL_HINT, "", ENGINE_MANUAL_HINT);
+    if (profile !== null && profile !== "web" && profile !== "desktop") {
+      sections.push("", CUSTOM_PROFILE_VCC_CAUTION);
+    }
   } else if (withVcc === null) {
-    sections.push(
-      "",
-      MANUAL_INSTALL_HINT,
-      "",
-      vccSkippedHint("install deepseek", DEEPSEEK_VCC_ENGINE),
-    );
+    const installCommand =
+      profile === null ? "install deepseek" : `install deepseek --profile ${profile}`;
+    sections.push("", MANUAL_INSTALL_HINT, "", vccSkippedHint(installCommand, DEEPSEEK_VCC_ENGINE));
   } else {
     sections.push("", MANUAL_INSTALL_HINT);
   }
   return { exitCode, output: sections.join("\n") } satisfies CliResult;
 });
 
-function installProfile(profile: "web" | "desktop", cwd: string, pkg: string, label: string) {
+function installProfile(profile: string, cwd: string, pkg: string, label: string) {
   return runProcess("dsh", ["plugin", "--profile", profile, "add", pkg], cwd, null).pipe(
     Effect.map(result => profileResult(profile, label, result)),
   );
 }
 
-function profileResult(
-  profile: "web" | "desktop",
-  label: string,
-  result: ProcessResult,
-): CliResult {
-  const name = `${label}${profile === "web" ? "Web" : "Desktop"}`;
+function profileResult(profile: string, label: string, result: ProcessResult): CliResult {
+  const displayName = profile === "web" ? "Web" : profile === "desktop" ? "Desktop" : profile;
+  const name = `${label}${displayName}`;
   if (!result.ok) return { exitCode: 1, output: `✗ ${name}: Could not run dsh: ${result.error}` };
   if (result.exitCode !== 0) {
     return {

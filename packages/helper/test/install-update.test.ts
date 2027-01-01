@@ -726,6 +726,114 @@ printf '%s installed' "$3"`,
 );
 
 test.runIf(process.platform !== "win32")(
+  "installs DeepSeek brain-only into a named --profile without engine when flag omitted",
+  async () => {
+    executable(
+      "dsh",
+      `printf '%s\n' "$*" >> "$VCC_BRAIN_TEST_RECORD"
+printf '%s installed' "$3"`,
+    );
+
+    const result = await execute(["install", "deepseek", "--profile", "dsh-tui"], "4.5.6");
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain("✓ dsh-tui: dsh-tui installed");
+    expect(result.output).toContain(
+      "Rerun `install deepseek --profile dsh-tui --with-vcc` to install dsh-compaction-vcc alongside VCC Brain.",
+    );
+    expect(result.output).not.toContain("0.4.0-rc.2");
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "plugin --profile dsh-tui add @jwitmann/vcc-brain-deepseek\n",
+    );
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "accepts --profile after --with-vcc or --without-vcc flags",
+  async () => {
+    executable(
+      "dsh",
+      `printf '%s\n' "$*" >> "$VCC_BRAIN_TEST_RECORD"
+printf '%s installed' "$3"`,
+    );
+
+    const withVcc = await execute(
+      ["install", "deepseek", "--with-vcc", "--profile", "dsh-tui"],
+      "4.5.6",
+    );
+    expect(withVcc.exitCode).toBe(0);
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "plugin --profile dsh-tui add @jwitmann/vcc-brain-deepseek\n"
+        + "plugin --profile dsh-tui add dsh-compaction-vcc\n",
+    );
+
+    fs.writeFileSync(record, "");
+    const withoutVcc = await execute(
+      ["install", "deepseek", "--without-vcc", "--profile", "dsh-tui"],
+      "4.5.6",
+    );
+    expect(withoutVcc.exitCode).toBe(0);
+    expect(withoutVcc.output).not.toContain("Deterministic compaction engine not installed");
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "plugin --profile dsh-tui add @jwitmann/vcc-brain-deepseek\n",
+    );
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "installs DeepSeek VCC engine into a custom --profile with the takeover baseUrl caution",
+  async () => {
+    executable(
+      "dsh",
+      `printf '%s\n' "$*" >> "$VCC_BRAIN_TEST_RECORD"
+printf '%s installed' "$3"`,
+    );
+
+    const result = await execute(
+      ["install", "deepseek", "--profile", "dsh-tui", "--with-vcc"],
+      "4.5.6",
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain("✓ dsh-tui: dsh-tui installed");
+    expect(result.output).toContain("✓ VCC engine dsh-tui: dsh-tui installed");
+    expect(result.output).toContain("0.4.0-rc.2");
+    expect(result.output).toContain("baseUrl");
+    expect(result.output).toContain("ccch1mneyyy/dsh-TUI/issues/2373");
+    expect(result.output).toContain("compaction-takeover-baseurl.mjs");
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "plugin --profile dsh-tui add @jwitmann/vcc-brain-deepseek\n"
+        + "plugin --profile dsh-tui add dsh-compaction-vcc\n",
+    );
+  },
+);
+
+test.runIf(process.platform !== "win32")(
+  "targets only web and omits the takeover caution for --profile web --with-vcc",
+  async () => {
+    executable(
+      "dsh",
+      `printf '%s\n' "$*" >> "$VCC_BRAIN_TEST_RECORD"
+printf '%s installed' "$3"`,
+    );
+
+    const result = await execute(
+      ["install", "deepseek", "--profile", "web", "--with-vcc"],
+      "4.5.6",
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain("✓ Web: web installed");
+    expect(result.output).toContain("✓ VCC engine Web: web installed");
+    expect(result.output).not.toContain("0.4.0-rc.2");
+    expect(fs.readFileSync(record, "utf8")).toBe(
+      "plugin --profile web add @jwitmann/vcc-brain-deepseek\n"
+        + "plugin --profile web add dsh-compaction-vcc\n",
+    );
+  },
+);
+
+test.runIf(process.platform !== "win32")(
   "explicitly upgrades through Bun with the minimum release age disabled",
   async () => {
     executable(

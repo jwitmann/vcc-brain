@@ -620,3 +620,44 @@ test("recall-cross recall rejects a dangling --project-dir", async () => {
   expect(result.exitCode).toBe(2);
   expect(result.output).toContain("--project-dir");
 });
+
+test("install deepseek rejects invalid --profile and flag combinations", async () => {
+  const invalidArguments = [
+    ["install", "deepseek", "--profile"],
+    ["install", "deepseek", "--profile", "--with-vcc"],
+    ["install", "deepseek", "--profile", ""],
+    ["install", "deepseek", "--unknown"],
+    ["install", "deepseek", "--profile", "dsh-tui", "--profile", "web"],
+    ["install", "deepseek", "--with-vcc", "--without-vcc"],
+    ["install", "deepseek", "--profile", "dsh-tui", "extra"],
+    ["install", "deepseek", "--with-vcc", "--with-vcc"],
+    ["install", "deepseek", "--without-vcc", "--without-vcc"],
+    ["install", "deepseek", "--without-vcc", "--with-vcc"],
+    ["install", "deepseek", "--profile", "--profile"],
+    ["install", "deepseek", "--profile", "--unknown"],
+    ["install", "deepseek", "--with-vcc", "--profile", ""],
+    ["install", "deepseek", "extra"],
+  ];
+  const originalPath = process.env.PATH;
+  const fakeBin = join(directory, "bin");
+  const marker = join(directory, "dsh-invoked");
+  fs.mkdirSync(fakeBin, { recursive: true });
+  if (process.platform !== "win32") {
+    fs.writeFileSync(join(fakeBin, "dsh"), `#!/bin/sh\nprintf called > "${marker}"\n`, {
+      mode: 0o755,
+    });
+  }
+  process.env.PATH = `${fakeBin}:${originalPath ?? ""}`;
+  try {
+    for (const arguments_ of invalidArguments) {
+      const result = await executeCli(arguments_, context);
+      expect(result.exitCode).toBe(2);
+      expect(result.output).toContain("Usage:");
+    }
+    expect(fs.existsSync(marker)).toBe(false);
+  } finally {
+    process.env.PATH = originalPath;
+  }
+  const help = (await executeCli(["help"], context)).output;
+  expect(help).toContain("--profile <name>");
+});

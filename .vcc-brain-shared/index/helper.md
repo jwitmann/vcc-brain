@@ -81,7 +81,7 @@ read_if: Working in packages/helper or changing setup, status, guides, Git, or i
 - `claude-code.ts` — Registers the repository marketplace and delegates npm plugin installation, refresh, and enabled-state verification to Claude
 - `opencode-v2.ts` — Default `install opencode` CLI package installation, explicit `opencode-v2` alias, and optional `opencode-vcc-compaction` engine co-install
 - `pi.ts` — Pi CLI package installation through its unversioned npm package spec, and optional `pi-tuck` engine co-install
-- `deepseek.ts` — Independent native DeepSeek Web and Desktop profile installation and outcome reporting, and optional `dsh-compaction-vcc` engine co-install
+- `deepseek.ts` — Independent native DeepSeek `web`/`desktop` or single `--profile <name>` installation and outcome reporting, optional `dsh-compaction-vcc` co-install, and non-`web`/`desktop` `baseUrl` takeover caution
 - `vcc-engine.ts` — Shared VCC engine package names, install flags, skipped-hint, and result-line rendering for the three co-installs
 - `preamble.ts` — Canonical core-backed preamble rendering for harness adapters
 - `upgrade.ts`, `version.ts` — Explicit Helper upgrade and read-only update check output

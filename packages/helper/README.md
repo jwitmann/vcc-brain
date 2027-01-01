@@ -41,6 +41,8 @@ vcc-brain-helper install claude-code
 
 Add `--with-vcc` to the opencode, pi, or deepseek install to also install the deterministic VCC compaction engine (confirm with the user first: the DeepSeek and Pi engines are maintained outside this project).
 
+For DeepSeek Harness, `vcc-brain-helper install deepseek --profile <name>` installs into that one named profile (such as `dsh-tui`) instead of `web` and `desktop`, with `--with-vcc` and `--without-vcc` accepted in any order. Passing `--with-vcc` for a profile other than `web` or `desktop` also prints a caution about the DSH `0.4.0-rc.2` + `dsh-tui` preset-takeover `baseUrl` requirement.
+
 OpenCode V1 is not supported and its package was never published, so there is no working V1 install route. Existing plugin registrations are not migrated automatically.
 
 The OpenCode install registers the native plugin package through OpenCode's own plugin command — the equivalent of running it yourself:

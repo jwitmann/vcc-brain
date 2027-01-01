@@ -51,7 +51,7 @@ ${renderTable([
   ],
   [
     "install deepseek",
-    "Install or update the DeepSeek plugin; --with-vcc also installs the VCC engine",
+    "Install or update the DeepSeek plugin; --with-vcc adds the VCC engine; --profile <name> targets one profile",
   ],
   ["install pi", "Install or update the Pi plugin; --with-vcc also installs the VCC engine"],
   ["install claude-code", "Install or update the Claude Code plugin"],
@@ -62,6 +62,8 @@ the deterministic VCC compaction engine. Add --without-vcc for the brain plugin
 only with no reminder. Passing the flag is the confirmation: ask the user
 which they want before running with --with-vcc, since two of the three engines
 are maintained outside this project.
+For install deepseek, --profile <name> installs only into that profile instead of
+the default web and desktop profiles.
 
 AGENT COMMANDS
 
@@ -403,13 +405,44 @@ export function runCli(
           "Usage: recall-cross index [--root <path>] | recall-cross forget [--harness dsh|opencode|pi] <session-id> | recall-cross query [--harness dsh|opencode|pi|all] <keywords> | recall-cross recall <session-id> [--project-dir <path>] [--seq N | --from-seq N [--to-seq M]]",
       };
     }
+    if (arguments_[0] === "install" && arguments_[1] === "deepseek") {
+      let withVcc: boolean | null = null;
+      let profile: string | null = null;
+      let invalid = false;
+      const rest = arguments_.slice(2);
+      for (let index = 0; index < rest.length; index += 1) {
+        const flag = rest[index];
+        if (flag === WITH_VCC || flag === WITHOUT_VCC) {
+          if (withVcc !== null) {
+            invalid = true;
+            break;
+          }
+          withVcc = flag === WITH_VCC;
+        } else if (flag === "--profile" && profile === null) {
+          const value = rest[index + 1];
+          if (value === undefined || value === "" || value.startsWith("--")) {
+            invalid = true;
+            break;
+          }
+          profile = value;
+          index += 1;
+        } else {
+          invalid = true;
+          break;
+        }
+      }
+      if (invalid) {
+        return {
+          exitCode: 2,
+          output: `Usage: vcc-brain-helper install deepseek [${WITH_VCC}|${WITHOUT_VCC}] [--profile <name>]`,
+        };
+      }
+      return yield* installDeepSeek(context, withVcc, profile);
+    }
     if (
       arguments_.length === 3
       && arguments_[0] === "install"
-      && (arguments_[1] === "opencode"
-        || arguments_[1] === "opencode-v2"
-        || arguments_[1] === "deepseek"
-        || arguments_[1] === "pi")
+      && (arguments_[1] === "opencode" || arguments_[1] === "opencode-v2" || arguments_[1] === "pi")
     ) {
       const flag = arguments_[2];
       if (flag !== WITH_VCC && flag !== WITHOUT_VCC) {
@@ -421,9 +454,6 @@ export function runCli(
       const withVcc = flag === WITH_VCC;
       if (arguments_[1] === "opencode" || arguments_[1] === "opencode-v2") {
         return yield* installOpenCodeV2(context, withVcc);
-      }
-      if (arguments_[1] === "deepseek") {
-        return yield* installDeepSeek(context, withVcc);
       }
       return yield* installPi(context, withVcc);
     }
@@ -494,8 +524,6 @@ export function runCli(
       case "install opencode":
       case "install opencode-v2":
         return yield* installOpenCodeV2(context, null);
-      case "install deepseek":
-        return yield* installDeepSeek(context, null);
       case "install pi":
         return yield* installPi(context, null);
       case "user guide":
